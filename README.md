@@ -125,6 +125,7 @@ Open `http://localhost:5080/` for Building Control and `http://localhost:5081/` 
 - [Documentation home](docs/README.md)
 - Plans
   - [Project plan](docs/plans/plan.md)
+  - [Development environment specification](docs/plans/development-environment-spec.md)
   - [Building editor specification](docs/plans/building-editor-spec.md)
 - [Building Control](docs/technical/building-control.md)
 - [Simulated device connector](docs/technical/simulated-device-connector.md)

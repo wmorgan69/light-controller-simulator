@@ -20,6 +20,7 @@ The repository uses diff-first implementation/review, scoped instructions, and s
 | Scope | Guidance |
 |---|---|
 | .NET, contracts, API/state/configuration | [Runtime](../../.github/instructions/runtime.instructions.md) |
+| PostgreSQL schemas, migrations and persistence queries | [Database](../../.github/instructions/database.instructions.md) |
 | Simulator/instrumentation frontends, browser tests and recording helpers | [Browser](../../.github/instructions/browser.instructions.md) |
 | Executable behavior and tests | [Testing](../../.github/instructions/testing.instructions.md) |
 | Markdown and diagrams | [Documentation](../../.github/instructions/documentation.instructions.md) |

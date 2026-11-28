@@ -9,6 +9,7 @@
 | Work being inspected or changed | Guidance |
 |---|---|
 | .NET, shared contracts, API/state/configuration | [Runtime rules](.github/instructions/runtime.instructions.md) |
+| PostgreSQL schemas, SQL migrations, and persistence queries | [Database rules](.github/instructions/database.instructions.md) |
 | Either frontend, browser behavior/tests, recording helpers | [Browser rules](.github/instructions/browser.instructions.md) |
 | Changed executable behavior or tests | [Testing rules](.github/instructions/testing.instructions.md) |
 | Markdown, diagrams, or documentation updates | [Documentation rules](.github/instructions/documentation.instructions.md) |
