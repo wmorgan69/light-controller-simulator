@@ -299,6 +299,15 @@ public class BuildingDesignTests
         foreach (var table in new[] { "schema_version", "building", "building_design", "retired_design_entity_id", "controller_mqtt_retained_cleanup" })
         {
             Assert.True((bool)ControlTestDatabase.Scalar($"""
+                SELECT count(*) = 2
+                FROM information_schema.columns
+                WHERE table_schema = 'control' AND table_name = '{table}'
+                  AND column_name IN ('created_at', 'updated_at')
+                  AND data_type = 'timestamp with time zone'
+                  AND is_nullable = 'NO'
+                  AND column_default = 'clock_timestamp()'
+                """)!);
+            Assert.True((bool)ControlTestDatabase.Scalar($"""
                 SELECT bool_and(created_at IS NOT NULL AND updated_at IS NOT NULL)
                 FROM control.{table}
                 """)!);
