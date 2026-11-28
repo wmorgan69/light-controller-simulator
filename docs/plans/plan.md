@@ -26,6 +26,9 @@ devices/
     plans/
       plan.md
       building-editor-spec.md
+      development-environment-spec.md
+      accounts-and-sign-in-spec.md
+      multi-building-dashboard-spec.md
     technical/
       building-control.md
       building-instrumentation.md
@@ -96,6 +99,18 @@ These phases record the original implementation sequence, not outstanding work. 
 - Historical utilization charts are not implemented; decide whether to add them.
 - The optional broker-backed MQTT integration test requires Docker and a cached Mosquitto image; provisioning it in CI and covering disconnects and restarts remain open.
 - The local Compose broker uses separate control and telemetry credentials with topic ACLs. External broker deployments still require a separately designed authentication, authorization and TLS posture.
+
+## Accounts, sign-in and service split (proposed)
+
+Not implemented. The [accounts and sign-in specification](accounts-and-sign-in-spec.md) records the agreed direction:
+
+- A new accounts service with `user_account` and `user_identity` tables in an `accounts` schema, keyed to sign-in identities by token issuer and subject.
+- Auth0 sign-in through a backend-for-frontend gateway with an HttpOnly session cookie and server-side sessions; invite-only accounts, Auth0 role-based permissions with one shared API audience, and multi-factor authentication for administrators and editors.
+- Each web application split into a site and an API behind one browser origin on port `5080`; port `5081` is retired. Every API validates JWTs and permissions, replacing the current loopback and trusted-proxy access policies.
+- A shell site with sign-in and a dashboard for the two existing sites, machine-to-machine credentials for Instrumentation polling, audit records with 90-day retention, and TLS for the existing MQTT broker.
+- Later phases add multiple buildings and per-building access: each user can belong to several buildings as viewer, operator, editor or owner, and owners invite others by email, including people without an account. Invitations expire after 7 days and are accepted from the dashboard.
+- The [multi-building and dashboard specification](multi-building-dashboard-spec.md) proposes a building-scoped runtime and a [dashboard concept](../ux/building-dashboard/ux.md) pairing an authorized building list with a map and links to both sites; location is optional and map technology remains to be chosen.
+- Delivery is planned as eight pull requests, starting with the service split before any authentication changes.
 
 ## Agent workflow
 

@@ -7,6 +7,8 @@
 - [Project plan](plans/plan.md)
 - [Development environment specification](plans/development-environment-spec.md)
 - [Building editor specification](plans/building-editor-spec.md)
+- [Accounts and sign-in specification (proposed)](plans/accounts-and-sign-in-spec.md)
+- [Multi-building and dashboard specification (proposed)](plans/multi-building-dashboard-spec.md)
 - [Building editor technical guide](technical/building-editor.md)
 - [Development environment: setup and recovery](technical/development-environment.md)
 - [Simulated device connector](technical/simulated-device-connector.md)
@@ -16,6 +18,7 @@
 - [Running the system](#running-the-system)
 - [Screenshots and demo](#screenshots-and-demo)
 - [UX design references](ux/README.md)
+- [Building dashboard UX concept (proposed)](ux/building-dashboard/ux.md)
 - [Frontend build and tests](#frontend-build-and-tests)
 - [Quality and security](#quality-and-security)
 - [Cost-aware agent workflow](contributing/contributor-guide.md#bounded-agent-workflow)
@@ -141,6 +144,7 @@ flowchart TD
         |-- building-control/
         |   |-- main/
         |   `-- editor/
+        |-- building-dashboard/
         `-- instrumentation/
 ```
 
@@ -243,6 +247,8 @@ The CI workflow also checks GitHub Actions files with a checksum-verified, pinne
 | [Project plan](plans/plan.md) | Goals, delivery phases, implementation decisions, acceptance criteria |
 | [Development environment specification](plans/development-environment-spec.md) | Requirements and remaining validation for the local Compose environment; see the [implementation guide](technical/development-environment.md) for current behavior |
 | [Building editor specification](plans/building-editor-spec.md) | Current editor workflow, validation, storage, access limits, and remaining gaps |
+| [Accounts and sign-in specification](plans/accounts-and-sign-in-spec.md) | Proposed accounts service, Auth0 sign-in, JWT-protected APIs, site/API split, dashboard and MQTT TLS; not implemented |
+| [Multi-building and dashboard specification](plans/multi-building-dashboard-spec.md) | Proposed building-scoped runtime, locations, map and dashboard; not implemented |
 | [Changelog](CHANGELOG.md) | Project history, recorded commits, and upcoming changes |
 | [Contributor Guide](contributing/contributor-guide.md) | Cost-aware scoped agent workflow, diff-first review, shared evidence, code coverage, testing, and security review |
 | [Branch Protection Configuration](contributing/branch-protection.md) | CI/CD enforcement, GitHub status checks, Codecov setup |

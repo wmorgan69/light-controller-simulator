@@ -8,6 +8,8 @@ The static, non-interactive references below are not live telemetry. The simulat
 | Building editor | [SVG](building-control/editor/wireframe-web.svg) | [SVG](building-control/editor/wireframe-mobile.svg) | [Proposed SVG](building-control/editor/hidef-web.svg) | [Proposed SVG](building-control/editor/hidef-mobile.svg) |
 | Lighting Instrumentation | [SVG](instrumentation/wireframe-web.svg) | [SVG](instrumentation/wireframe-mobile.svg) | [PNG](instrumentation/hidef-web.png) | [SVG](instrumentation/hidef-mobile.svg) |
 
+The proposed [building dashboard UX concept](building-dashboard/ux.md) includes desktop and mobile layouts for the later multi-building shell. Its map and building data are illustrative.
+
 ## Design language
 
 The [repository instructions](../../AGENTS.md#ui-implementation-standards) direct UI work to these guides; the [UX reviewer](../../.github/agents/ux-reviewer.agent.md) assesses changed UI against the shared targets.
