@@ -9,9 +9,9 @@
     <Project Path="src/building-control/api/Devices.BuildingControl.Web.csproj" />
   </Folder>
   <Folder Name="/tests/">
-    <Project Path="tests/Devices.Gateway.Tests/Devices.Gateway.Tests.csproj" />
-    <Project Path="tests/Devices.Accounts.Tests/Devices.Accounts.Tests.csproj" />
-    <Project Path="tests/Devices.Instrumentation.Tests/Devices.Instrumentation.Tests.csproj" />
-    <Project Path="tests/Devices.Simulator.Tests/Devices.Simulator.Tests.csproj" />
+    <Project Path="tests/gateway/Devices.Gateway.Tests/Devices.Gateway.Tests.csproj" />
+    <Project Path="tests/accounts/api/Devices.Accounts.Tests/Devices.Accounts.Tests.csproj" />
+    <Project Path="tests/instrumentation/api/Devices.Instrumentation.Tests/Devices.Instrumentation.Tests.csproj" />
+    <Project Path="tests/building-control/api/Devices.Simulator.Tests/Devices.Simulator.Tests.csproj" />
   </Folder>
 </Solution>

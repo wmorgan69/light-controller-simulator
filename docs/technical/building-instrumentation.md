@@ -190,7 +190,7 @@ The simulator publishes an authoritative snapshot for each active design and mai
 
 ## Persistence
 
-The Instrumentation application owns the `telemetry` schema in the shared PostgreSQL `devices` database. It connects with its separate `telemetry_app` role; the simulator's `control` schema is not its storage. PostgreSQL 18 or later provides the UUIDv7 defaults used for application-owned primary keys. Stable controller and event IDs remain text protocol identities and are scoped by `building_id`. The current schema is version 1 and includes building-scoped keys in its initial definition. A one-shot `telemetry_migrator` initializer creates only an empty schema; runtime startup verifies the version and required objects without applying DDL. Existing incompatible schemas fail closed. There is no SQLite fallback or SQLite-to-PostgreSQL data import.
+The Instrumentation application owns the `telemetry` schema in the shared PostgreSQL `devices` database. It connects with its separate `telemetry_app` role; the simulator's `control` schema is not its storage. PostgreSQL 18 or later provides the UUIDv7 defaults used for application-owned primary keys. Stable controller and event IDs remain text protocol identities and are scoped by `building_id`. The current schema is version 1 and includes building-scoped keys in its initial definition. A one-shot `telemetry_migrator` initializer creates only an empty schema; runtime startup verifies version 1 and the required objects without applying DDL. Existing incompatible telemetry schemas fail closed. There is no SQLite fallback or SQLite-to-PostgreSQL data import.
 
 The schema stores:
 
@@ -205,7 +205,7 @@ The schema stores:
 
 See the [telemetry ERD](../../database/telemetry/erd.mmd) and [initial schema](../../database/telemetry/001_initial.sql) for the PostgreSQL schema. Every telemetry table has `created_at` and `updated_at` timestamps, defaulting to `clock_timestamp()`; a trigger updates `updated_at` on each row update. Payloads are camelCase `DeviceTelemetry` or `ControllerState` JSON from the shared [Devices.Contracts](../../src/shared/Devices.Contracts/) models. The separate Building Control schema is documented in its [initial schema](../../database/control/001_initial.sql).
 
-The initial schemas are fresh-start definitions. Initializers reject non-empty unversioned schemas and unsupported versions; they never reset data. Preserve any data needed from older schemas through a separately planned and reviewed migration or restore it into a compatible environment. Future schema evolution can add explicit versioned migrations.
+The telemetry schema remains a fresh-start version-1 definition: its initializer rejects non-empty unversioned or unsupported schemas and does not reset data. The separate control schema is also fresh-only; see the [Building Control persistence guide](building-control.md#persistence-and-backup) and [development environment recovery notes](development-environment.md#postgresql-and-fresh-data). Incompatible older or unversioned schemas fail without data loss. Preserve data through a compatible backup and restore; this setup does not migrate SQLite data.
 
 An accepted snapshot removes absent known controllers' latest states and observation timestamps from memory and PostgreSQL, while preserving their historical events. Revision, membership, removals, tombstones, and snapshot state updates are committed together; they are restored on restart. Late MQTT messages for tombstoned IDs are rejected, as are messages for IDs outside established authoritative membership. The in-memory store exposes at most 500 recent events; removal does not delete historical event rows.
 
@@ -268,8 +268,8 @@ npm run build
 
 ```powershell
 dotnet run --project src/instrumentation/api/Devices.Instrumentation.Web.csproj --urls http://localhost:5093
-dotnet test tests/Devices.Instrumentation.Tests/Devices.Instrumentation.Tests.csproj
-node --import tsx --test tests\instrumentation\instrumentation-localization.test.ts tests\instrumentation\instrumentation-react-telemetry.test.ts
+dotnet test tests/instrumentation/api/Devices.Instrumentation.Tests/Devices.Instrumentation.Tests.csproj
+node --import tsx --test tests\instrumentation\ui\instrumentation-localization.test.ts tests\instrumentation\ui\instrumentation-react-telemetry.test.ts
 ```
 
 The direct `dotnet run` command starts the API only and requires the database, JWT and M2M settings to be configured first; checked-in settings intentionally contain no credentials. It does not serve the browser site. For the full local stack, use the [Compose development environment](development-environment.md).

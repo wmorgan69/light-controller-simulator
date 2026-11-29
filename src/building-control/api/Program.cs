@@ -57,7 +57,7 @@ builder.Services.AddSingleton(provider =>
         provider.GetRequiredService<ILogger<BuildingControlOwnerLease>>());
 });
 builder.Services.AddHostedService(provider => provider.GetRequiredService<BuildingControlOwnerLease>());
-builder.Services.AddHttpClient("accounts-identity")
+builder.Services.AddHttpClient("accounts-identity", client => client.Timeout = TimeSpan.FromSeconds(100))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddSingleton<IAccountsIdentityLookup, AccountsIdentityLookup>();
 builder.Services.AddHttpClient(nameof(AccountInvitationClient), client => client.Timeout = TimeSpan.FromSeconds(30))
@@ -100,10 +100,108 @@ app.MapGet("/api/buildings/discovery", (BuildingRuntimeRegistry runtimes, HttpCo
         PermissionAuthorization.IsMachineToken(context.User) &&
         PermissionAuthorization.HasPermission(context.User, "simulator:read")));
 
-app.MapGet("/api/buildings/{buildingId:guid}", (Guid buildingId, BuildingRuntimeRegistry runtimes) =>
-    runtimes.TryGet(buildingId, out var runtime)
-        ? Results.Ok(new BuildingListItem(runtime.Id, runtime.Catalog.Name))
-        : Results.NotFound()).RequireBuildingAccess(BuildingRole.Viewer);
+app.MapGet("/api/buildings/{buildingId:guid}", (Guid buildingId, HttpContext context, BuildingMembershipStore memberships) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    var userId = BuildingAuthorizationContext.GetUserAccountId(context);
+    var building = userId is { } id ? memberships.FindDetailsForUser(buildingId, id) : null;
+    return building is null ? Results.NotFound() : Results.Ok(building);
+}).RequireBuildingAccess(BuildingRole.Viewer);
+
+app.MapPut("/api/buildings/{buildingId:guid}", (Guid buildingId, UpdateBuildingDetailsRequest request,
+    HttpContext context, BuildingCatalogStore catalog, BuildingRuntimeRegistry runtimes,
+    IHostApplicationLifetime lifetime, ILoggerFactory loggerFactory) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    var name = request.Name?.Trim();
+    if (!BuildingDetailsValidation.IsValid(name, request.Latitude, request.Longitude))
+        return Results.Problem(statusCode: StatusCodes.Status400BadRequest,
+            title: "Invalid building details",
+            detail: "Provide a nonblank name without NUL characters and either no coordinates or a valid WGS84 coordinate pair.");
+    if (!BuildingDetailsValidation.TryParseRevision(request.DetailsRevision, out var expectedRevision))
+        return Results.Problem(statusCode: StatusCodes.Status400BadRequest,
+            title: "Invalid building details revision",
+            detail: "Provide a positive decimal-string detailsRevision from the building list or details.");
+    var userId = BuildingAuthorizationContext.GetUserAccountId(context);
+    if (userId is null) return Results.Forbid();
+    if (!runtimes.TryGet(buildingId, out var runtime)) return Results.NotFound();
+    BuildingDetailsUpdateResult result;
+    try
+    {
+        result = runtime.UpdateDetails(catalog, userId.Value, name!, request.Latitude, request.Longitude, expectedRevision,
+            ControlAuditEvent.From(context, "building.details.updated", "building", buildingId.ToString("D")));
+    }
+    catch (BuildingDetailsCommitUncertainException exception)
+    {
+        loggerFactory.CreateLogger("BuildingDetails").LogError(
+            "Building details commit outcome is uncertain ({ErrorType}); Building Control is stopping for recovery.",
+            exception.InnerException?.GetType().Name ?? exception.GetType().Name);
+        lifetime.StopApplication();
+        return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+            title: "Building details outcome uncertain",
+            detail: "The details may have been saved. Building Control is stopping for recovery; check the building details before trying again.");
+    }
+    return result.Status switch
+    {
+        BuildingDetailsUpdateStatus.NotFound => Results.NotFound(),
+        BuildingDetailsUpdateStatus.Forbidden => Results.Forbid(),
+        BuildingDetailsUpdateStatus.Conflict => Results.Problem(statusCode: StatusCodes.Status409Conflict,
+            type: "urn:devices:problem:building-details-conflict",
+            title: "Building details conflict",
+            detail: "The building details have changed. Reload them before trying again."),
+        BuildingDetailsUpdateStatus.Updated => Results.Ok(new BuildingCreatedResponse(
+            result.Building!.Id, result.Building.Name, result.Building.Latitude, result.Building.Longitude,
+            result.Building.DetailsRevision.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+        _ => throw new InvalidOperationException("The building details update returned an invalid status.")
+    };
+}).RequireBuildingAccess(BuildingRole.Editor)
+    .WithName("UpdateBuildingDetails")
+    .WithSummary("Update a building's name and optional coordinates.");
+
+app.MapPost("/api/buildings/{buildingId:guid}/details/reconcile", (Guid buildingId,
+    ReconcileBuildingDetailsRequest request, HttpContext context, BuildingCatalogStore catalog,
+    BuildingRuntimeRegistry runtimes, IHostApplicationLifetime lifetime, ILoggerFactory loggerFactory) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    if (!BuildingDetailsValidation.TryParseRevision(request.DetailsRevision, out var expectedRevision))
+        return Results.Problem(statusCode: StatusCodes.Status400BadRequest,
+            title: "Invalid building details revision",
+            detail: "Provide a positive decimal-string detailsRevision from the building list or details.");
+    var userId = BuildingAuthorizationContext.GetUserAccountId(context);
+    if (userId is null) return Results.Forbid();
+    if (!runtimes.TryGet(buildingId, out var runtime)) return Results.NotFound();
+    BuildingDetailsUpdateResult result;
+    try
+    {
+        result = runtime.ReconcileDetails(catalog, userId.Value, expectedRevision,
+            ControlAuditEvent.From(context, "building.details.reconciled", "building", buildingId.ToString("D")));
+    }
+    catch (BuildingDetailsCommitUncertainException exception)
+    {
+        loggerFactory.CreateLogger("BuildingDetails").LogError(
+            "Building details reconciliation commit outcome is uncertain ({ErrorType}); Building Control is stopping for recovery.",
+            exception.InnerException?.GetType().Name ?? exception.GetType().Name);
+        lifetime.StopApplication();
+        return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+            title: "Building details reconciliation outcome uncertain",
+            detail: "The revision fence may have been committed. Building Control is stopping for recovery; reconcile again after recovery.");
+    }
+    return result.Status switch
+    {
+        BuildingDetailsUpdateStatus.NotFound => Results.NotFound(),
+        BuildingDetailsUpdateStatus.Forbidden => Results.Forbid(),
+        BuildingDetailsUpdateStatus.Conflict => Results.Problem(statusCode: StatusCodes.Status409Conflict,
+            type: "urn:devices:problem:building-details-conflict",
+            title: "Building details conflict",
+            detail: "The supplied revision is newer than the current building details and was not fenced."),
+        BuildingDetailsUpdateStatus.Updated => Results.Ok(new BuildingCreatedResponse(
+            result.Building!.Id, result.Building.Name, result.Building.Latitude, result.Building.Longitude,
+            result.Building.DetailsRevision.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+        _ => throw new InvalidOperationException("The building details reconciliation returned an invalid status.")
+    };
+}).RequireBuildingAccess(BuildingRole.Editor)
+    .WithName("ReconcileBuildingDetails")
+    .WithSummary("Fence a pending details update and return the current building details.");
 
 app.MapGet("/api/buildings/{buildingId:guid}/access", (HttpContext context) =>
 {
@@ -120,10 +218,7 @@ app.MapPost("/api/buildings", async (CreateBuildingRequest request, HttpContext 
     CancellationToken cancellationToken) =>
 {
     var name = request.Name?.Trim();
-    if (string.IsNullOrWhiteSpace(name) || name.Length > 200 || name.Contains('\0') ||
-        (request.Latitude is null) != (request.Longitude is null) ||
-        request.Latitude is { } latitude && (!double.IsFinite(latitude) || latitude is < -90 or > 90) ||
-        request.Longitude is { } longitude && (!double.IsFinite(longitude) || longitude is < -180 or > 180))
+    if (!BuildingDetailsValidation.IsValid(name, request.Latitude, request.Longitude))
         return Results.Problem(statusCode: StatusCodes.Status400BadRequest,
             title: "Invalid building details",
             detail: "Provide a nonblank name without NUL characters and either no coordinates or a valid WGS84 coordinate pair.");
@@ -138,7 +233,7 @@ app.MapPost("/api/buildings", async (CreateBuildingRequest request, HttpContext 
     {
         creatorId = await identityLookup.FindActiveUserIdAsync(context, cancellationToken);
     }
-    catch (Exception exception) when (exception is HttpRequestException or InvalidDataException)
+    catch (Exception exception) when (AccountsIdentityLookup.IsDependencyFailure(exception, cancellationToken))
     {
         return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
             title: "Account identity unavailable",
@@ -161,7 +256,7 @@ app.MapPost("/api/buildings", async (CreateBuildingRequest request, HttpContext 
     try
     {
         result = BuildingRuntimeRegistration.Create(
-            () => catalog.Create(name, request.Latitude, request.Longitude, creatorId.Value, audit),
+            () => catalog.Create(name!, request.Latitude, request.Longitude, creatorId.Value, audit),
             context.RequestServices.GetRequiredService<IHostApplicationLifetime>().StopApplication);
     }
     catch (BuildingCreationCommitUncertainException exception)
@@ -207,7 +302,8 @@ app.MapPost("/api/buildings", async (CreateBuildingRequest request, HttpContext 
     }
 
     var response = new BuildingCreatedResponse(
-        created.Building.Id, created.Building.Name, created.Building.Latitude, created.Building.Longitude);
+        created.Building.Id, created.Building.Name, created.Building.Latitude, created.Building.Longitude,
+        created.Building.DetailsRevision.ToString(System.Globalization.CultureInfo.InvariantCulture));
     return Results.Created($"/api/buildings/{created.Building.Id:D}", response);
 })
     .RequireAuthorization(policy => policy.RequireAssertion(context =>

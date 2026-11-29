@@ -186,7 +186,7 @@ public sealed class BuildingMembershipStore(string connectionString)
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT b.id, b.name, b.latitude, b.longitude, m.role
+            SELECT b.id, b.name, b.latitude, b.longitude, m.role, b.details_revision
             FROM control.building_member AS m
             JOIN control.building AS b ON b.id = m.building_id
             WHERE m.user_account_id = @user
@@ -203,10 +203,32 @@ public sealed class BuildingMembershipStore(string connectionString)
                 reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetDouble(2),
                 reader.IsDBNull(3) ? null : reader.GetDouble(3),
-                role.ToString().ToLowerInvariant()));
+                role.ToString().ToLowerInvariant(),
+                reader.GetInt64(5).ToString(System.Globalization.CultureInfo.InvariantCulture)));
         }
 
         return buildings;
+    }
+
+    public BuildingCreatedResponse? FindDetailsForUser(Guid buildingId, Guid userAccountId)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT b.id, b.name, b.latitude, b.longitude, b.details_revision
+            FROM control.building_member AS m
+            JOIN control.building AS b ON b.id = m.building_id
+            WHERE m.user_account_id = @user AND b.id = @building
+            """;
+        command.Parameters.AddWithValue("user", userAccountId);
+        command.Parameters.AddWithValue("building", buildingId);
+        using var reader = command.ExecuteReader();
+        return reader.Read()
+            ? new(reader.GetGuid(0), reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetDouble(2),
+                reader.IsDBNull(3) ? null : reader.GetDouble(3),
+                reader.GetInt64(4).ToString(System.Globalization.CultureInfo.InvariantCulture))
+            : null;
     }
 
     private NpgsqlConnection Open()

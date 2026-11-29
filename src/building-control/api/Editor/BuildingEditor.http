@@ -9,12 +9,33 @@
 @buildingId = 0195b7d0-96d1-7b11-9d8a-7744b0d1c516
 @invitationId = 0195b7d0-96d1-7b11-9d8a-7744b0d1c517
 @memberId = 0195b7d0-96d1-7b11-9d8a-7744b0d1c518
+# Copy detailsRevision from the building list or detail response before editing.
+@detailsRevision = 1
 # Copy editRevision from the editor response. Update revision after each write.
 @revision = 1
 
 ### List buildings available to this user, including role and optional coordinates
 GET {{baseUrl}}/api/buildings
 Authorization: Bearer {{accessToken}}
+
+### Read current building details and their revision
+GET {{baseUrl}}/api/buildings/{{buildingId}}
+Authorization: Bearer {{accessToken}}
+
+### Editor or owner with MFA: update building details (both coordinates may be null)
+PUT {{baseUrl}}/api/buildings/{{buildingId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{ "name": "North building", "latitude": 0, "longitude": 0, "detailsRevision": "{{detailsRevision}}" }
+
+### Fence an update with an unknown outcome and return current details (editor or owner with MFA)
+# Use the detailsRevision from that update; retry reconciliation if its outcome is unknown.
+POST {{baseUrl}}/api/buildings/{{buildingId}}/details/reconcile
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{ "detailsRevision": "{{detailsRevision}}" }
 
 ### Read this user's local role for the building
 GET {{baseUrl}}/api/buildings/{{buildingId}}/access

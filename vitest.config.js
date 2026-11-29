@@ -5,8 +5,8 @@ export default defineConfig({
     environment: 'jsdom',
     include: [
       'tests/**/*.component.test.tsx',
-      'tests/building-control/simulator-react-model.test.ts',
-      'tests/instrumentation/instrumentation-react-telemetry.test.ts'
+      'tests/building-control/ui/simulator-react-model.test.ts',
+      'tests/instrumentation/ui/instrumentation-react-telemetry.test.ts'
     ],
     coverage: {
       provider: 'v8',

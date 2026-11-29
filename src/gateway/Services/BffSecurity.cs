@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Hosting;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Devices.Gateway.Persistence;
 
 namespace Devices.Gateway.Services;
@@ -78,6 +79,9 @@ public static class BffCookieConfiguration
         OpenIdConnectOptions options,
         bool allowHttpDevelopment)
     {
+        options.ResponseMode = allowHttpDevelopment
+            ? OpenIdConnectResponseMode.Query
+            : OpenIdConnectResponseMode.FormPost;
         var securePolicy = allowHttpDevelopment
             ? CookieSecurePolicy.SameAsRequest
             : CookieSecurePolicy.Always;

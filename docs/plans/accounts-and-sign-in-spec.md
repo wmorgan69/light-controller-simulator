@@ -1,6 +1,6 @@
 # Accounts, sign-in and service split specification
 
-**Status: account and building-access implementation is under validation and review.** Building membership and invitations are implemented; the separate map dashboard remains planned. Real Auth0 and the current full Compose smoke test remain unverified. This document records the agreed direction for accounts, sign-in, JWT-protected APIs and splitting the web applications into separate site and API services. The service/site split, Accounts API/Auth0 BFF, JWT permission authorization, shell and account-management UI, and MQTT TLS are implemented.
+**Status: account and building-access implementation, including the map dashboard, is under validation and review.** Building membership, invitations and the dashboard are implemented. Real Auth0 sign-in, the real tile-provider/network path, the current full Compose smoke test, and browser/UX validation remain unverified. This document records the agreed direction for accounts, sign-in, JWT-protected APIs and splitting the web applications into separate site and API services. The service/site split, Accounts API/Auth0 BFF, JWT permission authorization, shell and account-management UI, and MQTT TLS are implemented.
 
 ## Table of contents
 
@@ -29,9 +29,9 @@ Add user accounts and authenticated access to the Building Control and Lighting 
 - A new **accounts service** that owns users and their sign-in identities and exposes the signed-in user's profile.
 - **Auth0** as the identity provider using OpenID Connect, with access tokens issued as JWTs.
 - Splitting each existing web application into a **site** (static frontend) and an **API** service. Every API validates a JWT on every endpoint except explicitly anonymous health endpoints.
-- A **shell site** that handles sign-in and presents a simple dashboard linking to the two existing sites.
+- A **shell site** that handles sign-in and presents the authorized building dashboard, links to both existing sites, and provides building and invitation actions.
 - **TLS** for the existing authenticated MQTT broker.
-- In later phases, **building access**: each user can belong to several buildings with a role in each, and building owners can invite other users. See [building access](#building-access-phases-7-8). Multiple-building support in phase 6 is implemented and locally validated.
+- **Building access:** users can belong to several buildings with a role in each, and building owners can invite other users. See the implemented [building access](#building-access-phases-7-8). Multiple-building support in phase 6 is implemented.
 
 Out of scope: production hosting, multi-tenant organizations, physical device integration, translations, and non-English UI. These remain covered by the [production IoT architecture proposal](../infrastructure/production-iot-architecture.md#user-accounts-and-sign-in).
 
@@ -45,7 +45,7 @@ Out of scope: production hosting, multi-tenant organizations, physical device in
 - MQTT uses TLS with per-application credentials and topic access control lists.
 - Instrumentation polls Building Control's HTTP API over the internal Compose network at `simulator-api:8080` using a cached M2M access token; browser requests use the gateway prefixes `/api/building-control/*` and `/api/instrumentation/*`.
 
-Phase 1's private development ingress credential is not user authentication. The gateway requires a BFF session for browser API routes. The shell at `/` offers sign-in and displays permission-aware application cards after account loading; `/users` provides administrator invitation and account management.
+Phase 1's private development ingress credential is not user authentication. The gateway requires a BFF session for browser API routes. The shell at `/` offers sign-in and, after authentication, the membership-filtered building dashboard; `/users` provides administrator invitation and account management.
 
 ## Agreed decisions
 
@@ -66,7 +66,7 @@ Phase 1's private development ingress credential is not user authentication. The
 | 13 | Auth0 API audiences | One shared audience for all APIs; permissions distinguish what each caller can do. |
 | 14 | Multi-factor authentication | Required for users with `accounts:admin` or `building:edit`; optional for others. In the building access phases, editor and owner actions require an MFA-authenticated session; see [building roles](#building-roles). |
 | 15 | Audit records | Stored in PostgreSQL for sign-ins, account administration and privileged mutations, with 90-day retention; see [audit records](#audit-records). |
-| 16 | Per-building authorization | Delivered in later phases after multi-building support. Four roles for each building: viewer, operator, editor, owner. Owners invite users, including people without accounts, and can grant any role up to owner. Users with `buildings:create` become owner of the buildings they create. Building invitations expire after 7 days. See [building access](#building-access-phases-7-8). |
+| 16 | Per-building authorization | Implemented in phases 7-8 after multi-building support. Four roles for each building: viewer, operator, editor, owner. Owners invite users, including people without accounts, and can grant any role up to owner. Users with `buildings:create` become owner of the buildings they create. Building invitations expire after 7 days. See [building access](#building-access-phases-7-8). |
 
 ## Proposed architecture
 
@@ -181,8 +181,8 @@ sequenceDiagram
 - The gateway's session cookie is `HttpOnly`, `Secure` where TLS is used, `SameSite=Lax`, and encrypted with ASP.NET Core Data Protection. Data Protection keys are persisted to a volume so a gateway restart does not sign everyone out, and are never committed.
 - Tokens remain server-side. The cookie contains only an opaque session identifier. The authentication ticket, which includes the access and refresh tokens, is kept in a server-side `ITicketStore` backed by a dedicated `gateway` schema and `gateway_app` role (see [gateway session store](#gateway-session-store)), not in the cookie. Tests verify that the cookie contains no tokens.
 - Refresh tokens use Auth0 rotation; the gateway refreshes access tokens before expiry and signs the user out if refresh fails. Access tokens have a short lifetime (proposed 10 minutes or less).
-- Install [`deploy/auth0-account-id-action.cjs`](../../deploy/auth0-account-id-action.cjs) as a separate Auth0 post-login Action in the Login flow, without replacing the existing MFA and verified-email Action. It copies only `event.user.app_metadata.user_account_id` into the `https://devices.example/user_account_id` access-token claim. Deploy and test the Action for both login and refresh-token exchange; machine tokens do not receive this user claim. The Accounts Management API client needs `read:users` and `update:users`.
-- Invitation creation, identity linking and first-admin bootstrap provision the local UUID in Auth0 application metadata. Sign-in sync checks the authoritative linked account and repairs missing or incorrect metadata. When metadata was repaired or the validated access token lacks the matching claim, the gateway refreshes and submits the new token to Accounts for validation before creating the session; a failed refresh or a missing, wrong or ambiguous claim rejects sign-in. This prerequisite does not yet enforce building membership or change building authorization.
+- Install [`deploy/auth0/auth0-account-id-action.cjs`](../../deploy/auth0/auth0-account-id-action.cjs) as a separate Auth0 post-login Action in the Login flow, without replacing the existing MFA and verified-email Action. It copies only `event.user.app_metadata.user_account_id` into the `https://devices.example/user_account_id` access-token claim. Deploy and test the Action for both login and refresh-token exchange; machine tokens do not receive this user claim. The Accounts Management API client needs `read:users` and `update:users`.
+- Invitation creation, identity linking and first-admin bootstrap provision the local UUID in Auth0 application metadata. Sign-in sync checks the authoritative linked account and repairs missing or incorrect metadata. When metadata was repaired or the validated access token lacks the matching claim, the gateway refreshes and submits the new token to Accounts for validation before creating the session; a failed refresh or a missing, wrong or ambiguous claim rejects sign-in. This identity-sync prerequisite does not itself enforce building membership; the implemented building authorization is described below.
 - For unsafe methods (`POST`, `PUT`, `PATCH`, `DELETE`) the gateway requires a custom request header (for example `X-CSRF: 1`) in addition to the SameSite cookie, rejecting requests without it with `403`.
 - Sign-out clears the local session and calls Auth0's logout endpoint. Session idle and absolute lifetimes are configured in the gateway and documented.
 - The `returnUrl` must be a local path; absolute or protocol-relative URLs are rejected to prevent open redirects.
@@ -227,7 +227,7 @@ Re-enabling while revocation is pending returns `503` problem type `urn:devices:
 
 ### First administrator
 
-With invite-only access, no one can invite the first user through the API. A one-time bootstrap command in the accounts service (for example `dotnet run --project src/accounts/api -- bootstrap-admin --auth0-user-id <id>`) takes an existing Auth0 user, creates the matching active `user_account` and `user_identity`, and assigns the `accounts:admin` role through the Management API. It refuses to run when an active administrator already exists. In phase 7, a fresh building catalog starts empty; the first user with `buildings:create` creates a building and becomes its owner in the same transaction. The administrator role does not itself grant `buildings:create`, so an operator must grant that permission to an authorized creator in Auth0. The command and the manual Auth0 tenant setup it depends on are documented in the development environment guide.
+With invite-only access, no one can invite the first user through the API. A one-time bootstrap command in the accounts service (for example `dotnet run --project src/accounts/api -- bootstrap-admin --auth0-user-id <id>`) takes an existing Auth0 user, creates the matching active `user_account` and `user_identity`, and assigns the `accounts:admin` role through the Management API. It refuses to run when an active administrator already exists. A fresh building catalog starts empty; the first user with `buildings:create` creates a building and becomes its owner in the same transaction. The administrator role does not itself grant `buildings:create`, so an operator must grant that permission to an authorized creator in Auth0. The command and the manual Auth0 tenant setup it depends on are documented in the development environment guide.
 
 ## Data and database
 
@@ -350,21 +350,22 @@ Phase 3 removes the former local access policies and their configuration keys. M
 
 ## Sites and dashboard
 
-- **Shell site:** a signed-out page with a sign-in action, and a signed-in dashboard with two cards linking to Building Control and Lighting Instrumentation. Cards for sites the user lacks permission for are hidden or shown as unavailable with explanatory text.
+- **Shell site:** a signed-out page with a sign-in action and a signed-in, membership-filtered building dashboard. Building Control and Instrumentation links are shown for the selected building according to the user's role.
 - **Shared header:** the signed-in user's name and a sign-out action in all three sites, from a small shared frontend module.
 - Administrators with `accounts:admin` can open `/users`, invite by name and email, page through accounts, and confirm disable or enable actions. The Accounts API remains authoritative and additionally requires MFA; the UI offers MFA sign-in when administration is forbidden. A successful disable queues asynchronous revocation, and a pending revocation can prevent re-enabling.
-- **Phase 7 dashboard:** extend the phase-6 shell building selector with an authorized building list and map. Selecting a building offers its Building Control and Instrumentation views, and permitted users can create buildings or open the existing editor. The [dashboard UX concept](../ux/building-dashboard/ux.md) describes the proposed layouts and states.
+- **Building dashboard (phases 7-8, implemented):** show the authorized, searchable building list with optional CesiumJS map imagery. Selecting a building from the list or marker exposes its Building Control and Instrumentation links; search filters entries and markers, and clears a selection that no longer matches. The map is not required for navigation or actions, and buildings without locations remain in the list. Before imagery loads, the dashboard explains what the tile provider may receive and offers an explicit map-or-list-only choice; linked provider attribution is visible when map configuration is available. The [dashboard UX concepts](../ux/building-dashboard/ux.md) are static illustrations, not screenshots.
+- **Building actions:** callers with `buildings:create` can add buildings with an optional coordinate pair. Editors and owners can open the existing design editor or edit the building name and coordinates separately. Membership and invitation controls are shown according to the selected building and caller's role; invitation responses require a verified matching email. The API remains authoritative and editor/owner actions require MFA step-up, followed by an explicit user retry.
 - Each site calls `/api/accounts/me` on load and distinguishes loading, signed-out, forbidden, error and ready states. Building Control hides or disables controls the user lacks permission for, but the API remains the authority.
 - New text, including accessibility labels and error messages, goes in the appropriate English localization resources. See the [shell UX guide](../ux/shell/ux.md) and [shared design language](../ux/design-language.md).
 - These are separately built sites, not runtime micro-frontends; Module Federation and similar frameworks are not used.
 
 ## Building access (phases 7-8)
 
-Phase 6 multi-building support uses the existing system-wide permissions. Phases 7 and 8 add building membership and invitations; until then, there is no membership filtering or role-based authorization.
+Phase 6 introduced multi-building support with system-wide permissions. Phases 7 and 8 implement building membership, invitations and role-based authorization; the current dashboard uses the authorized building list and role-aware controls.
 
 ### Multi-building prerequisite
 
-Per-building membership requires the [multi-building prerequisite](multi-building-dashboard-spec.md#multi-building-prerequisite), including per-building routes, runtime state and telemetry. That specification also covers the later dashboard and map.
+Per-building membership depends on the [multi-building prerequisite](multi-building-dashboard-spec.md#multi-building-prerequisite), including per-building routes, runtime state and telemetry. The companion specification also documents the implemented dashboard and map.
 
 ### Building roles
 
@@ -480,12 +481,15 @@ stateDiagram-v2
 
 ### Building dashboard and map
 
-See the [multi-building and dashboard specification](multi-building-dashboard-spec.md#building-dashboard-and-map) for location, map, privacy and UX requirements.
+The implemented dashboard lists only the signed-in user's authorized buildings, supports local name search and selection from either the list or map, and keeps map markers synchronized with the visible search results. The list retains buildings without coordinates and all building actions remain available without imagery. **Add building** is permission-gated; editor/owner users can edit building details separately from opening the existing design editor. Membership and invitation UI follows the selected building and role. Details responses include a positive decimal-string `detailsRevision`; a details update must submit the revision it was based on, and a stale update returns `409` (`urn:devices:problem:building-details-conflict`). After an uncertain save or conflict, the user explicitly checks details, fencing the attempted revision before the current values are returned for review. Updates are never replayed automatically. MFA-required detail edits and checks also offer step-up sign-in followed by an explicit retry.
+
+The map uses configured CesiumJS imagery. Before requesting tiles, it identifies the configured provider and explains possible disclosure of IP address, approximate viewed area, browser information, referrer and access time. Building names, IDs and exact marker coordinates are not sent to the provider. Users explicitly choose to load imagery or continue list-only. Linked attribution is shown whenever map configuration is available; provider-specific privacy information is linked where configured. Map/configuration failures provide retry, and imagery failure also offers list-only navigation. See the [multi-building and dashboard specification](multi-building-dashboard-spec.md#building-dashboard-and-map) for location, privacy and validation details.
 
 ## Local development and testing
 
 - Compose includes the gateway, Accounts API, both split APIs and three site assets. NGINX remains the only host-published web entry point and is bound to loopback. The shell dashboard and account-management UI use the existing Accounts API.
 - Interactive sign-in requires a configured Auth0 development tenant and the one-time Auth0 user bootstrap in the [development environment guide](../technical/development-environment.md#auth0-setup-and-first-administrator). Tenant values and secrets are configured only through `.env`; a post-login Action must require MFA for `accounts:admin` and `building:edit`, mark the validated access token with `https://devices.example/mfa_required`, and honor the gateway's step-up `acr_values`.
+- Real Auth0 sign-in and the configured tile provider's external network behavior have not been verified. Browser/UX validation, including desktop and narrow-mobile behavior, remains pending; automated implementation checks do not substitute for that evidence.
 - There is no sign-in bypass. Automated tests and CI smoke tests do not call Auth0. CI uses the isolated test OpenID Connect issuer and the same production code paths; the issuer is available only through the test Compose overlay, not the default configuration.
 - Accounts and Gateway persistence tests require four connection strings to a disposable PostgreSQL 18 database prefixed `devices_accounts_test_`: runtime `accounts_app`/`gateway_app` and migration `accounts_migrator`/`gateway_migrator`. Never point them at a development or user database.
 - Focused phase-2 tests exercise the authorization fallback and MFA gate, issuer/subject synchronization and invitation activation, disable/outbox behavior, audit append-only grants and privileged retention, encrypted server-side ticket storage, expiry/revocation, CSRF and redirect validation. CI additionally bootstraps the fake admin and completes an OIDC/PKCE sign-in through the gateway before testing authenticated routes.
@@ -501,22 +505,21 @@ See the [multi-building and dashboard specification](multi-building-dashboard-sp
 5. Instrumentation receives revisioned controller snapshots by authenticated HTTP polling and per-controller telemetry by MQTT over TLS; the plaintext MQTT listener is unavailable.
 6. The `accounts` and `gateway` schemas initialize from versioned scripts; runtime roles cannot access other schemas without explicit grants, and `accounts_app` cannot update or delete audit rows directly.
 7. The removed local access policies and configuration keys are absent from code, configuration and documentation, with replacement tests in place.
-8. After the building access phases, a user sees and can act on only the buildings they are a member of, within their role. Role changes apply to the next Building Control request and within 30 seconds in Instrumentation; editor and owner actions require MFA step-up; every building keeps at least one owner; and an owner can invite an email address, which the invitee accepts from the dashboard after signing in with that verified email.
-   The dashboard provides a list and map of authorized buildings, supports both site links, and remains usable without map data; buildings without coordinates remain visible in the list.
+8. A user sees and can act on only the buildings they are a member of, within their role. Role changes apply to the next Building Control request and within 30 seconds in Instrumentation; editor and owner actions require MFA step-up; every building keeps at least one owner; and an owner can invite an email address, which the invitee accepts from the dashboard after signing in with that verified email. The implemented dashboard provides the authorized list and optional map, supports both site links, and remains usable without imagery; buildings without coordinates remain visible in the list. Browser/UX, real Auth0 and real tile-provider/network validation remain open.
 9. Solution build and tests, frontend checks, Compose smoke tests, and code, security and UX reviews pass, with exact commands and results recorded.
 
 ## Delivery sequence
 
-The steps below describe implementation milestones. The current delivery groups accounts, building access, invitations, source reorganization and Docker cleanup into one pull request; the dashboard and map implementation follows separately. The accounts pull request must leave the existing shell usable with membership authorization and invitation handling, while the map-specific acceptance criteria remain open until the dashboard work is complete.
+The steps below describe implementation milestones. The current delivery groups accounts, building access, invitations, dashboard/map implementation, source reorganization and Docker cleanup. The implementation is in place; real Auth0, tile-provider/network, full Compose smoke-test, browser/UX validation and review evidence remain pending.
 
 1. **Service split, no authentication (implemented).** Split both applications into API and site, add the gateway with YARP routing and path prefixes, update Compose, NGINX, the Dockerfile and the solution, and retire port `5081`. The development stack uses an internal ingress credential between NGINX and the gateway.
 2. **Accounts service and sign-in (implemented).** Add `Devices.Security` with JWT validation, isolated `accounts`/`gateway` schemas and migration roles, a fallback-protected Accounts API, Auth0 BFF sign-in/sign-out, encrypted server-side tickets and revocation, CSRF, open-redirect protection, MFA, invite-only identity sync, invitations, disable/enable, first-administrator bootstrap and append-only `accounts.audit_event`.
 3. **API authorization (implemented).** Apply `Devices.Security` and permission policies to Building Control and Instrumentation, derive independent simulator and editor capabilities from permissions, add an Instrumentation M2M client and authenticated polling, add the append-only `control.audit_event` with bounded 90-day retention and visible queue-drop status, and remove obsolete local policies/configuration.
 4. **Shell site and administration UI (implemented).** Add the dashboard, shared header, permission-aware UI states and the user invitation and management screens.
 5. **MQTT TLS (implemented).** Add certificate provisioning, the TLS listener and client configuration.
-6. **Multiple buildings (implemented; local validation complete).** Deliver the [multi-building prerequisite](#multi-building-prerequisite) with `buildings:create`, a bounded per-building runtime, building-specific routes, telemetry and MQTT topics, and a simple shell selector. Access still uses the system-wide permissions; there is no map or membership UI. Real Auth0 and the current full Compose smoke test remain unverified.
-7. **Building roles and membership.** Add `control.building_member`, the building authorization handler, building-specific `/api/capabilities`, and MFA step-up for editor and owner actions. Start with an empty building catalog; creation assigns the creator as owner transactionally. Stop granting the building-related system-wide permissions to users. Add the authorized building list and map dashboard, optional locations, and role-aware building actions.
-8. **Building invitations.** Add `control.building_invitation`, `control.account_provisioning_request` and its worker, the owner invitation and member management endpoints and UI, Building Control's `accounts:invite` M2M client and the internal accounts endpoint, rate limits, and acceptance from the dashboard.
+6. **Multiple buildings (implemented).** Deliver the [multi-building prerequisite](#multi-building-prerequisite) with `buildings:create`, a bounded per-building runtime, building-specific routes, telemetry and MQTT topics, and the initial simple shell selector.
+7. **Building roles and membership (implemented).** Add `control.building_member`, the building authorization handler, building-specific `/api/capabilities`, MFA step-up for editor and owner actions, authorized list and map dashboard, optional locations, and role-aware building actions. Start with an empty building catalog; creation assigns the creator as owner transactionally. Stop granting the building-related system-wide permissions to users.
+8. **Building invitations (implemented).** Add `control.building_invitation`, `control.account_provisioning_request` and its worker, the owner invitation and member management endpoints and UI, Building Control's `accounts:invite` M2M client and the internal accounts endpoint, rate limits, and acceptance from the dashboard.
 
 Update the affected technical guides, UX guides, [plan](plan.md), [documentation index](../README.md) and changelog in the same pull request as each behavior change.
 
@@ -532,7 +535,7 @@ All earlier open decisions are recorded in [agreed decisions](#agreed-decisions)
 ## Related documentation
 
 - [Project plan](plan.md) - goals, architecture and remaining work.
-- [Multi-building and dashboard specification](multi-building-dashboard-spec.md) - building-scoped runtime, location, map and dashboard proposal.
+- [Multi-building and dashboard specification](multi-building-dashboard-spec.md) - building-scoped runtime, location, map and dashboard behavior.
 - [Development environment specification](development-environment-spec.md) and [guide](../technical/development-environment.md) - Compose, NGINX, PostgreSQL and MQTT setup this work extends.
 - [Building Control](../technical/building-control.md) and [Building editor specification](building-editor-spec.md) - current endpoints and local access rules being replaced.
 - [Lighting Instrumentation](../technical/building-instrumentation.md) - polling and MQTT behavior affected by service-to-service access and TLS.

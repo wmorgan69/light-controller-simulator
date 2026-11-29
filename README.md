@@ -147,6 +147,7 @@ Open `http://localhost:5080/` and sign in with the bootstrapped Auth0 administra
 ```text
 Dockerfile                       Release-build, development, and proxy container stages
 database/                        PostgreSQL control and telemetry initial schemas/ERDs
+deploy/auth0/                    Auth0 development setup and Actions
 deploy/docker/                   Compose stack, live-development overlay and local service setup
 deploy/kubernetes/               Placeholder for a future Kubernetes deployment
 deploy/docker-dev-setup.sh       Local development credential setup
@@ -173,14 +174,16 @@ src/
     Devices.Security/            Shared JWT validation and permission policies
     frontend/                    Shared account state and signed-in header
 tests/
-  Devices.Accounts.Tests/        Accounts, migration and server-side session tests
-  Devices.Gateway.Tests/         Gateway ingress and proxy tests
-  building-control/              Building Control browser and component tests
-  instrumentation/              Instrumentation browser and component tests
-  deployment/                   Docker setup and Compose tests
-  shared/                       Shared tooling and recording-helper tests
-  Devices.Simulator.Tests/       Simulator state-transition tests
-  Devices.Instrumentation.Tests/ Telemetry store tests
+  accounts/api/                  Accounts, migration and server-side session tests
+  building-control/api/          Simulator and Building Control API tests
+  building-control/ui/           Building Control browser and component tests
+  instrumentation/api/           Instrumentation API and telemetry tests
+  instrumentation/ui/            Instrumentation browser and component tests
+  shell/ui/                      Shell dashboard and user-management tests
+  gateway/                       Gateway tests
+  deployment/                    Docker setup and Compose tests
+  shared/                        Cross-service and tooling tests
+  test-oidc/                     Test-only OIDC simulator
 docs/                            Project and application documentation
   assets/                        Diagrams, screenshots, videos, and recording helper
 .github/                         CI, agents, and pull-request workflow
@@ -193,7 +196,7 @@ AGENTS.md                        Repository-wide agent instructions
 dotnet build Devices.slnx
 dotnet test Devices.slnx --no-build --no-restore
 npm run test:components
-node --import tsx --test tests\building-control\building-access.test.ts tests\building-control\placeable-access.test.ts tests\building-control\wiring-routes.test.ts tests\building-control\floor-view.test.ts tests\building-control\room-state.test.ts tests\shared\record-demo.test.mjs tests\building-control\building-design-view.test.ts tests\building-control\building-editor.test.ts tests\building-control\building-editor-ui.test.ts tests\building-control\localization-en.test.ts tests\building-control\simulator-react-model.test.ts tests\instrumentation\instrumentation-localization.test.ts tests\instrumentation\instrumentation-react-telemetry.test.ts
+node --import tsx --test tests\building-control\ui\building-access.test.ts tests\building-control\ui\placeable-access.test.ts tests\building-control\ui\wiring-routes.test.ts tests\building-control\ui\floor-view.test.ts tests\building-control\ui\room-state.test.ts tests\shared\record-demo.test.mjs tests\building-control\ui\building-design-view.test.ts tests\building-control\ui\building-editor.test.ts tests\building-control\ui\building-editor-ui.test.ts tests\building-control\ui\localization-en.test.ts tests\building-control\ui\simulator-react-model.test.ts tests\instrumentation\ui\instrumentation-localization.test.ts tests\instrumentation\ui\instrumentation-react-telemetry.test.ts
 ```
 
 The PostgreSQL persistence tests require isolated PostgreSQL 18 test databases and connection-string environment variables; never point them at development data. See the [contributor guide](docs/contributing/contributor-guide.md#working-on-code-changes) for the variable names and isolation requirements.

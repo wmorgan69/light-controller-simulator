@@ -111,7 +111,8 @@ Browser interface text is in [localization.en.ts](../../src/building-control/ui/
 | Method | Endpoint | Purpose |
 |---|---|---|
 | `GET` | `/api/buildings` | List the signed-in user's buildings, including IDs, names, locations and roles; machine tokens are denied. |
-| `GET` | `/api/buildings/{buildingId}` | Get one accessible building's ID and name. |
+| `GET` | `/api/buildings/{buildingId}` | Get one accessible building's ID, name and optional location. |
+| `PUT` | `/api/buildings/{buildingId}` | Update name and optional paired coordinates; requires editor or owner membership and MFA. |
 | `GET` | `/api/buildings/{buildingId}/access` | Get the caller's role for Instrumentation's access check. |
 | `GET` / `PUT` / `DELETE` | `/api/buildings/{buildingId}/members` and `/members/{userAccountId}` | Owner-only member listing, role changes and removal; owner MFA required. |
 | `DELETE` | `/api/buildings/{buildingId}/membership` | Leave a building, unless the caller is its last owner. |
@@ -130,6 +131,10 @@ Browser interface text is in [localization.en.ts](../../src/building-control/ui/
 | `POST` | `/api/buildings/{buildingId}/scenarios/reset`, `/scenarios/occupancy` | Reset the building or randomize 1–2 occupied rooms per floor. |
 
 All simulator and editor routes are building-scoped; an unknown building or a building where the user is not a member returns `404`. A member with an insufficient role receives `403`. These are API-local routes. Through the gateway, use `/api/building-control/` before each route (for example, `/api/building-control/buildings/{buildingId}/controllers`); browser calls use this prefix automatically. Direct API callers retain the `/api/*` paths. The API process does not serve the site files. There is no unscoped HTTP compatibility route or legacy polling fallback.
+
+Building detail updates accept `{ "name": "...", "latitude": null, "longitude": null, "detailsRevision": "1" }`; coordinates must both be absent or both be finite WGS84 values within latitude `[-90, 90]` and longitude `[-180, 180]`. Names are trimmed, nonblank, at most 200 characters and cannot contain NUL. The required positive decimal-string revision is supplied by building list, detail, creation and update responses. The update rechecks membership and the revision under the building lock, then persists the change, incremented revision and audit event in one transaction. A stale revision returns `409` with problem type `urn:devices:problem:building-details-conflict`; no update or audit is committed. If the commit outcome is uncertain, the API reports `503` and stops for recovery.
+
+To settle an uncertain update, an editor or owner with MFA can call `POST /api/buildings/{buildingId}/details/reconcile` with `{ "detailsRevision": "1" }` from that attempt. Under the building lock, it advances the revision if still current, or leaves an already-advanced revision unchanged, and returns current details. A revision newer than the stored revision returns `409` without fencing. A late update with a fenced revision cannot take effect after reconciliation. The dashboard records pending revisions in browser storage before sending saves and invokes this action only when the user explicitly checks current details, replacing any open draft for review; it does not automatically retry the update. Markers contain a hash of the building ID, a random attempt ID and the revision, not draft details. Hashes are deterministic, not confidentiality or account isolation: other users or scripts sharing the origin can inspect them and test known building IDs. They survive reloads and tabs on the same origin, but clearing site data or switching browsers, devices or origins removes this safeguard.
 
 Invitation creation accepts `{ "email": "...", "role": "viewer" }` (also `operator`, `editor` or `owner`) and returns `202` for both new and duplicate pending invitations without disclosing account existence. It returns `429` after 20 pending invitations per building or 50 new invitations per owner in 24 hours. Invitations expire after seven days. The user-scoped routes reject machine tokens and require trusted, verified email and local account ID claims; mismatched, expired, revoked or already answered invitations return `404`. Lists accept bounded `offset` and `limit` parameters. Acceptance and membership creation are transactional. Examples are in [`BuildingEditor.http`](../../src/building-control/api/Editor/BuildingEditor.http).
 
@@ -181,7 +186,7 @@ Creating a building schedules its current controller states for retained MQTT pu
 
 ## Persistence and backup
 
-The simulator stores buildings, memberships, invitations, the account-provisioning outbox, saved and active designs, the edit revision, retired IDs, controller cleanup work, leases and audit events in the PostgreSQL `control` schema of the shared `devices` database. It connects with its separate `control_app` role; a one-shot initializer creates a fresh schema with an empty building catalog before the API starts. Creating a building saves its initial design and creator's owner membership in one transaction. The current schema includes multi-building support from its initial definition; initialization does not migrate or backfill legacy data. PostgreSQL 18 or later supplies UUIDv7 primary-key defaults; stable design entity and controller IDs are stored separately. Instrumentation uses the distinct `telemetry` schema and `telemetry_app` role; see the [instrumentation persistence guide](building-instrumentation.md#persistence) and [telemetry ERD](../../database/telemetry/erd.mmd).
+The simulator stores buildings, memberships, invitations, the account-provisioning outbox, saved and active designs, design and details revisions, retired IDs, controller cleanup work, leases and audit events in the PostgreSQL `control` schema of the shared `devices` database. It connects with its separate `control_app` role; a one-shot initializer creates a fresh version-2 schema with an empty building catalog. Creating a building saves its initial design and creator's owner membership in one transaction. The initializer rejects older or incompatible schemas rather than migrating or resetting them. PostgreSQL 18 or later supplies UUIDv7 primary-key defaults; stable design entity and controller IDs are stored separately. Instrumentation uses the distinct `telemetry` schema and `telemetry_app` role; see the [instrumentation persistence guide](building-instrumentation.md#persistence) and [telemetry ERD](../../database/telemetry/erd.mmd).
 
 Invitation creation and its provisioning request are committed together. A bounded worker runs every 30 seconds, expires up to 100 invitations, and processes up to 20 outbox entries per pass. It checks invitation state before calling Accounts using its dedicated `accounts:invite` client, retries failures up to ten times with backoff, and stores only sanitized failure codes. An exhausted request remains pending until its invitation is revoked or expires; an owner may revoke and reinvite. The Accounts endpoint preserves existing active and disabled accounts.
 
@@ -200,19 +205,19 @@ config:
 ---
 flowchart LR
   Postgres("PostgreSQL entrypoint<br/>initial roles and schemas") --> Initializer("One-shot schema initializer<br/>control_migrator")
-  Initializer -->|fresh DDL; empty catalog| Schema[("PostgreSQL control schema")]
+  Initializer -->|fresh DDL| Schema[("PostgreSQL control schema")]
   Initializer -->|completed successfully| Api("Building Control API<br/>control_app")
   Api -->|runtime read/write; schema_version read-only| Schema
   classDef default fill:#1E293B,stroke:#60A5FA,color:#F8FAFC;
 ```
 
-The [version 1 initial schema](../../database/control/001_initial.sql) and its [ERD](../../database/control/erd.mmd) support multiple buildings while retaining immutable design versions with same-building saved and active pointers. The registry holds at most `BuildingControl:MaxBuildings` runtimes (default 10); attempts to exceed the configured catalog limit return `409 Conflict`. Missing, partial, or unsupported schemas fail explicitly; initialization never upgrades or resets them.
+The [version 2 initial schema](../../database/control/001_initial.sql) and its [ERD](../../database/control/erd.mmd) support multiple buildings while retaining immutable design versions with same-building saved and active pointers. The registry holds at most `BuildingControl:MaxBuildings` runtimes (default 10); attempts to exceed the configured catalog limit return `409 Conflict`. Missing, partial, or unsupported schemas fail explicitly; initialization never upgrades or resets them.
 
 Audit events record successful simulator mutations and editor saves, activation retries and cleanup retries. Simulator events use a bounded in-memory queue; queue overflow or exhausted write retries increment `auditEventsDropped`, exposed with the queue capacity from authenticated `/api/buildings/{buildingId}/status`. Shutdown drains the queue for a bounded interval and counts any remaining events as dropped. Editor save/activation state changes and their audit inserts share a PostgreSQL transaction, so an audit failure rolls back the edit. Runtime access to `control.audit_event` is append/read only; a bounded `SECURITY DEFINER` function deletes at most 1,000 records per call when older than 90 days. The retention worker processes at most 10 batches per run by default and retries after 60 seconds when it reaches that work budget or a batch fails; it waits 24 hours after catching up. `ControlAudit:RetentionMaxBatchesPerRun` (1–100, default 10) and `ControlAudit:RetentionRetrySeconds` (1–3600, default 60) configure the bounded work and retry delay. Audit reads are not exposed through the API.
 
 Building-creation audit targets contain the new building UUID. Room and device mutation targets use `buildings/{buildingId}/rooms/{roomId}` or `buildings/{buildingId}/devices/{deviceId}`, with the entity ID URI-escaped.
 
-Building Control validates `Accounts:BaseUrl` at startup because identity lookup forwards the user's bearer token. HTTPS with normal certificate validation is required outside `Development` and `Testing`; those two environments permit HTTP only for isolated local development and tests. The documented local Compose setup uses Development HTTP on its isolated network. Identity lookup never follows redirects.
+Building Control validates `Accounts:BaseUrl` at startup because identity lookup forwards the user's bearer token. HTTPS with normal certificate validation is required outside `Development` and `Testing`; those two environments permit HTTP only for isolated local development and tests. The documented local Compose setup uses Development HTTP on its isolated network. Identity lookup never follows redirects. It allows up to 100 seconds for response headers and a separate 100 seconds to read the response body; a timeout is reported as an Accounts dependency failure.
 
 This PostgreSQL-only environment does not import, migrate, or delete existing SQLite databases or volumes. Older SQLite files remain untouched but are not read by the current applications. Applications reject incomplete or incompatible PostgreSQL schemas instead of creating an empty SQLite database. See the [development environment guide](development-environment.md#postgresql-and-fresh-data) for initialization and [backup and restore](development-environment.md#backup-and-restore).
 
@@ -294,8 +299,8 @@ npm run build
 
 ```powershell
 dotnet run --project src\building-control\api\Devices.BuildingControl.Web.csproj --urls http://localhost:5080
-dotnet test tests\Devices.Simulator.Tests\Devices.Simulator.Tests.csproj
-node --import tsx --test tests\building-control\building-access.test.ts tests\building-control\placeable-access.test.ts tests\building-control\wiring-routes.test.ts tests\building-control\floor-view.test.ts tests\building-control\room-state.test.ts tests\shared\record-demo.test.mjs tests\building-control\localization-en.test.ts tests\building-control\building-design-view.test.ts tests\building-control\building-editor.test.ts tests\building-control\building-editor-ui.test.ts tests\building-control\simulator-react-model.test.ts
+dotnet test tests\building-control\api\Devices.Simulator.Tests\Devices.Simulator.Tests.csproj
+node --import tsx --test tests\building-control\ui\building-access.test.ts tests\building-control\ui\placeable-access.test.ts tests\building-control\ui\wiring-routes.test.ts tests\building-control\ui\floor-view.test.ts tests\building-control\ui\room-state.test.ts tests\shared\record-demo.test.mjs tests\building-control\ui\localization-en.test.ts tests\building-control\ui\building-design-view.test.ts tests\building-control\ui\building-editor.test.ts tests\building-control\ui\building-editor-ui.test.ts tests\building-control\ui\simulator-react-model.test.ts
 ```
 
 The simulator view-logic tests require Node.js.
@@ -308,7 +313,7 @@ The simulator test suite includes broker-backed integration tests of TLS validat
 
 ```powershell
 docker pull eclipse-mosquitto:2
-dotnet test tests\Devices.Simulator.Tests\Devices.Simulator.Tests.csproj --filter "FullyQualifiedName~MqttEndToEndTests"
+dotnet test tests\building-control\api\Devices.Simulator.Tests\Devices.Simulator.Tests.csproj --filter "FullyQualifiedName~MqttEndToEndTests"
 ```
 
 The publication test invokes the simulator and instrumentation components in-process, applies the snapshot directly and verifies disconnected status; it does not exercise HTTP polling or process restarts. The anonymous broker is only for the isolated test, not deployment.

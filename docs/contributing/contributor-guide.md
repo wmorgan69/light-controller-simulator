@@ -85,7 +85,7 @@ Persistence tests require isolated PostgreSQL 18 databases. Control tests use `D
 The CI workflow adds simulator view-logic and recording-helper Node tests and a Docker Compose smoke test. To run a focused subset of the Node tests and start the local Compose services:
 
 ```bash
-node --import tsx --test tests/building-control/building-access.test.ts tests/building-control/wiring-routes.test.ts tests/building-control/floor-view.test.ts tests/building-control/room-state.test.ts tests/shared/record-demo.test.mjs
+node --import tsx --test tests/building-control/ui/building-access.test.ts tests/building-control/ui/wiring-routes.test.ts tests/building-control/ui/floor-view.test.ts tests/building-control/ui/room-state.test.ts tests/shared/record-demo.test.mjs
 bash deploy/docker-dev-setup.sh
 bash deploy/mqtt-tls-setup.sh
 docker compose --project-directory . -p devices -f deploy/docker/compose.yaml up --build -d
@@ -98,13 +98,13 @@ The Compose command above only starts the services; it does not run the [CI smok
 Add tests for introduced/changed behavior regardless of the coverage threshold. If the report checked by CI drops below 50%, address the missing coverage:
 
 ```bash
-# Tests are in tests/Devices.*.Tests/
+# .NET test projects are under tests/<service>/
 # Add tests that cover your new code paths
 ```
 
 **Where to add tests:**
-- **Simulator tests**: `tests/Devices.Simulator.Tests/BuildingSimulatorTests.cs`
-- **Instrumentation tests**: `tests/Devices.Instrumentation.Tests/TelemetryStoreTests.cs`
+- **Simulator tests**: `tests/building-control/api/Devices.Simulator.Tests/BuildingSimulatorTests.cs`
+- **Instrumentation tests**: `tests/instrumentation/api/Devices.Instrumentation.Tests/TelemetryStoreTests.cs`
 - **Input validation**: Create a new test class named `*ValidationTests.cs`
 
 **Test style** (follow existing patterns):

@@ -124,7 +124,7 @@ Instrumentation discovers building IDs and polls each building's `/api/buildings
 
 ### Current control schema
 
-The current control schema is version 1. Its initial SQL and [ERD](../../database/control/erd.mmd) include the current multi-building, membership and audit design; current telemetry is likewise version 1 in its [initial SQL](../../database/telemetry/001_initial.sql). Initialization requires an empty schema, applies the current initial script, and records the version without creating a building. Runtime roles cannot alter schema objects or version markers. Unsupported, missing, non-empty unversioned, or incomplete schemas fail closed without reset or backfill. Future schema changes may add explicit versioned migrations when required.
+The current control schema is version 2. A fresh schema applies [`001_initial.sql`](../../database/control/001_initial.sql), including `details_revision`; existing version-1 schemas are not upgraded. The telemetry schema remains version 1 and fresh-only; see its [initial SQL](../../database/telemetry/001_initial.sql). Runtime Building Control validates version 2 only and does not apply DDL. Runtime roles cannot alter schema objects or version markers. Older, unversioned, missing or incomplete schemas fail without modifying their data.
 
 | Table | Fields and constraints |
 | --- | --- |
@@ -134,7 +134,7 @@ The current control schema is version 1. Its initial SQL and [ERD](../../databas
 | `retired_design_entity_id` | UUIDv7 `id`; `building_id`; `external_id` unique within a building; entity type; retirement and row timestamps. |
 | `controller_mqtt_retained_cleanup` | UUIDv7 `id`; `building_id`; `controller_id` unique within a building; active design revision and status; timestamps. This queue handles active-design controller removals. |
 | `audit_event` | Append-only successful mutation and editor actions with actor, action, target, outcome and correlation metadata; bounded 90-day retention. |
-| `schema_version` | Durable version `1`, singleton key, application time and timestamps. |
+| `schema_version` | Durable version `2`, singleton key, application time and timestamps. |
 
 Both design pointers must reference rows owned by the same building, even when they point to the same design. The store treats saved design content and revision as immutable: saving creates a new version row and moves the saved pointer; successful activation moves the active pointer separately. Tables automatically update `updated_at`; `applied_at` remains the schema application time. Audit writes are append/read only to the runtime role; the bounded `SECURITY DEFINER` retention function removes at most 1,000 events older than 90 days per invocation. The retention worker processes up to 10 batches per run by default and retries after 60 seconds when backlog remains or a batch fails.
 

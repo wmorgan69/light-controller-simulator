@@ -9,7 +9,7 @@ public sealed record BuildingDesignWriteResult(BuildingDesignStoreStatus Status,
 
 public sealed class BuildingDesignStore
 {
-    private const int SchemaVersion = 1;
+    private const int SchemaVersion = 2;
     private const string InitializationResourceName = "Devices.BuildingControl.Web.database.control.001_initial.sql";
     private readonly string connectionString;
     private readonly Guid buildingId;
@@ -60,7 +60,8 @@ public sealed class BuildingDesignStore
 
         var version = ReadSchemaVersion(connection, transaction);
         if (version != SchemaVersion)
-            throw new InvalidOperationException($"Unsupported control schema version {version}; initialize a fresh current schema.");
+            throw new InvalidOperationException(
+                $"Unsupported control schema version {version}; automatic upgrades are not supported. Preserve existing data and provision a fresh current schema.");
         EnsureSchemaObjects(connection, transaction);
         EnsureBuildingsHaveOwners(connection, transaction);
 
@@ -329,7 +330,7 @@ public sealed class BuildingDesignStore
         var version = ReadSchemaVersion(connection, transaction);
         if (version != SchemaVersion)
             throw new InvalidOperationException(
-                $"Unsupported control schema version {version}; initialize a fresh current schema.");
+                $"Unsupported control schema version {version}; automatic upgrades are not supported. Preserve existing data and provision a fresh current schema.");
         EnsureSchemaObjects(connection, transaction);
 
         if (ScalarBool(connection, transaction, """
@@ -400,7 +401,25 @@ public sealed class BuildingDesignStore
             )
             """))
             throw new InvalidOperationException(
-                "The control schema version 1 has an incompatible building shape; preserve the data and initialize a fresh current schema or plan a separate migration.");
+                "The control schema has an incompatible building shape; preserve the data and plan a separate migration.");
+
+        if (!ScalarBool(connection, transaction, """
+            SELECT EXISTS (
+                SELECT 1 FROM pg_attribute a
+                JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+                WHERE a.attrelid = 'control.building'::regclass
+                  AND a.attname = 'details_revision' AND a.attnum > 0 AND NOT a.attisdropped
+                  AND a.atttypid = 'bigint'::regtype AND a.attnotnull
+                  AND pg_get_expr(d.adbin, d.adrelid) IN ('1', '1::bigint')
+            ) AND EXISTS (
+                SELECT 1 FROM pg_constraint c
+                WHERE c.conrelid = 'control.building'::regclass
+                  AND c.conname = 'building_details_revision_positive'
+                  AND c.contype = 'c' AND c.convalidated
+                  AND pg_get_constraintdef(c.oid) = 'CHECK ((details_revision > 0))'
+            )
+            """))
+            throw new InvalidOperationException("The control schema has an incompatible details revision.");
 
         foreach (var table in new[]
                  {
