@@ -22,7 +22,7 @@ Before multi-building and membership are delivered, the initial shell retains it
 ## Layout and interaction
 
 - Above `760px`, use a flexible map on the left and a searchable building list on the right; keep the selected building's actions with its list item. The illustrated desktop is `1440 × 900` CSS pixels.
-- At or below `760px`, present the list first and a **Show map** control; the map expands in the normal page flow and can be hidden again. The illustrated mobile viewport is `390px` wide; the image shows a scrollable page, not a fixed-height screen.
+- At or below `760px`, present the list first and a **Show map** control; the map expands in the normal page flow and can be hidden again. The expanded map shows the same visible, linked OpenStreetMap attribution as the desktop map. The illustrated mobile viewport is `390px` wide; the image shows a scrollable page, not a fixed-height screen.
 - Search filters building names locally from the authorized list and hides the corresponding non-matching markers. List selection and marker selection are synchronized; filtering does not change authorization. If a selected building no longer matches, clear the selection and its actions; clearing the search restores entries without selecting a building. Building names wrap and actions stack where needed.
 - Before loading third-party imagery, explain the provider's potential access to the user's IP address and approximate viewed area, and offer an explicit choice to load the map or continue with the list only. A map is not needed to use building actions.
 - A building without coordinates stays in the list and says **Location not set**; it has no marker. Enter both latitude and longitude, or neither. No device location is requested.
@@ -44,4 +44,4 @@ Before multi-building and membership are delivered, the initial shell retains it
 | Invitations | Show pending invitations separately from memberships. Acceptance and decline report their result and refresh the list. |
 | Invitations unavailable | Explain that invitations could not be loaded and offer retry; do not imply there are none. Building navigation remains available. |
 
-Map technology and imagery provider remain open choices. Any provider's attribution and privacy requirements must be visible and documented. See the [map requirements](../../plans/multi-building-dashboard-spec.md#building-dashboard-and-map) for location handling and failure behavior.
+CesiumJS and the OpenStreetMap Foundation's standard street tiles are selected for the map. Show visible, linked OpenStreetMap attribution and the privacy choice before loading tiles. See the [map requirements](../../plans/multi-building-dashboard-spec.md#building-dashboard-and-map) for location handling and failure behavior.

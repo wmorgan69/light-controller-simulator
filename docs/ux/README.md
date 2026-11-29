@@ -16,6 +16,7 @@ The [repository instructions](../../AGENTS.md#ui-implementation-standards) direc
 
 - Both applications use React with strict TypeScript and Material UI; the [frontend build and test commands](../README.md#frontend-build-and-tests) cover the Vite bundles served by ASP.NET Core.
 - [Shared design language](design-language.md) - baseline targets for new and changed interfaces across both apps.
+- [Shell and account management](shell/ux.md) - sign-in, account states, dashboard cards and administrator flows.
 - [Building Control](building-control/main/design-language.md) - colors, typography, layout, controls, and responsive dimensions.
 - [Lighting Instrumentation](instrumentation/design-language.md) - colors, typography, dashboard components, and responsive dimensions.
 

@@ -10,7 +10,7 @@ public class TelemetryStoreTests
     [Fact]
     public void StoreKeepsLatestControllerAndRecentEvent()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -28,7 +28,7 @@ public class TelemetryStoreTests
     [Fact]
     public void SnapshotMarksUnobservedControllerOffline()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString,
@@ -44,7 +44,7 @@ public class TelemetryStoreTests
     [Fact]
     public void StoreIgnoresOlderTelemetryRevision()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -69,7 +69,7 @@ public class TelemetryStoreTests
     [Fact]
     public void UnchangedObservedStateRemainsHealthy()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString,
@@ -88,7 +88,7 @@ public class TelemetryStoreTests
     public void StoreRestoresPersistedRecentEvents()
     {
         var connectionString = TelemetryTestDatabase.ConnectionString;
-        var configuration = new ConfigurationBuilder()
+        var configuration = TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = connectionString
@@ -108,7 +108,7 @@ public class TelemetryStoreTests
     [Fact]
     public void FallbackChangeCreatesEventWithEqualRevision()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -130,7 +130,7 @@ public class TelemetryStoreTests
     [Fact]
     public void FallbackChangeAcceptsRestartedLowerRevision()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -151,7 +151,7 @@ public class TelemetryStoreTests
     [Fact]
     public void IngestHigherRevisionReplacesPrevious()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -169,7 +169,7 @@ public class TelemetryStoreTests
     [Fact]
     public void IngestIdenticalStateDoesNotCreateEvent()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -185,7 +185,7 @@ public class TelemetryStoreTests
     [Fact]
     public void SameRevisionDifferentJsonCreatesNewEvent()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -205,7 +205,7 @@ public class TelemetryStoreTests
     [Fact]
     public void FallbackChangeBypassesRevisionCheck()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -225,7 +225,7 @@ public class TelemetryStoreTests
     [Fact]
     public void MultipleControllersStateIndependent()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -244,7 +244,7 @@ public class TelemetryStoreTests
     [Fact]
     public void GetEventReturnsEmptyWhenNeverIngested()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -256,7 +256,7 @@ public class TelemetryStoreTests
     [Fact]
     public void GetSnapshotEmptyWhenNeverIngested()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -269,7 +269,7 @@ public class TelemetryStoreTests
     public void PersistencePreservesMultipleEventsOnRestart()
     {
         var connectionString = TelemetryTestDatabase.ConnectionString;
-        var config = new ConfigurationBuilder()
+        var config = TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = connectionString
@@ -290,7 +290,7 @@ public class TelemetryStoreTests
     [Fact]
     public void ObserveUnknownControllerDoesNotAffectSnapshot()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -304,7 +304,7 @@ public class TelemetryStoreTests
     [Fact]
     public void GetControllerByIdWhenNotIngested()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -317,7 +317,7 @@ public class TelemetryStoreTests
     [Fact]
     public void GetControllerByIdAfterIngest()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -334,7 +334,7 @@ public class TelemetryStoreTests
     [Fact]
     public void LowerRevisionIsIgnored()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -354,7 +354,7 @@ public class TelemetryStoreTests
     [Fact]
     public void SnapshotOrderedByFloor()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -373,7 +373,7 @@ public class TelemetryStoreTests
     [Fact]
     public void EventsReturnedInReverseChronologicalOrder()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -393,7 +393,7 @@ public class TelemetryStoreTests
     [Fact]
     public void EventsLimitedToMaxOf500()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -412,7 +412,7 @@ public class TelemetryStoreTests
     [Fact]
     public void ObserveUpdatesLastObservedTime()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -430,7 +430,7 @@ public class TelemetryStoreTests
     [Fact]
     public void FallbackChangeUpdatesEvent()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -451,7 +451,7 @@ public class TelemetryStoreTests
     [Fact]
     public void MultipleControllersIndependentState()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -471,7 +471,7 @@ public class TelemetryStoreTests
     [Fact]
     public void IngestWithSameRevisionButDifferentState()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -492,7 +492,7 @@ public class TelemetryStoreTests
     [Fact]
     public void IngestIdenticalStateIgnoreDuplicate()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -510,7 +510,7 @@ public class TelemetryStoreTests
     [Fact]
     public void GetControllerWithMultipleControllers()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -529,7 +529,7 @@ public class TelemetryStoreTests
     [Fact]
     public void GetControllerWithInvalidIdReturnsNull()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -542,7 +542,7 @@ public class TelemetryStoreTests
     [Fact]
     public void ObserveUnknownControllerDoesNotAddController()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -557,7 +557,7 @@ public class TelemetryStoreTests
     [Fact]
     public void FallbackChangeIgnoresRevision()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -576,7 +576,7 @@ public class TelemetryStoreTests
     [Fact]
     public void EventsAbove500DropOldestOnIngest()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -606,7 +606,7 @@ public class TelemetryStoreTests
 
         // First instance: create and ingest
         {
-            var config = new ConfigurationBuilder()
+            var config = TelemetryTestDatabase.CreateConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?>
                 {
                     ["ConnectionStrings:Telemetry"] = connectionString
@@ -620,7 +620,7 @@ public class TelemetryStoreTests
 
         // Second instance: verify events are restored
         {
-            var config = new ConfigurationBuilder()
+            var config = TelemetryTestDatabase.CreateConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?>
                 {
                     ["ConnectionStrings:Telemetry"] = connectionString
@@ -636,7 +636,7 @@ public class TelemetryStoreTests
     [Fact]
     public void StateUpdatesAreReflectedInSnapshot()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -656,7 +656,7 @@ public class TelemetryStoreTests
     [Fact]
     public void EmptySnapshotWhenNoControllersIngested()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString
@@ -669,7 +669,7 @@ public class TelemetryStoreTests
     [Fact]
     public void EmptyEventsWhenNothingIngested()
     {
-        var store = new TelemetryStore(new ConfigurationBuilder()
+        var store = new TelemetryStore(TelemetryTestDatabase.CreateConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Telemetry"] = TelemetryTestDatabase.ConnectionString

@@ -1,0 +1,54 @@
+@baseUrl = http://localhost:8080
+@userToken = replace-with-a-development-access-token
+@adminToken = replace-with-an-accounts-admin-access-token
+@invitationMachineToken = replace-with-a-building-control-machine-access-token
+@userId = 00000000-0000-7000-8000-000000000001
+
+### Liveness (anonymous)
+GET {{baseUrl}}/health/live
+
+### Readiness (anonymous)
+GET {{baseUrl}}/health/ready
+
+### Synchronize the signed-in identity
+POST {{baseUrl}}/api/accounts/sync
+Authorization: Bearer {{userToken}}
+
+### Read my active account
+GET {{baseUrl}}/api/accounts/me
+Authorization: Bearer {{userToken}}
+
+### List users (accounts:admin)
+GET {{baseUrl}}/api/accounts/users?offset=0&limit=50
+Authorization: Bearer {{adminToken}}
+
+### Get a user (accounts:admin)
+GET {{baseUrl}}/api/accounts/users/{{userId}}
+Authorization: Bearer {{adminToken}}
+
+### Invite a user (accounts:admin)
+POST {{baseUrl}}/api/accounts/users/invitations
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "email": "new-user@example.invalid",
+  "name": "New User"
+}
+
+### Provision a building invitee (machine token with accounts:invite)
+POST {{baseUrl}}/internal/accounts/invitations
+Authorization: Bearer {{invitationMachineToken}}
+Content-Type: application/json
+
+{
+  "email": "new-user@example.invalid"
+}
+
+### Disable and enqueue session revocation (accounts:admin)
+POST {{baseUrl}}/api/accounts/users/{{userId}}/disable
+Authorization: Bearer {{adminToken}}
+
+### Re-enable an account (accounts:admin)
+POST {{baseUrl}}/api/accounts/users/{{userId}}/enable
+Authorization: Bearer {{adminToken}}

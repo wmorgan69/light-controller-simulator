@@ -82,7 +82,7 @@ export async function showOccupancyScenario(page, postAndWait, waitForState) {
 export async function recordingCamera(viewportWidth, canvasWidth, canvasHeight) {
   const { tsImport } = await import('tsx/esm/api');
   const { fieldOfViewForAspect, selectedFloorCamera } =
-    await tsImport('../../src/Devices.BuildingControl.Web/frontend/scene/floor-view.ts', import.meta.url);
+    await tsImport('../../src/building-control/ui/frontend/scene/floor-view.ts', import.meta.url);
   return {
     fieldOfView: fieldOfViewForAspect(canvasWidth / canvasHeight),
     preset: selectedFloorCamera(2, viewportWidth)
@@ -142,8 +142,8 @@ export async function selectFloor2OfficeA(page) {
  * Both apps must be running, and outputDirectory must contain writable screenshots and videos directories.
  */
 export async function captureBuildingLightingDemo(page, outputDirectory, {
-  simulatorUrl = 'http://127.0.0.1:5080/',
-  instrumentationUrl = 'http://127.0.0.1:5081/'
+  simulatorUrl = 'http://localhost:5080/building-control/',
+  instrumentationUrl = 'http://localhost:5080/instrumentation/'
 } = {}) {
   if (!page || !page.screencast || ['start', 'stop', 'showChapter']
     .some(method => typeof page.screencast[method] !== 'function')) {
@@ -158,7 +158,9 @@ export async function captureBuildingLightingDemo(page, outputDirectory, {
     const abortController = new AbortController();
     const timer = setTimeout(() => abortController.abort(), timeout);
     try {
-      const response = await fetch('/api/controllers', {
+      const apiBase = document.querySelector('meta[name="api-base"]')?.content || '/api';
+      const apiPath = path => `${apiBase}${path.replace(/^\/api(?=\/|$)/, '')}`;
+      const response = await fetch(apiPath('/api/controllers'), {
         cache: 'no-store',
         signal: abortController.signal
       });
@@ -199,9 +201,13 @@ export async function captureBuildingLightingDemo(page, outputDirectory, {
     label
   );
   const postAndWait = async (button, path, label) => {
+    const apiPath = await page.evaluate(requestPath => {
+      const apiBase = document.querySelector('meta[name="api-base"]')?.content || '/api';
+      return `${apiBase}${requestPath.replace(/^\/api(?=\/|$)/, '')}`;
+    }, path);
     const responsePromise = page.waitForResponse(
       response => response.request().method() === 'POST'
-        && response.url().replace(/^https?:\/\/[^/]+/, '').split(/[?#]/, 1)[0] === path,
+        && response.url().replace(/^https?:\/\/[^/]+/, '').split(/[?#]/, 1)[0] === apiPath,
       { timeout: 10000 }
     );
     const [, response] = await Promise.all([button.click(), responsePromise]);

@@ -3,11 +3,30 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Text.Json;
 
+[Collection(ControlDatabaseCollection.Name)]
 public sealed class BuildingEditorServiceTests
 {
     private readonly string path = ControlTestDatabase.ConnectionString;
 
     public BuildingEditorServiceTests() => ControlTestDatabase.Reset();
+
+    [Fact]
+    public void FenceDoesNotActivateOrChangeTheDesignAndNextSaveStillActivates()
+    {
+        var (editor, simulator) = Create();
+        var initial = editor.Read();
+        var reconciled = editor.Reconcile(new BuildingEditorReconcileRequest(initial.EditRevision));
+        var state = Assert.IsType<BuildingEditorState>(((IValueHttpResult)reconciled).Value);
+        Assert.Equal(initial.EditRevision + 1, state.EditRevision);
+        Assert.Equal(initial.Design.Revision, state.Design.Revision);
+        Assert.Equal(initial.ActiveDesign.Revision, simulator.GetControllerSnapshot().Revision);
+        Assert.Equal(409, ((IStatusCodeHttpResult)editor.Save(new(initial.EditRevision, initial.Design))).StatusCode);
+        var saved = editor.Save(new(state.EditRevision, initial.Design with { Width = 25 }));
+        var updated = Assert.IsType<BuildingEditorState>(((IValueHttpResult)saved).Value);
+        Assert.Equal("active", updated.ActivationStatus);
+        Assert.Equal(initial.EditRevision + 2, updated.Design.Revision);
+        Assert.Equal(updated.Design.Revision, simulator.GetControllerSnapshot().Revision);
+    }
 
     [Fact]
     public void SaveActivatesPersistedDesignAndRestartRestoresIt()

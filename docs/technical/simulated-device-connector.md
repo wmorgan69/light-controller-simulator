@@ -13,13 +13,13 @@ The [Building Control](building-control.md) application uses `Devices.Connectors
 
 ![Building Control uses separate building and simulation connector contracts, both resolved to one in-process simulator instance.](../assets/diagrams/simulated-device-connector.svg)
 
-[BuildingDeviceConnector.cs](../../src/Devices.Contracts/BuildingDeviceConnector.cs) defines the building read and design-activation contract and a separate simulation-control contract. The web application registers both contracts against the same `BuildingSimulator` instance.
+[BuildingDeviceConnector.cs](../../src/shared/Devices.Contracts/BuildingDeviceConnector.cs) defines the building read and design-activation contract and a separate simulation-control contract. The web application registers both contracts against the same `BuildingSimulator` instance.
 
 ## State and controls
 
-[BuildingSimulator.cs](../../src/Devices.Connectors.Simulation/BuildingSimulator.cs) owns the in-memory controller state and simulation operations: triggering and resetting sensors, injecting and clearing faults, and running reset and occupancy scenarios. Its lock protects state transitions and snapshots. Runtime presence, faults and lights are lost on restart; these values are not physical-device observations.
+[BuildingSimulator.cs](../../src/shared/Devices.Connectors.Simulation/BuildingSimulator.cs) owns the in-memory controller state and simulation operations: triggering and resetting sensors, injecting and clearing faults, and running reset and occupancy scenarios. Its lock protects state transitions and snapshots. Runtime presence, faults and lights are lost on restart; these values are not physical-device observations.
 
-[BuildingSimulator.Design.cs](../../src/Devices.Connectors.Simulation/BuildingSimulator.Design.cs) reconciles activated designs and retained device state. The shared [design records and validation](../../src/Devices.Contracts/BuildingDesign.cs) describe the building; Building Control's PostgreSQL store persists designs separately from the simulator's runtime state.
+[BuildingSimulator.Design.cs](../../src/shared/Devices.Connectors.Simulation/BuildingSimulator.Design.cs) reconciles activated designs and retained device state. The shared [design records and validation](../../src/shared/Devices.Contracts/BuildingDesign.cs) describe the building; Building Control's PostgreSQL store persists designs separately from the simulator's runtime state.
 
 ## Activation and telemetry
 

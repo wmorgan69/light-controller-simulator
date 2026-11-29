@@ -9,6 +9,7 @@ Review the supplied diff and affected callers, contracts, tests, and documentati
 Follow the [agent investigation and review handoff guidance](../../AGENTS.md#agent-investigation-and-review-handoffs).
 
 Start with the supplied comparison base/reviewed revision and changed paths, including task-related worktree changes. Load only applicable scoped guidance. Expand for concrete regression/dependency evidence, not a repository-wide audit. On re-review, inspect the incremental fix diff, prior findings, and impacted dependencies; retain valid earlier results and broaden when fixes invalidate them.
+Report findings for the supplied batch together; reuse valid evidence and do not request separate reviews for individual fixes.
 
 Focus on:
 

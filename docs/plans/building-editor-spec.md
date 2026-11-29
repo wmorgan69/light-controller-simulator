@@ -8,7 +8,7 @@
 - [Current workflow](#current-workflow)
 - [Building design and validation](#building-design-and-validation)
 - [Persistence and runtime integration](#persistence-and-runtime-integration)
-  - [Control schema version 1](#control-schema-version-1)
+  - [Current control schema](#current-control-schema)
 - [Access and API](#access-and-api)
 - [Failure and conflict handling](#failure-and-conflict-handling)
 - [Remaining gaps](#remaining-gaps)
@@ -16,7 +16,7 @@
 
 ## Purpose and scope
 
-The simulator supports editing one building's dimensions, floors, rooms, doors, lights, sensors and controller connections, with saved design state in PostgreSQL. This is a local-development simulator, not an electrical engineering or code-compliance tool. Instrumentation uses a separate PostgreSQL schema. See the [editor technical guide](../technical/building-editor.md), [simulator guide](../technical/building-control.md) and [instrumentation guide](../technical/building-instrumentation.md).
+The simulator supports editing each building's dimensions, floors, rooms, doors, lights, sensors and controller connections, with saved design state in PostgreSQL. This is a local-development simulator, not an electrical engineering or code-compliance tool. Instrumentation uses a separate PostgreSQL schema. See the [editor technical guide](../technical/building-editor.md), [simulator guide](../technical/building-control.md) and [instrumentation guide](../technical/building-instrumentation.md).
 
 ## Current workflow
 
@@ -26,7 +26,7 @@ The editor can replace its local design with a one-floor blank building or the o
 
 Existing plan items can be dragged in select or move mode. The preview snaps to the grid, Escape cancels, and moving a room translates its fixtures. A completed move is undoable; invalid intermediate positions remain in the editor with validation feedback. Click-to-place and labelled item-list and form alternatives remain available.
 
-The browser refreshes status every 20 seconds. Unsaved changes and undo/redo history are held only in the open browser session; undo after a save creates unsaved changes. Save compares the observed revision with the current saved revision. On conflict, editing and saving stop; users can export local edits or explicitly discard them and load the current saved design.
+The browser refreshes status every 20 seconds. Unsaved changes and undo/redo history are held only in the open browser session; undo after a save creates unsaved changes. Save compares the observed edit revision. On conflict, editing and saving stop; users can export local edits or explicitly discard them and load the current saved design. An uncertain save must be fenced atomically before loading the saved design; a plain read cannot exclude a late save. Pending save revisions are retained in origin-local storage before dispatch, so reopening on the same origin fences them before loading. See [failure and recovery](../technical/building-editor.md#failure-and-recovery) for storage limitations.
 
 ```mermaid
 ---
@@ -83,7 +83,7 @@ Unsaved in-memory edits may temporarily be invalid. A save request must be struc
 
 ## Persistence and runtime integration
 
-Building Control stores saved and active designs, edit revision, retired IDs and cleanup work in PostgreSQL's `control` schema. Instrumentation stores telemetry in the `telemetry` schema of the same `devices` database. Each application uses its own database role. PostgreSQL 18 or later supplies UUIDv7 primary-key defaults; externally meaningful design, controller and event IDs remain separate. The Compose database volume is shared across the container/release and live-development modes. A fresh schema is initialized and seeded once; this environment does not import or migrate prior SQLite files. See the [development environment guide](../technical/development-environment.md) for setup, data retention and recovery notes.
+Building Control stores saved and active designs, edit revision, retired IDs and cleanup work in PostgreSQL's `control` schema. Instrumentation stores telemetry in the `telemetry` schema of the same `devices` database. Each application uses its own database role. PostgreSQL 18 or later supplies UUIDv7 primary-key defaults; externally meaningful design, controller and event IDs remain separate. The Compose database volume is shared across the container/release and live-development modes. A fresh schema starts with no buildings; each created building receives an initial design. This environment does not import or migrate prior SQLite files. See the [development environment guide](../technical/development-environment.md) for setup, data retention and recovery notes.
 
 The database stores saved and last active designs, edit revision, retired IDs and cleanup status. Save compares the client's observed edit revision and atomically creates a new design version and advances the saved pointer, then separately attempts activation. Activation retains compatible live state for retained device IDs and drops removed devices; state itself is not restored across process restart. Removed controllers are enqueued for cleanup only as part of successful activation. Older active work is fenced by saved or active revision and retired IDs cannot be reused.
 
@@ -120,45 +120,46 @@ flowchart LR
 
 The publisher tries pending and failed cleanup while MQTT is connected, normally every five seconds; a retry request accelerates the next check. Successful broker publication marks the item completed; failures remain durable and retryable. Cleanup completion and failure updates are fenced by active revision. Activation and cleanup are separate from MQTT publication; HTTP mutation responses do not wait for MQTT. This does not constitute end-to-end subscriber confirmation.
 
-Instrumentation polls `/api/controller-snapshot`, containing the active design revision and controllers. It persists membership, removes absent controllers' current state and observation timestamps, preserves historical events, and tombstones removed IDs to reject late telemetry. Equal revisions must have equal membership; stale revisions and reused tombstones are rejected. Only a `404` falls back to legacy `/api/controllers`, which cannot establish removals.
+Instrumentation discovers building IDs and polls each building's `/api/buildings/{buildingId}/controller-snapshot`, containing the active design revision and controllers. It persists membership, removes absent controllers' current state and observation timestamps, preserves historical events, and tombstones removed IDs to reject late telemetry. Equal revisions must have equal membership; stale revisions and reused tombstones are rejected. APIs and MQTT use only building-scoped paths; no legacy fallback is provided.
 
-### Control schema version 1
+### Current control schema
 
-Control schema version 1 initializes only fresh schemas. See its [ERD](../../database/control/erd.mmd) and [initial SQL](../../database/control/001_initial.sql). Runtime remains single-building; this redesign introduces no UI or API.
+The current control schema is version 1. Its initial SQL and [ERD](../../database/control/erd.mmd) include the current multi-building, membership and audit design; current telemetry is likewise version 1 in its [initial SQL](../../database/telemetry/001_initial.sql). Initialization requires an empty schema, applies the current initial script, and records the version without creating a building. Runtime roles cannot alter schema objects or version markers. Unsupported, missing, non-empty unversioned, or incomplete schemas fail closed without reset or backfill. Future schema changes may add explicit versioned migrations when required.
 
 | Table | Fields and constraints |
 | --- | --- |
-| `building` | UUIDv7 `id`; unique `singleton_key` constrained to 1; `name`, `saved_design_id`, `active_design_id`, `edit_revision`, `created_at`, `updated_at`. |
-| `building_design` | UUIDv7 `id`; `building_id`, JSONB `design`, `revision`, `created_at`, `updated_at`. Revisions are unique within a building. |
-| `retired_design_entity_id` | UUIDv7 `id`; `building_id`, globally unique `external_id`, `entity_type`, `retired_at`, `created_at`, `updated_at`. |
-| `controller_mqtt_retained_cleanup` | UUIDv7 `id`; `building_id`, globally unique `controller_id`, `active_design_revision`, `status`, `created_at`, `updated_at`. |
-| `schema_version` | Retains UUIDv7 `id`, singleton key, `version`, `seeded` and `applied_at`; adds `created_at` and `updated_at`. |
+| `building` | UUIDv7 `id`; name; paired nullable WGS84 latitude/longitude; optional creator ID; saved/active design pointers; edit revision; unique runtime lease key; creation and update timestamps. |
+| `building_design` | UUIDv7 `id`; `building_id`; JSONB `design`; revision unique within the building; timestamps. |
+| `building_member` | UUIDv7 `id`; building and user-account IDs unique together; viewer, operator, editor or owner role; timestamps. |
+| `retired_design_entity_id` | UUIDv7 `id`; `building_id`; `external_id` unique within a building; entity type; retirement and row timestamps. |
+| `controller_mqtt_retained_cleanup` | UUIDv7 `id`; `building_id`; `controller_id` unique within a building; active design revision and status; timestamps. This queue handles active-design controller removals. |
+| `audit_event` | Append-only successful mutation and editor actions with actor, action, target, outcome and correlation metadata; bounded 90-day retention. |
+| `schema_version` | Durable version `1`, singleton key, application time and timestamps. |
 
-Design, retired-ID and cleanup rows belong to a building. Both required design pointers must reference design rows owned by that same building, even if they point to the same row. The store treats saved design content and revision as immutable: saving edits creates a new version row and moves the saved pointer; successful activation moves the active pointer separately. All tables automatically set creation and update timestamps and automatically update `updated_at` on changes; `applied_at` remains the schema application time. External IDs and controller IDs retain global uniqueness, independently of building ownership.
+Both design pointers must reference rows owned by the same building, even when they point to the same design. The store treats saved design content and revision as immutable: saving creates a new version row and moves the saved pointer; successful activation moves the active pointer separately. Tables automatically update `updated_at`; `applied_at` remains the schema application time. Audit writes are append/read only to the runtime role; the bounded `SECURITY DEFINER` retention function removes at most 1,000 events older than 90 days per invocation. The retention worker processes up to 10 batches per run by default and retries after 60 seconds when backlog remains or a batch fails.
 
-Version 1 initializes only a fresh control schema and does not automatically migrate earlier development schemas. The previous version 2 and the older, differently shaped version 1 schemas are rejected without changing their data. See [reset and version behavior](../technical/development-environment.md#postgresql-and-fresh-data) before discarding data.
+Simulator mutation events pass through a bounded in-memory queue. Queue overflow, exhausted write retries and events remaining at shutdown are counted and exposed as `auditEventsDropped` on authenticated Building Control `/api/buildings/{buildingId}/status`, alongside queue capacity. The API does not expose audit-event reads.
 
 ## Access and API
 
-In direct-host Development, editor access has no authentication and is limited to a directly connected loopback client and listener; both the TCP peer and local socket address must be loopback, the request host/scheme/port must match, forwarding headers are rejected, and mutations require an exact same-origin `Origin` (GET/HEAD may omit it). Simulator mutations retain their enabled-by-default setting but also require loopback peer/local addresses plus same-origin and fetch-metadata checks. The local Compose stack instead routes browser access through NGINX on `localhost`, without a browser login, using a private development proxy credential; the proxy enables editor and simulator HTTP mutations only in the Development environment. This is a local development boundary, not application user authentication or production authorization. See the [development environment guide](../technical/development-environment.md#local-access-and-limitations).
+The Building Control API requires a validated JWT for every route except `/health/live`. User routes require building membership: viewer for reads, operator for simulator mutations, and editor for editor routes. Editor routes also require `amr: mfa`. Instrumentation's machine-only discovery and snapshot routes require `simulator:read`. The gateway forwards a signed-in user's access token after stripping client-supplied authorization and forwarding headers. Localhost access and the internal NGINX-to-gateway ingress credential do not bypass API authorization. See the [accounts and sign-in specification](accounts-and-sign-in-spec.md#api-authorization) and [development environment guide](../technical/development-environment.md#local-access-and-limitations).
 
-Other simulator API mutations reject forwarding headers, non-loopback Host values, cross-origin or malformed `Origin` headers, and `Sec-Fetch-Site` values other than `same-origin`. Originless local command-line requests remain supported on direct-host Development. The Compose proxy sets a separate internal credential and only accepts the configured `localhost` host and public port. Compose binds NGINX ports to `127.0.0.1`; applications, PostgreSQL and MQTT are not host-published. MQTT control and telemetry clients use separate credentials and topic ACLs. The proxy does not authenticate browser requests or protect the sites from local users or processes. Do not expose the ports remotely or through another proxy.
-
-The browser periodically reads `GET /api/capabilities`, which returns non-cached `mutationsAllowed` and `editorAllowed` flags for the current request. Until access is confirmed, or if the check fails, mutation controls are disabled and access status is shown. These flags guide the UI; server policies still enforce each request.
+The browser periodically reads `GET /api/buildings/{buildingId}/capabilities`, which returns non-cached `mutationsAllowed` and `editorAllowed` flags for the current request. Until access is confirmed, or if the check fails, mutation controls are disabled and access status is shown. These flags guide the UI; server policies still enforce each request.
 
 The API uses camelCase JSON and exposes:
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/building-editor` | Saved `design`, `activeDesign`, `editRevision`, `activationStatus`, cleanup |
-| `GET` | `/api/building-editor/default-design` | Original seed design used by the editor's default template |
-| `POST` | `/api/building-editor/save` | Save `{ "expectedRevision": n, "design": {...} }`, then attempt activation |
-| `POST` | `/api/building-editor/retry` | Retry activation |
-| `POST` | `/api/building-editor/retry-cleanup` | Request cleanup retry; returns `202` |
+| `GET` | `/api/buildings/{buildingId}/building-editor` | Saved `design`, `activeDesign`, `editRevision`, `activationStatus`, cleanup |
+| `GET` | `/api/buildings/{buildingId}/building-editor/default-design` | Original seed design used by the editor's default template |
+| `POST` | `/api/buildings/{buildingId}/building-editor/save` | Save `{ "expectedRevision": n, "design": {...} }`, then attempt activation |
+| `POST` | `/api/buildings/{buildingId}/building-editor/reconcile` | Fence an uncertain save's `{ "expectedRevision": n }` and return current state |
+| `POST` | `/api/buildings/{buildingId}/building-editor/retry` | Retry activation |
+| `POST` | `/api/buildings/{buildingId}/building-editor/retry-cleanup` | Request cleanup retry; returns `202` |
 
-Use the returned `editRevision` as `expectedRevision` for save. Invalid input returns `400` with validation errors; a stale revision returns `409`; disallowed editor requests return `403`. Save success does not imply activation success: inspect `activationStatus`, `design.revision`, `activeDesign.revision` and cleanup entries. Ordinary `GET /api/building-view` returns active design and current controllers together.
+Use the returned `editRevision` as `expectedRevision` for save. Invalid input returns `400` with validation errors; a stale revision returns `409`; disallowed editor requests return `403`. Reconciliation locks the save's building row and advances the edit revision only if it still equals the uncertain save's revision; otherwise it returns the newer state. It does not activate or alter a design, and the next design revision can have a gap. Save success does not imply activation success: inspect `activationStatus`, `design.revision`, `activeDesign.revision` and cleanup entries. `GET /api/buildings/{buildingId}/building-view` returns the selected building's active design and current controllers together.
 
-The read-only `GET /api/building-design-status` is not editor-restricted. It returns `savedRevision`, `runningRevision`, `activationStatus`, `pendingCleanup`, `failedCleanup`, and `completedCleanup`. The simulator header polls it every five seconds after a response and displays an unavailable state on failure. A changed running revision refreshes the building view and controls; if that fails, the header reports the error and retries on a later poll.
+The read-only `GET /api/buildings/{buildingId}/building-design-status` is not editor-restricted. It returns `savedRevision`, `runningRevision`, `activationStatus`, `pendingCleanup`, `failedCleanup`, and `completedCleanup`. The simulator header polls it every five seconds after a response and displays an unavailable state on failure. A changed running revision refreshes the building view and controls; if that fails, the header reports the error and retries on a later poll.
 
 ## Failure and conflict handling
 
@@ -171,7 +172,7 @@ The read-only `GET /api/building-design-status` is not editor-restricted. It ret
 ## Remaining gaps
 
 - Access objects and room geometry are illustrative and do not guarantee a connected or accessible route from each interior door. The seed approximates the baseline room geometry.
-- Remote, non-development authentication and authorization are not implemented. Local Compose has no browser login; its service credentials are not production secret storage.
+- The APIs enforce JWT authentication and permissions, but production hosting, secret management, operations and deployment are not implemented. Development credentials are not production secret storage.
 - Automatic backups and a periodic activation retry are not implemented.
 - The PostgreSQL owner lease is fail-stop protection for a single Building Control process; it is not distributed fencing or high availability.
 - Cleanup indicates broker publication, not acknowledgement by every subscriber. A [broker-backed test](../technical/building-control.md#running-and-testing) covers ingestion, direct snapshot reconciliation and retained-message cleanup; it does not cover HTTP polling, disconnects or process restarts. Accessibility and desktop/mobile verification remain broader than this test.

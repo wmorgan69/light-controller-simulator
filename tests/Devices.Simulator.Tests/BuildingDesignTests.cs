@@ -3,11 +3,84 @@ using Npgsql;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
+[Collection(ControlDatabaseCollection.Name)]
 public class BuildingDesignTests
 {
     private readonly string path = ControlTestDatabase.ConnectionString;
 
     public BuildingDesignTests() => ControlTestDatabase.Reset();
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReconciliationFencesTheOriginalRevisionInEitherOrdering(bool saveFirst)
+    {
+        var store = new BuildingDesignStore(path);
+        var initial = store.Read();
+        var changed = initial.Saved with { Width = 25 };
+        BuildingDesignWriteResult save;
+        BuildingDesignWriteResult fence;
+        if (saveFirst)
+        {
+            save = store.Save(initial.EditRevision, changed);
+            fence = store.FenceSave(initial.EditRevision, AuditEvent("editor.save_reconciled"));
+        }
+        else
+        {
+            fence = store.FenceSave(initial.EditRevision, AuditEvent("editor.save_reconciled"));
+            save = store.Save(initial.EditRevision, changed);
+        }
+
+        Assert.Equal(BuildingDesignStoreStatus.Success, fence.Status);
+        Assert.Equal(saveFirst ? BuildingDesignStoreStatus.Success : BuildingDesignStoreStatus.RevisionConflict, save.Status);
+        Assert.Equal(initial.EditRevision + 1, fence.Snapshot.EditRevision);
+        Assert.Equal(saveFirst ? 25 : initial.Saved.Width, fence.Snapshot.Saved.Width);
+        Assert.Equal(initial.Active.Revision, fence.Snapshot.Active.Revision);
+        Assert.Equal(1L, (long)ControlTestDatabase.Scalar(
+            "SELECT count(*) FROM control.audit_event WHERE action = 'editor.save_reconciled'")!);
+        var repeated = store.FenceSave(initial.EditRevision);
+        Assert.Equal(fence.Snapshot.EditRevision, repeated.Snapshot.EditRevision);
+        var next = store.Save(repeated.Snapshot.EditRevision, changed);
+        Assert.Equal(BuildingDesignStoreStatus.Success, next.Status);
+        Assert.Equal(initial.EditRevision + 2, next.Snapshot.Saved.Revision);
+    }
+
+    [Fact]
+    public async Task ConcurrentSaveAndFenceAreSerializedAcrossStoreInstances()
+    {
+        var first = new BuildingDesignStore(path);
+        var second = new BuildingDesignStore(path);
+        var initial = first.Read();
+        using var start = new Barrier(2);
+        var save = Task.Run(() => { start.SignalAndWait(); return first.Save(initial.EditRevision, initial.Saved with { Width = 25 }); });
+        var fence = Task.Run(() => { start.SignalAndWait(); return second.FenceSave(initial.EditRevision); });
+        await Task.WhenAll(save, fence);
+        var saved = await save;
+        var fenced = await fence;
+        Assert.Equal(BuildingDesignStoreStatus.Success, fenced.Status);
+        Assert.Equal(initial.EditRevision + 1, first.Read().EditRevision);
+        Assert.Equal(saved.Status == BuildingDesignStoreStatus.Success ? 25 : initial.Saved.Width, first.Read().Saved.Width);
+        Assert.Contains(saved.Status, new[] { BuildingDesignStoreStatus.Success, BuildingDesignStoreStatus.RevisionConflict });
+        Assert.Equal(BuildingDesignStoreStatus.RevisionConflict,
+            second.Save(initial.EditRevision, initial.Saved with { Width = 30 }).Status);
+    }
+
+    [Fact]
+    public void FailedFenceAuditRollsBackAndFutureRevisionDoesNotFence()
+    {
+        var store = new BuildingDesignStore(path);
+        var initial = store.Read();
+        Assert.Equal(BuildingDesignStoreStatus.RevisionConflict, store.FenceSave(initial.EditRevision + 1).Status);
+        Assert.Equal(BuildingDesignStoreStatus.RevisionConflict, store.FenceSave(0).Status);
+        RejectAuditWrites();
+        try
+        {
+            Assert.Throws<PostgresException>(() => store.FenceSave(initial.EditRevision, AuditEvent("editor.save_reconciled")));
+        }
+        finally { AllowAuditWrites(); }
+        Assert.Equal(initial.EditRevision, store.Read().EditRevision);
+        Assert.Equal(BuildingDesignStoreStatus.Success, store.Save(initial.EditRevision, initial.Saved).Status);
+    }
 
     [Fact]
     public void SeedPreservesExistingIdentitiesAndIsSavable()
@@ -193,17 +266,18 @@ public class BuildingDesignTests
         var activeJson = JsonSerializer.Serialize(legacy, options);
         var savedJson = JsonSerializer.Serialize(legacy with { Revision = 9, Width = 23 }, options);
         _ = new BuildingDesignStore(path);
-        using var connection = new NpgsqlConnection(path);
+        using var connection = new NpgsqlConnection(ControlTestDatabase.InitializationConnectionString);
         connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = """
             UPDATE control.building_design SET design = @active::jsonb
-            WHERE id = (SELECT active_design_id FROM control.building WHERE singleton_key = 1);
+            WHERE id = (SELECT active_design_id FROM control.building ORDER BY created_at, id LIMIT 1);
             WITH new_design AS (
                 INSERT INTO control.building_design (building_id, design, revision)
-                SELECT id, @saved::jsonb, 9 FROM control.building WHERE singleton_key = 1 RETURNING id
+                SELECT id, @saved::jsonb, 9 FROM control.building ORDER BY created_at, id LIMIT 1 RETURNING id
             )
-            UPDATE control.building SET saved_design_id = (SELECT id FROM new_design), edit_revision = 9 WHERE singleton_key = 1
+            UPDATE control.building SET saved_design_id = (SELECT id FROM new_design), edit_revision = 9
+            WHERE id = (SELECT id FROM control.building ORDER BY created_at, id LIMIT 1)
             """;
         command.Parameters.AddWithValue("saved", savedJson);
         command.Parameters.AddWithValue("active", activeJson);
@@ -217,7 +291,7 @@ public class BuildingDesignTests
             SELECT saved.design::text, active.design::text FROM control.building b
             JOIN control.building_design saved ON saved.id = b.saved_design_id
             JOIN control.building_design active ON active.id = b.active_design_id
-            WHERE b.singleton_key = 1
+            WHERE b.id = (SELECT id FROM control.building ORDER BY created_at, id LIMIT 1)
             """;
         using var reader = command.ExecuteReader();
         Assert.True(reader.Read());
@@ -254,6 +328,101 @@ public class BuildingDesignTests
     }
 
     [Fact]
+    public void SuccessfulSaveAndActivationCommitTheirAuditEvents()
+    {
+        var store = new BuildingDesignStore(path);
+        var initial = store.Read();
+
+        var saved = store.Save(initial.EditRevision, initial.Saved with { Width = 21 }, AuditEvent("editor.saved"));
+        Assert.Equal(BuildingDesignStoreStatus.Success, saved.Status);
+        Assert.Equal(1L, (long)ControlTestDatabase.Scalar(
+            "SELECT count(*) FROM control.audit_event WHERE action = 'editor.saved'")!);
+
+        var activated = store.ActivateSaved(saved.Snapshot.Saved.Revision, AuditEvent("editor.activated"));
+        Assert.Equal(BuildingDesignStoreStatus.Success, activated.Status);
+        Assert.Equal(saved.Snapshot.Saved.Revision, activated.Snapshot.Active.Revision);
+        Assert.Equal(1L, (long)ControlTestDatabase.Scalar(
+            "SELECT count(*) FROM control.audit_event WHERE action = 'editor.activated'")!);
+    }
+
+    [Fact]
+    public void SaveAndActivationConflictsDoNotWriteAuditEvents()
+    {
+        var store = new BuildingDesignStore(path);
+        var initial = store.Read();
+        var saved = store.Save(initial.EditRevision, initial.Saved with { Width = 21 });
+        Assert.Equal(BuildingDesignStoreStatus.Success, saved.Status);
+
+        var staleSave = store.Save(initial.EditRevision, initial.Saved, AuditEvent("editor.stale-save"));
+        var staleActivation = store.ActivateSaved(initial.Saved.Revision, AuditEvent("editor.stale-activation"));
+
+        Assert.Equal(BuildingDesignStoreStatus.RevisionConflict, staleSave.Status);
+        Assert.Equal(BuildingDesignStoreStatus.RevisionConflict, staleActivation.Status);
+        Assert.Equal(0L, (long)ControlTestDatabase.Scalar("SELECT count(*) FROM control.audit_event")!);
+        Assert.Equal(21, store.Read().Saved.Width);
+        Assert.Equal(10, store.Read().Active.Width);
+    }
+
+    [Fact]
+    public void AuditInsertFailureRollsBackSaveAndCanBeRetried()
+    {
+        var store = new BuildingDesignStore(path);
+        var initial = store.Read();
+        var reduced = initial.Saved with { Floors = initial.Saved.Floors.Take(3).ToArray() };
+        RejectAuditWrites();
+        try
+        {
+            Assert.Throws<PostgresException>(() =>
+                store.Save(initial.EditRevision, reduced, AuditEvent("editor.saved")));
+        }
+        finally
+        {
+            AllowAuditWrites();
+        }
+
+        var unchanged = store.Read();
+        Assert.Equal(initial.EditRevision, unchanged.EditRevision);
+        Assert.Equal(4, unchanged.Saved.Floors.Count);
+        Assert.Equal(0L, (long)ControlTestDatabase.Scalar("SELECT count(*) FROM control.retired_design_entity_id")!);
+        Assert.Equal(1L, (long)ControlTestDatabase.Scalar("SELECT count(*) FROM control.building_design")!);
+        Assert.Equal(0L, (long)ControlTestDatabase.Scalar("SELECT count(*) FROM control.audit_event")!);
+
+        var retried = store.Save(initial.EditRevision, reduced, AuditEvent("editor.saved"));
+        Assert.Equal(BuildingDesignStoreStatus.Success, retried.Status);
+        Assert.Equal(1L, (long)ControlTestDatabase.Scalar("SELECT count(*) FROM control.audit_event")!);
+    }
+
+    [Fact]
+    public void AuditInsertFailureRollsBackActivationAndCleanupEnqueue()
+    {
+        var store = new BuildingDesignStore(path);
+        var initial = store.Read();
+        var saved = store.Save(initial.EditRevision,
+            initial.Saved with { Floors = initial.Saved.Floors.Take(3).ToArray() });
+        RejectAuditWrites();
+        try
+        {
+            Assert.Throws<PostgresException>(() =>
+                store.ActivateSaved(saved.Snapshot.Saved.Revision, AuditEvent("editor.activated")));
+        }
+        finally
+        {
+            AllowAuditWrites();
+        }
+
+        var unchanged = store.Read();
+        Assert.Equal(initial.Saved.Revision, unchanged.Active.Revision);
+        Assert.Equal(saved.Snapshot.Saved.Revision, unchanged.Saved.Revision);
+        Assert.Empty(store.ReadCleanup());
+        Assert.Equal(0L, (long)ControlTestDatabase.Scalar("SELECT count(*) FROM control.audit_event")!);
+
+        var retried = store.ActivateSaved(saved.Snapshot.Saved.Revision, AuditEvent("editor.activated"));
+        Assert.Equal(BuildingDesignStoreStatus.Success, retried.Status);
+        Assert.Single(store.ReadCleanup());
+        Assert.Equal(1L, (long)ControlTestDatabase.Scalar("SELECT count(*) FROM control.audit_event")!);
+    }
+
+    [Fact]
     public void DesignReferencesAndRetirementDiagnosticsReflectSaveAndActivation()
     {
         var store = new BuildingDesignStore(path);
@@ -270,7 +439,7 @@ public class BuildingDesignTests
             FROM control.building b
             JOIN control.building_design saved ON saved.id = b.saved_design_id
             JOIN control.building_design active ON active.id = b.active_design_id
-            WHERE b.singleton_key = 1
+            WHERE b.id = (SELECT id FROM control.building ORDER BY created_at, id LIMIT 1)
             """)!);
         Assert.True((bool)ControlTestDatabase.Scalar("""
             SELECT EXISTS (
@@ -285,7 +454,8 @@ public class BuildingDesignTests
             SELECT b.saved_design_id = b.active_design_id
               AND EXISTS (SELECT 1 FROM control.controller_mqtt_retained_cleanup c
                           WHERE c.building_id = b.id AND c.active_design_revision = b.edit_revision)
-            FROM control.building b WHERE b.singleton_key = 1
+            FROM control.building b
+            WHERE b.id = (SELECT id FROM control.building ORDER BY created_at, id LIMIT 1)
             """)!);
     }
 
@@ -296,7 +466,7 @@ public class BuildingDesignTests
         var initial = store.Read();
         var saved = store.Save(initial.EditRevision, initial.Saved with { Floors = initial.Saved.Floors.Take(3).ToArray() });
         store.ActivateSaved(saved.Snapshot.Saved.Revision);
-        foreach (var table in new[] { "schema_version", "building", "building_design", "retired_design_entity_id", "controller_mqtt_retained_cleanup" })
+        foreach (var table in new[] { "schema_version", "building", "building_design", "building_member", "retired_design_entity_id", "controller_mqtt_retained_cleanup" })
         {
             Assert.True((bool)ControlTestDatabase.Scalar($"""
                 SELECT count(*) = 2
@@ -311,14 +481,18 @@ public class BuildingDesignTests
                 SELECT bool_and(created_at IS NOT NULL AND updated_at IS NOT NULL)
                 FROM control.{table}
                 """)!);
-            Assert.True((bool)ControlTestDatabase.Scalar($"""
+            var update = $"""
                 WITH before_update AS MATERIALIZED (SELECT clock_timestamp() AS checked_at),
                 changed AS (
                     UPDATE control.{table} AS target SET created_at = target.created_at
                     FROM before_update RETURNING target.updated_at, before_update.checked_at
                 )
                 SELECT bool_and(updated_at >= checked_at) FROM changed
-                """)!);
+                """;
+            var updated = table is "schema_version" or "building_design" or "building_member" or "retired_design_entity_id"
+                ? ControlTestDatabase.InitializationScalar(update)
+                : ControlTestDatabase.Scalar(update);
+            Assert.True((bool)updated!);
         }
     }
 
@@ -367,13 +541,13 @@ public class BuildingDesignTests
             return root.ToJsonString(options);
         }
 
-        using (var connection = new NpgsqlConnection(path))
+        using (var connection = new NpgsqlConnection(ControlTestDatabase.InitializationConnectionString))
         {
             connection.Open();
             using var command = connection.CreateCommand();
             command.CommandText = """
                 UPDATE control.building_design SET design = @design::jsonb
-                WHERE id = (SELECT saved_design_id FROM control.building WHERE singleton_key = 1)
+                WHERE id = (SELECT saved_design_id FROM control.building ORDER BY created_at, id LIMIT 1)
                 """;
             command.Parameters.AddWithValue("design", LegacyJson(initial.Saved));
             command.ExecuteNonQuery();
@@ -649,12 +823,11 @@ public class BuildingDesignTests
     [Fact]
     public void UnsupportedOrUnversionedSchemasFailExplicitly()
     {
-        ControlTestDatabase.Execute("UPDATE control.schema_version SET version = 2 WHERE singleton_key = 1");
-        var old = Assert.Throws<InvalidOperationException>(() => new BuildingDesignStore(path));
-        Assert.Contains("version 2", old.Message);
-        Assert.Equal(2, ControlTestDatabase.Scalar("SELECT version FROM control.schema_version WHERE singleton_key = 1"));
+        Assert.Equal(1, ControlTestDatabase.Scalar(
+            "SELECT version FROM control.schema_version WHERE singleton_key = 1"));
+        _ = new BuildingDesignStore(path);
 
-        ControlTestDatabase.Execute("UPDATE control.schema_version SET version = 3 WHERE singleton_key = 1");
+        ControlTestDatabase.Execute("UPDATE control.schema_version SET version = 4 WHERE singleton_key = 1");
         var unsupported = Assert.Throws<InvalidOperationException>(() => new BuildingDesignStore(path));
         Assert.Contains("Unsupported", unsupported.Message);
 
@@ -662,56 +835,22 @@ public class BuildingDesignTests
         ControlTestDatabase.Execute("DROP TABLE control.schema_version");
         var unversioned = Assert.Throws<InvalidOperationException>(() => new BuildingDesignStore(path));
         Assert.Contains("unversioned non-empty", unversioned.Message);
+        Assert.False((bool)ControlTestDatabase.InitializationScalar(
+            "SELECT to_regclass('control.schema_version') IS NOT NULL")!);
     }
 
     [Fact]
-    public void IncompleteSeedAndMissingTablesFailWithoutChangingExistingData()
+    public void MissingVersionMarkerAndTablesFailWithoutChangingExistingData()
     {
-        ControlTestDatabase.Execute("UPDATE control.schema_version SET seeded = false");
+        ControlTestDatabase.Execute("DELETE FROM control.schema_version");
         var incomplete = Assert.Throws<InvalidOperationException>(() => new BuildingDesignStore(path));
-        Assert.Contains("without a completed initial seed marker", incomplete.Message);
+        Assert.Contains("no supported schema version marker", incomplete.Message);
         Assert.Equal(1L, (long)ControlTestDatabase.Scalar("SELECT count(*) FROM control.building")!);
 
-        ControlTestDatabase.Execute("UPDATE control.schema_version SET seeded = true; DROP TABLE control.retired_design_entity_id");
+        ControlTestDatabase.Execute("INSERT INTO control.schema_version (singleton_key, version) VALUES (1, 1); DROP TABLE control.retired_design_entity_id");
         var missing = Assert.Throws<InvalidOperationException>(() => new BuildingDesignStore(path));
         Assert.Contains("retired_design_entity_id", missing.Message);
         Assert.Equal(1L, (long)ControlTestDatabase.Scalar("SELECT count(*) FROM control.building")!);
-    }
-
-    [Fact]
-    public void LegacyVersionOneSchemaIsRejectedWithoutChangingItsData()
-    {
-        ControlTestDatabase.Execute("""
-            DROP TABLE control.controller_mqtt_retained_cleanup, control.retired_design_entity_id;
-            DROP TABLE control.building, control.building_design CASCADE;
-            DROP TABLE control.schema_version;
-            CREATE TABLE control.schema_version (
-                id uuid PRIMARY KEY DEFAULT uuidv7(), singleton_key smallint NOT NULL UNIQUE CHECK (singleton_key = 1),
-                version integer NOT NULL CHECK (version > 0), seeded boolean NOT NULL DEFAULT false,
-                applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
-            );
-            CREATE TABLE control.building_design (
-                id uuid PRIMARY KEY DEFAULT uuidv7(), singleton_key smallint NOT NULL UNIQUE CHECK (singleton_key = 1),
-                saved jsonb NOT NULL, active jsonb NOT NULL, edit_revision bigint NOT NULL CHECK (edit_revision > 0)
-            );
-            CREATE TABLE control.retired_design_id (id uuid PRIMARY KEY DEFAULT uuidv7(), external_id text NOT NULL UNIQUE);
-            CREATE TABLE control.controller_cleanup (
-                id uuid PRIMARY KEY DEFAULT uuidv7(), controller_id text NOT NULL UNIQUE,
-                active_revision bigint NOT NULL CHECK (active_revision > 0),
-                status smallint NOT NULL CHECK (status BETWEEN 0 AND 3)
-            );
-            INSERT INTO control.schema_version (singleton_key, version, seeded) VALUES (1, 1, true);
-            INSERT INTO control.building_design (singleton_key, saved, active, edit_revision)
-                VALUES (1, '{"marker":"saved"}', '{"marker":"active"}', 7);
-            """);
-        var error = Assert.Throws<InvalidOperationException>(() => new BuildingDesignStore(path));
-        Assert.Contains("missing required table 'building'", error.Message);
-        Assert.True((bool)ControlTestDatabase.Scalar("""
-            SELECT version = 1 AND seeded AND saved = '{"marker":"saved"}'::jsonb
-                AND active = '{"marker":"active"}'::jsonb AND edit_revision = 7
-            FROM control.schema_version CROSS JOIN control.building_design
-            """)!);
-        Assert.False((bool)ControlTestDatabase.Scalar("SELECT to_regclass('control.building') IS NOT NULL")!);
     }
 
     [Fact]
@@ -726,7 +865,7 @@ public class BuildingDesignTests
         using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT id FROM control.building WHERE singleton_key = 1 FOR UPDATE";
+        command.CommandText = "SELECT id FROM control.building ORDER BY created_at, id LIMIT 1 FOR UPDATE";
         command.ExecuteScalar();
 
         var waiting = Task.Run(() => store.Save(initial.EditRevision, initial.Saved with { Width = 21 }));
@@ -743,10 +882,12 @@ public class BuildingDesignTests
                     INSERT INTO control.building_design (building_id, design, revision)
                     SELECT d.building_id, jsonb_set(d.design, '{revision}', to_jsonb(d.revision + 1)), d.revision + 1
                     FROM control.building_design d JOIN control.building b ON b.saved_design_id = d.id
-                    WHERE b.singleton_key = 1 RETURNING id, revision
+                    WHERE b.id = (SELECT id FROM control.building ORDER BY created_at, id LIMIT 1)
+                    RETURNING id, revision
                 )
                 UPDATE control.building SET saved_design_id = new_design.id, edit_revision = new_design.revision
-                FROM new_design WHERE singleton_key = 1
+                FROM new_design WHERE control.building.id = (SELECT id FROM control.building
+                                                             ORDER BY created_at, id LIMIT 1)
                 """;
             command.ExecuteNonQuery();
             transaction.Commit();
@@ -769,7 +910,7 @@ public class BuildingDesignTests
     }
 
     [Fact]
-    public void SchemaUsesUuidV7PrimaryKeysAndEnforcesSingletonAndStableIds()
+    public void SchemaUsesUuidV7PrimaryKeysAndScopesStableIdsByBuilding()
     {
         var store = new BuildingDesignStore(path);
         var initial = store.Read();
@@ -783,6 +924,7 @@ public class BuildingDesignTests
                 SELECT id FROM control.schema_version
                 UNION ALL SELECT id FROM control.building
                 UNION ALL SELECT id FROM control.building_design
+                UNION ALL SELECT id FROM control.building_member
                 UNION ALL SELECT id FROM control.retired_design_entity_id
                 UNION ALL SELECT id FROM control.controller_mqtt_retained_cleanup
             ) ids WHERE uuid_extract_version(id) <> 7
@@ -796,12 +938,31 @@ public class BuildingDesignTests
             )
             """)!);
 
-        var duplicateSingleton = Assert.Throws<PostgresException>(() =>
-            ControlTestDatabase.Execute("""
-                INSERT INTO control.building (singleton_key, name, saved_design_id, active_design_id, edit_revision)
-                SELECT singleton_key, name, saved_design_id, active_design_id, edit_revision FROM control.building
-                """));
-        Assert.Equal("23505", duplicateSingleton.SqlState);
+        var catalog = new BuildingCatalogStore(path, 10);
+        var secondBuilding = catalog.Create("Second building", null, null, Guid.NewGuid(),
+            new(DateTimeOffset.UtcNow, Guid.NewGuid(), "test", "building.created",
+                "building", null, "success", Guid.NewGuid().ToString("N")));
+        Assert.Equal(BuildingCreationStatus.Created, secondBuilding.Status);
+        Assert.Equal(2L, (long)ControlTestDatabase.Scalar("SELECT count(*) FROM control.building")!);
+        var firstBuildingId = (Guid)ControlTestDatabase.Scalar(
+            "SELECT id FROM control.building WHERE name = 'Building'")!;
+        using (var scoped = new NpgsqlConnection(path))
+        {
+            scoped.Open();
+            using var command = scoped.CreateCommand();
+            command.CommandText = """
+                INSERT INTO control.retired_design_entity_id (building_id, external_id, entity_type)
+                VALUES (@building, 'shared-retired-id', 'controller')
+                """;
+            command.Parameters.AddWithValue("building", secondBuilding.Creation!.Building.Id);
+            command.ExecuteNonQuery();
+            command.CommandText = """
+                SELECT count(*) FROM control.retired_design_entity_id
+                WHERE building_id = @building AND external_id = 'shared-retired-id'
+                """;
+            Assert.Equal(1L, (long)command.ExecuteScalar()!);
+        }
+        Assert.NotEqual(firstBuildingId, secondBuilding.Creation.Building.Id);
         var duplicateExternalId = Assert.Throws<PostgresException>(() =>
             ControlTestDatabase.Execute("""
                 INSERT INTO control.retired_design_entity_id (building_id, external_id, entity_type)
@@ -816,7 +977,7 @@ public class BuildingDesignTests
                 """));
         Assert.Equal("23505", duplicateController.SqlState);
         var invalidDesign = Assert.Throws<PostgresException>(() =>
-            ControlTestDatabase.Execute("UPDATE control.building SET active_design_id = uuidv7() WHERE singleton_key = 1"));
+            ControlTestDatabase.Execute("UPDATE control.building SET active_design_id = uuidv7() WHERE id = (SELECT id FROM control.building ORDER BY created_at, id LIMIT 1)"));
         Assert.Equal("23503", invalidDesign.SqlState);
         var duplicateRevision = Assert.Throws<PostgresException>(() =>
             ControlTestDatabase.Execute("""
@@ -966,4 +1127,18 @@ public class BuildingDesignTests
         return design with { Floors = [floor with { Rooms = [room, .. floor.Rooms.Skip(1)] }, .. design.Floors.Skip(1)] };
     }
 
+    private static ControlAuditEvent AuditEvent(string action) =>
+        new(DateTimeOffset.UtcNow, null, "test-subject", action, "building", null, "success", "test-correlation");
+
+    private static void RejectAuditWrites() => ControlTestDatabase.Execute("""
+        CREATE FUNCTION control.test_reject_audit_event() RETURNS trigger
+        LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'simulated audit failure'; END; $$;
+        CREATE TRIGGER reject_audit_event BEFORE INSERT ON control.audit_event
+        FOR EACH ROW EXECUTE FUNCTION control.test_reject_audit_event()
+        """);
+
+    private static void AllowAuditWrites() => ControlTestDatabase.Execute("""
+        DROP TRIGGER reject_audit_event ON control.audit_event;
+        DROP FUNCTION control.test_reject_audit_event()
+        """);
 }

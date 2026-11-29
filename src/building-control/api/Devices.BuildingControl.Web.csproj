@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\shared\Devices.Contracts\Devices.Contracts.csproj" />
+    <ProjectReference Include="..\..\shared\Devices.Connectors.Simulation\Devices.Connectors.Simulation.csproj" />
+    <ProjectReference Include="..\..\shared\Devices.Security\Devices.Security.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Npgsql" Version="10.0.0" />
+    <PackageReference Include="MQTTnet" Version="5.2.0.1603" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Remove="wwwroot\**" />
+    <None Remove="wwwroot\**" />
+    <EmbeddedResource Include="..\..\..\database\control\*.sql">
+      <Link>database\control\%(Filename)%(Extension)</Link>
+      <LogicalName>Devices.BuildingControl.Web.database.control.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+    <Content Include="..\..\..\database\control\*.sql">
+      <Link>database\control\%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
+  <PropertyGroup>
+    <AssemblyName>Devices.BuildingControl.Api</AssemblyName>
+    <DefaultItemExcludes Condition="'$(DEV_VITE_WATCH)' == '1'">$(DefaultItemExcludes);wwwroot/dist/**</DefaultItemExcludes>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+</Project>

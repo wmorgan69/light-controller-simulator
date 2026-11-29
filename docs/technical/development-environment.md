@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Purpose and boundaries](#purpose-and-boundaries)
+- [Auth0 setup and first administrator](#auth0-setup-and-first-administrator)
 - [Local access and limitations](#local-access-and-limitations)
 - [Release-build and live-development modes](#release-build-and-live-development-modes)
 - [PostgreSQL and fresh data](#postgresql-and-fresh-data)
@@ -11,7 +12,7 @@
 
 ## Purpose and boundaries
 
-The [Docker Compose project](../../deploy/docker/compose.yaml) configures Building Control, Lighting Instrumentation, PostgreSQL, MQTT and NGINX as one local development stack. Both modes and source watchers have been exercised with Kiri on Windows; command examples here use Docker Compose CLI. This is not a production deployment, and its shared development credentials are not production secret storage. The [Kubernetes directory](../../deploy/kubernetes/README.md) is a placeholder for future work.
+The [Docker Compose project](../../deploy/docker/compose.yaml) configures the Building Control and Instrumentation APIs and sites, the shell, Accounts API, a YARP backend-for-frontend gateway, PostgreSQL, MQTT and NGINX as one local development stack. NGINX is the only host-published web entry point; the gateway serves all three sites and routes their API requests on one browser origin. Interactive sign-in uses your own Auth0 development tenant; no sign-in bypass is provided. CI alone uses the isolated test-only OIDC issuer in [`compose.test.yaml`](../../deploy/docker/ci/compose.test.yaml). Both modes and earlier source watchers have been exercised with Kiri on Windows; the shell watcher requires separate verification. Command examples here use Docker Compose CLI. This is not a production deployment, and its development credentials are not production secret storage. The [Kubernetes directory](../../deploy/kubernetes/README.md) is a placeholder for future work.
 
 ```mermaid
 ---
@@ -27,30 +28,97 @@ config:
     textColor: '#F8FAFC'
 ---
 flowchart LR
-  Browser("Local browser") -->|localhost ports| Proxy("NGINX<br/>loopback only")
-  Proxy --> Control("Building Control")
-  Proxy --> Instrumentation("Lighting Instrumentation")
-  Instrumentation -->|HTTP polling| Control
-  Control -->|control_app| Database[("PostgreSQL 18+ · devices<br/>control + telemetry schemas")]
-  Instrumentation -->|telemetry_app| Database
-  Control -->|control credentials| Broker("MQTT<br/>role-specific ACLs")
-  Broker -->|telemetry credentials| Instrumentation
+  Browser("Local browser") -->|localhost:5080| Proxy("NGINX<br/>loopback only")
+  Proxy -->|private ingress credential| Gateway("YARP BFF gateway<br/>OIDC, sessions, sites + routes")
+  Gateway -->|/ and /users| Shell("Shell and account management")
+  Gateway <-->|OIDC / Management API| Auth0("Auth0 development tenant")
+  Gateway -->|/building-control/| ControlSite("Building Control site")
+  Gateway -->|/instrumentation/| InstrumentationSite("Instrumentation site")
+  Gateway -->|/api/building-control/*| ControlApi("Building Control API")
+  Gateway -->|/api/instrumentation/*| InstrumentationApi("Instrumentation API")
+  Gateway -->|Bearer token| AccountsApi("Accounts API")
+  AccountsApi -->|accounts_app| Database
+  Gateway -->|gateway_app encrypted tickets| Database
+  InstrumentationApi -->|M2M JWT · simulator:read| ControlApi
+  ControlApi -->|control_app| Database[("PostgreSQL 18+ Â· devices<br/>control + telemetry + accounts + gateway schemas")]
+  InstrumentationApi -->|telemetry_app| Database
+  ControlApi -->|TLS + control credentials| Broker("MQTT<br/>role-specific ACLs")
+  Broker -->|TLS + telemetry credentials| InstrumentationApi
   Database --> DatabaseVolume[("postgres-data")]
   Broker --> BrokerVolume[("mqtt-data")]
   classDef default fill:#1E293B,stroke:#60A5FA,color:#F8FAFC;
 ```
 
-Only the NGINX ports are published, bound to `127.0.0.1`. PostgreSQL and MQTT stay on the Compose network. Neither site requires a browser login; local users and processes can access and modify simulator state. NGINX adds `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY` to both sites, preventing them from being embedded in frames. These headers do not authenticate users.
+Only NGINX's `127.0.0.1:5080` port is published. PostgreSQL, MQTT, the gateway and APIs stay on the Compose network. Open `http://localhost:5080/` for the signed-out entry or the signed-in dashboard linking Building Control at `/building-control/` and Lighting Instrumentation at `/instrumentation/` when permitted. All sites load the account profile and share account navigation. Administrators can invite and manage users at `/users`, subject to API-enforced permission and MFA. Sign-in preserves only a validated local return path; a missing or expired session is distinguished from an API outage and offers a sign-in link. Sign-out requires the same-origin CSRF header and invalidates the server ticket and local cookie before contacting Auth0 discovery. If provider metadata or the initial ID token's session ID (`sid`) is unavailable, the local session still ends; remote sign-out cannot proceed and the UI advises separately signing out of the identity provider. Otherwise, the gateway directs the browser to the discovered `end_session_endpoint` using the Auth0-supported `logout_hint` (the session ID), `client_id`, `post_logout_redirect_uri`, and `state` parameters (see [Auth0's logout documentation](https://auth0.com/docs/authenticate/login/logout/log-users-out-of-auth0) and the [RP-Initiated Logout standard](https://openid.net/specs/openid-connect-rpinitiated-1_0.html)). No ID, access, or refresh token is included in the response or redirect. The registered post-logout URI is the static `/auth/signed-out` callback; the callback validates `state` before redirecting locally. The legacy `/v2/logout` `returnTo` parameter is not used. Provider callback failures show a safe recovery page without forwarding provider error details. Browser code receives no access or refresh tokens. Their public API routes are `/api/building-control/*` and `/api/instrumentation/*`; the gateway rewrites these to the APIs' existing `/api/*` endpoints. Port `5081` is retired with no redirect. The gateway holds encrypted OIDC tickets and tokens in the `gateway` schema and forwards access tokens to the APIs; the Accounts API keeps invite-only user identities and roles in the separate `accounts` schema. Building Control and Instrumentation independently validate JWTs and enforce permission policies; only `/health/live` is anonymous.
+
+After authorization, the page keeps unsaved work mounted but hidden during account rechecks and access loss; restoring the same account restores the work. Switching accounts discards it. Reauthentication and provider sign-out open another tab to preserve the original page; allow pop-ups when signing out. Reloading or closing the page still loses unsaved work. See the [shell UX](../ux/shell/ux.md) for recovery states and the [accounts specification](../plans/accounts-and-sign-in-spec.md#invitations) for incomplete-invitation recovery.
+
+Instrumentation's service-to-service poll uses `http://simulator-api:8080` with an M2M bearer token on the private Compose network. This is unencrypted HTTP: the token and API traffic are not protected from other network participants. Treat this as a local-development-only limitation, do not expose the network, and do not claim production transport security. A production deployment must use HTTPS/TLS for this internal hop; mTLS is recommended where mutual service authentication is needed.
+
+The host port can be changed through `DEV_CONTROL_PORT` before Compose starts (for example, `5082`). Use that same `localhost` port for both sites. NGINX rejects unexpected hosts and client-supplied forwarding headers and replaces any client-supplied gateway-ingress header with its private credential. The gateway rejects requests without that credential, removes it and other untrusted headers before proxying, and attaches the session's access token to API requests. Each API validates the JWT and checks endpoint permissions; the ingress credential does not grant API permissions. NGINX adds `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`, preventing either site from being embedded in frames; these headers do not authenticate users. The ingress credential is a development-only shared secret, not user authentication or protection against privileged Docker access; keep the Compose network and credentials private.
+
+## Auth0 setup and first administrator
+
+The default Compose file deliberately does not start an identity-provider simulator. Configure a separate Auth0 development tenant; never use production tenant credentials or commit real values to `.env.example`.
+
+To provision the API, permissions, administrator role and five clients, run the setup script from Linux or WSL with Python 3 installed:
+
+```bash
+bash deploy/auth0-dev-setup.sh --domain YOUR-TENANT.us.auth0.com
+```
+
+The script prompts for a Management API access token without echoing it, including long tokens pasted into the terminal. In Auth0, open **Applications > APIs > Auth0 Management API > API Explorer** to obtain a short-lived [test token](https://auth0.com/docs/secure/tokens/access-tokens/management-api-access-tokens/get-management-api-access-tokens-for-testing). Paste the access token itself, not the client ID, client secret or a complete HTTP header. A leading `Bearer ` prefix is also accepted. Ensure it has `read:clients`, `read:client_keys`, `create:clients`, `update:clients`, `read:resource_servers`, `create:resource_servers`, `update:resource_servers`, `read:roles`, `read:role_members`, `create:roles`, `update:roles`, `read:client_grants`, `create:client_grants`, `read:connections`, and `update:connections`; a token without these scopes cannot complete setup. The token is used only for provisioning; it is not the Accounts application's Management API credential. The script accepts the Auth0 tenant's `.auth0.com` hostname, not a custom domain.
+
+The script prints unquoted Auth0 entries for `.env`, including client secrets, to standard output only after successful provisioning. It rejects values that cannot safely be printed unquoted. Copy them privately into the existing root `.env`; do not commit, share, or capture that output in logs. It does not write or overwrite `.env`. Use `--audience`, `--connection`, or `--port` to override the defaults (`https://devices-api.example`, `Username-Password-Authentication`, and `5080`). The database connection must already exist.
+
+Existing matching resources, including `Devices Local Gateway` or resources from a previous run, are not adopted by default. Review them first, then add `--adopt-existing` to allow the script to update **all** matching named clients, API and role and print the clients' existing secrets. It preserves existing gateway URLs and other connection clients, restricts the gateway to authorization-code and refresh-token flows and the machine clients to client-credentials flow, enables RBAC and rotating refresh tokens, and adds the required grants. It refuses ambiguous names, another API using the same identifier, or an existing client grant with different permissions. It will not add administrator permission to an existing role with members. A failure can leave partially created resources; review them and rerun with `--adopt-existing`. Use only a development tenant.
+
+The script does **not** disable database self-sign-up, configure the email provider, MFA or post-login Action, or create the first user. Complete those steps below before using the stack. For invite-only access, disable self-sign-up on the configured database connection.
+
+Alternatively, provision the resources manually:
+
+1. Register a **Regular Web Application** for the gateway. Add `http://localhost:5080/auth/callback` as an allowed callback URL, `http://localhost:5080/auth/signed-out` as an allowed logout URL, and `http://localhost:5080` as an allowed web origin. Enable refresh-token rotation and allow the `openid`, `profile`, `email` and `offline_access` scopes.
+2. Register one custom API using the shared identifier for `AUTH0_AUDIENCE`, RS256 signing, and RBAC with permissions included in access tokens. Create the permissions used by this phase: `telemetry:read`, `simulator:read`, `simulator:mutate`, `building:edit`, `accounts:admin`, `sessions:revoke`, `buildings:create` and `accounts:invite`. Create an administrator role containing `accounts:admin`; record its role ID for `AUTH0_ADMIN_ROLE_ID`.
+3. Create an Auth0 Management API machine-to-machine application for Accounts administration. Grant only the Management API scopes needed to find/create/update database users and read/assign the administrator role (`read:users`, `create:users`, `update:users`, `read:roles`, `read:role_members`, `create:role_members`). Set its client ID, secret and the Management API audience in the matching `AUTH0_MANAGEMENT_*` variables.
+4. Create a separate machine-to-machine application authorized for the shared API audience with only `sessions:revoke`. Set its ID and secret in `AUTH0_REVOCATION_*`. The accounts worker uses this client only for the gateway's internal session-revocation route.
+5. Create a separate machine-to-machine application authorized for the shared API audience with only `simulator:read`. Set its ID and secret in `AUTH0_INSTRUMENTATION_CLIENT_ID` and `AUTH0_INSTRUMENTATION_CLIENT_SECRET`. Instrumentation uses this client only for ID-only building discovery and the scoped controller snapshot endpoint.
+6. Create a separate machine-to-machine application for Building Control with only `accounts:invite` on the shared API audience. Set `AUTH0_BUILDING_INVITATION_CLIENT_ID` and `AUTH0_BUILDING_INVITATION_CLIENT_SECRET`; these credentials are separate from the other machine clients.
+7. Enable the Auth0 database connection for the gateway application, configure the tenant email provider and password-change email template, and set `AUTH0_DATABASE_CONNECTION` to its exact connection name. Auth0's `POST /dbconnections/change_password` endpoint sends the password-change email; the service does not create a Management API ticket and falsely treat the returned URL as an email.
+8. Enable the tenant's MFA factors and add a post-login Action to the Login flow. The Action must require MFA for `accounts:admin`, `building:edit`, and the gateway's MFA step-up `acr_values`. It must add the namespaced access-token claim `https://devices.example/mfa_required: true` only on those MFA-required transactions, then call `api.multifactor.enable('any', { allowRememberBrowser: false })`. Permission-based administration fails closed unless the validated access token carries that claim (or an `amr: mfa` claim); building editor and owner actions specifically require `amr: mfa`. Test both normal sign-in and step-up in the development tenant before granting privileged roles.
+9. Accounts sync updates email and verification atomically: when the email is unchanged, a missing trusted verification claim preserves the stored state; when the address changes, a missing claim clears verification until a trusted `true` claim arrives. Never set verification from an unverified profile field.
+10. Add and deploy [`auth0-account-id-action.cjs`](../../deploy/auth0-account-id-action.cjs) as a separate post-login Action in the Login flow without replacing the MFA Action. It issues the local account ID from Auth0 application metadata and the provider email and verification state as namespaced access-token claims. Remove any duplicate Action that writes the same email claims. Verify both sign-in and refresh-token exchanges in the development tenant; sign-in fails if a repaired ID cannot be refreshed and verified.
+
+Set `AUTH0_DOMAIN` to the tenant host name only (no scheme or path), set `AUTH0_MANAGEMENT_AUDIENCE` to `https://<domain>/api/v2/`, and fill in the remaining tenant-specific values in the private `.env`. Restart Compose after changing credentials or configuration:
+
+```bash
+docker compose --project-directory . -p devices -f deploy/docker/compose.yaml up --build -d
+```
+
+For the first administrator, create an existing user in the configured Auth0 database connection with a verified email, then run the one-time bootstrap using that Auth0 user ID:
+
+```bash
+docker compose --project-directory . -p devices -f deploy/docker/compose.yaml exec accounts-api \
+  dotnet Devices.Accounts.Api.dll bootstrap-admin --auth0-user-id 'auth0|existing-user-id'
+```
+
+The command refuses to bootstrap another administrator after one is active. The user must enroll and pass MFA before the gateway establishes a session. A fresh building catalog is empty, and `accounts:admin` does not grant building creation: assign `buildings:create` to an initial creator in Auth0. That user becomes the owner when they create a building. Open `http://localhost:5080/` to sign in; after authentication, use the dashboard to open permitted sites. There is no sign-in bypass. Administrators can manage users at `/users` or use the Accounts API documented in [`Accounts.http`](../../src/accounts/api/Accounts.http); invitations require the Auth0 email provider and are resumable by retrying the same email.
+
+The Auth0 configuration uses Authorization Code + PKCE, a confidential gateway client, rotating refresh tokens, a server-side ticket store, validated issuer/audience/signature/lifetime, and no password endpoint in this application. Local HTTP development/testing uses localhost-compatible HttpOnly session, nonce and correlation cookies; production requires Secure cookies. The test-only issuer and its fixed fake credentials are restricted to `compose.test.yaml`; never use that overlay for a normal development or production stack.
 
 ## Local access and limitations
 
-From Linux or WSL at the repository root, run:
+From Linux or WSL at the repository root, provision local secrets:
 
 ```bash
 bash deploy/docker-dev-setup.sh
+bash deploy/mqtt-tls-setup.sh
 ```
 
-The script requires Bash and OpenSSL. It writes `.env`, containing generated PostgreSQL, control/telemetry database-role, MQTT-role and proxy secrets. Docker and a running Docker-compatible engine are required to start the stack, not to generate the credentials.
+The scripts require Bash and OpenSSL. The first writes `.env`, containing generated PostgreSQL, runtime and migration-role database, MQTT-role, API proxy and distinct gateway ingress secrets. The second creates a development-only CA and broker certificate in ignored `.secrets/mqtt`; it also works independently for existing installations without changing `.env` or database volumes. It refuses to overwrite an existing certificate directory. Docker and a running Docker-compatible engine are required to start the stack, not to generate the credentials. Auth0 tenant values are placeholders in `.env.example`; configure the required tenant settings separately before starting Compose. Never commit actual credentials or send them to support.
+
+`deploy/docker-dev-setup.sh` creates a complete fresh credential file and refuses to overwrite any existing `.env`; its former phase-specific secret-upgrade flags are not supported. If an existing credential file lacks current role values, preserve it and its database volume, then plan an explicit fresh isolated setup or deliberate credential rotation. Generating new passwords does not change passwords stored in a PostgreSQL volume. Compose and the gateway fail closed if the gateway ingress credential is missing or invalid; it must differ from `DEV_PROXY_SECRET`. Recreate NGINX and gateway together after changing either credential.
+
+The current broker uses separate `control` and `telemetry` accounts with scoped ACLs and TLS. There is no temporary legacy-cleanup broker identity or old-topic cutover workflow. The durable control cleanup queue remains for retained messages belonging to controllers removed from an active design.
 
 The Compose examples below use `docker`. If WSL only exposes the Windows CLI, use `docker.exe compose` in place of `docker compose` for startup and shutdown, and use a repository path accessible to that Windows CLI.
 
@@ -66,18 +134,21 @@ that starts or recreates services. Keep local overrides out of source control.
 
 The script refuses to overwrite an existing `.env`. It creates the file with `umask 077`; on WSL Windows-mounted filesystems, access permissions depend on the mount configuration and Windows ACLs. Keep it private and out of source control. Preserve the existing `.env` when reusing the database volume: PostgreSQL initializes its role passwords only on a fresh volume, so generating a new `.env` alone breaks database access. Rotate existing database role passwords deliberately, or back up the data and explicitly reset the database volume before provisioning a fresh credential set. Resetting the volume deletes its data. These credentials are development-only.
 
-The default browser URLs are `http://localhost:5080/` for Building Control and `http://localhost:5081/` for Instrumentation. Use the `localhost` hostname, not a direct container address. Ports can be overridden in the shell before running Compose:
+The default browser URL is `http://localhost:5080/` for the shell. Use the `localhost` hostname, not a direct container address. The single published port can be overridden in the shell before running Compose:
 
 ```bash
 export DEV_CONTROL_PORT=5082
-export DEV_INSTRUMENTATION_PORT=5083
 ```
 
-Compose binds the selected ports on loopback. Keep them distinct and available. Clear or change these environment variables when returning to the defaults. The simulator accepts editor and HTTP mutations through the proxy only in the Development environment and only for the configured localhost public port. MQTT control and telemetry connections use different generated passwords and broker accounts with role-specific topic ACLs; do not share these credentials.
+Compose binds the selected ports on loopback. Keep them distinct and available. Clear or change these environment variables when returning to the defaults. Browser API requests require an authenticated gateway session and the corresponding permission; direct API callers need a valid JWT. MQTT control and telemetry connections use distinct generated passwords and broker accounts with role-specific topic ACLs; do not share these credentials.
+
+MQTT uses TLS on internal port `8883`; there is no plaintext listener or published broker port. The broker certificate covers `mqtt` and `localhost`. Both APIs set `Mqtt:Host=mqtt` and `Mqtt:CaCertificatePath=/opt/mqtt-tls/ca.crt`; they validate the configured CA, certificate lifetime, server purpose and hostname. Missing or invalid CA files, hostname mismatches and TLS handshake failures leave MQTT unavailable in the transport status; HTTP control and polling continue independently. Revocation is not checked for the local CA. Protect `.secrets/mqtt/ca.key` and `broker.key`; neither is committed, and the CA private key is not mounted into any container. The broker receives only its certificate and key; the APIs receive only the CA certificate.
+
+For direct-host use, configure `Mqtt:Host=localhost`, `Mqtt:Port=8883` and `Mqtt:CaCertificatePath` to the CA file, and arrange a separately reachable TLS broker (Compose does not publish its port). Use a certificate matching the actual configured hostname. The local certificates are development-only; production requires an independently managed CA, broker certificate, secret storage, rotation, revocation strategy and broker authorization. To rotate development certificates, stop the stack, back up and deliberately remove the old `.secrets/mqtt` directory, rerun the TLS setup, then recreate the broker and both APIs together. Losing the CA requires redistributing the new public CA to all clients. Filesystem modes on Windows-mounted WSL paths depend on Windows ACLs; restrict access to the private keys.
 
 ## Release-build and live-development modes
 
-The release-build mode publishes the .NET applications in Release configuration with their built frontend assets:
+The release-build mode publishes both APIs and the gateway in Release configuration, builds each static site, and runs all services through Compose:
 
 ```bash
 bash deploy/docker-dev-start.sh
@@ -87,7 +158,7 @@ The start script requires the existing root `.env`, uses the `devices` Compose p
 
 Changing application or frontend source requires rebuilding the affected image(s). Despite the optimized Release build, the Compose applications run with `ASPNETCORE_ENVIRONMENT=Development` to support this local-only proxy/editor path. This mode is not production-ready.
 
-The live-development mode overlays source mounts and .NET/ frontend watchers:
+The live-development mode overlays source mounts, .NET watchers for the APIs and gateway, and frontend watchers:
 
 ```powershell
 docker compose --project-directory . -p devices -f deploy/docker/compose.yaml -f deploy/docker/compose.dev.yaml up --build -d
@@ -97,25 +168,25 @@ The .NET and Vite watchers poll mounted source files so changes are detected on 
 
 Both modes use the same Compose project, database and broker volumes. Stop one mode before starting the other; do not run two Building Control instances against the same database. Building Control holds a PostgreSQL advisory owner lease and stops if its lease connection fails. This is fail-stop single-instance protection, not distributed fencing or high availability. For ordinary shutdown, use the same Compose options as startup with `down`; it preserves named volumes. Adding `--volumes` deletes the database and broker data and must be treated as a destructive reset.
 
-Compose waits for PostgreSQL connectivity and both schemas before starting applications; it does not wait for application migrations or expose a complete application readiness check. The applications' `/api/status` endpoints describe transport availability, not database health. Inspect `ps` and service logs using the same Compose options as startup, as well as the websites. If the database connection holding the control lease fails, Building Control stops; after PostgreSQL recovers, start the services again with the same options and `up -d`.
+Compose waits for PostgreSQL connectivity, then runs separate one-shot control and telemetry schema initializers before starting their APIs. The APIs receive only their respective runtime roles and verify the initialized schema at startup. Initializers require empty schemas and never migrate, reset, or backfill existing data. Accounts and Gateway keep their own current schema setup; Compose does not expose a complete application readiness check. The scoped `/api/buildings/{buildingId}/status` endpoints describe transport availability, not database health. Inspect `ps` and service logs using the same Compose options as startup, as well as the websites. If any per-building lease connection fails, Building Control stops; after PostgreSQL recovers, start the services again with the same options and `up -d`.
 
 ## PostgreSQL and fresh data
 
-PostgreSQL 18 or later is required for database-generated UUIDv7 primary keys. One database named `devices` contains two schemas: `control` for building designs and controller cleanup records, and `telemetry` for controller state, membership and events. `control_app` and `telemetry_app` are separate application identities with schema-specific ownership/access. Stable controller, event and design entity IDs remain distinct from PostgreSQL UUID primary keys.
+PostgreSQL 18 or later is required for database-generated UUIDv7 primary keys. One database named `devices` contains four schemas: `control`, `telemetry`, `accounts` and `gateway`. The Accounts API stores invited identities, account status, audit events and the session-revocation outbox in `accounts`; the gateway stores encrypted tickets in `gateway`. Control and telemetry have separate initialization owner roles (`control_migrator`, `telemetry_migrator`) and runtime roles (`control_app`, `telemetry_app`); Accounts and Gateway likewise use separate schema-owner and app roles. Runtime accounts do not own their schemas. `accounts_app` and `control_app` have append/read access to their audit rows and can invoke bounded 90-day retention functions, but cannot update or delete audit rows. Runtime roles can read but cannot modify their schema version markers. Stable controller, event and design entity IDs remain distinct from PostgreSQL UUID primary keys.
 
-On a new PostgreSQL volume, Compose creates the database roles and schemas. Building Control applies its initial `control` schema script and seeds a fresh design once; Instrumentation applies its embedded initial telemetry migration. Both schemas use version 1 independently. This setup does not migrate or import existing SQLite files. Existing SQLite databases/volumes are left untouched and are not read by these applications. Reusing an existing PostgreSQL volume also does not rerun the container's one-time initialization script. The applications reject incompatible or incomplete schemas rather than falling back to SQLite.
+On a new PostgreSQL volume, the entrypoint creates the database roles and schemas. Separate control and telemetry initializers apply their current fresh schema definitions (both version 1), including multi-building constraints and audit structures. The Control catalog starts empty; creating a building also creates its initial design and creator's owner membership. The initializers reject non-empty unversioned schemas and unsupported versions; APIs verify the current version and required objects read-only. They never upgrade or reset data. Reusing an existing PostgreSQL volume does not rerun the entrypoint's role/schema setup, and older volumes may lack the current roles or schemas. Such volumes are not automatically repaired or migrated: back them up and choose an explicitly fresh, isolated volume/project or plan a separate data migration. This setup does not migrate or import SQLite files; existing SQLite files and volumes are left untouched and are not read by these applications.
 
-The [control schema version 1](../plans/building-editor-spec.md#control-schema-version-1) is fresh-only. It rejects the preceding version 2 and the older, differently shaped development version 1 without changing their data; a fresh initialization requires an explicit reset.
+`BUILDING_LIMIT` configures the maximum number of persisted buildings and runtime stores in Compose; it defaults to `10`. Building Control fails startup if the database already exceeds the configured limit, and a create request at the limit returns `409` without inserting a building. Set the same limit for both applications; increasing it intentionally increases the per-process memory and polling work budget.
 
-Instrumentation also rejects an existing telemetry schema using the former `schema_migrations` table; the renamed `schema_version` table is initialized only on a fresh telemetry schema. It does not automatically alter or delete existing data.
+The [current control schema](../plans/building-editor-spec.md#current-control-schema) and telemetry schema both use version 1. The fresh-start implementation exposes only building-scoped HTTP routes and MQTT subscriptions. The cleanup queue clears retained messages for controllers removed from active designs.
 
-For a complete local reset, first stop the applications and back up any data you want to keep. From the repository root, `docker compose --project-directory . -p devices -f deploy/docker/compose.yaml down --volumes` deliberately deletes the Compose PostgreSQL volume **and** broker volume, including both control and telemetry data and retained MQTT messages. It does not remove existing SQLite files or volumes. Start the intended application version with the release-build command above to initialize fresh data, including any needed local override. Ordinary `down` preserves the volumes. Restore backups only with compatible application and schema versions.
+For an intentional local reset, first stop the applications and back up any data you want to keep. From the repository root, `docker compose --project-directory . -p devices -f deploy/docker/compose.yaml down --volumes` deliberately deletes the Compose PostgreSQL volume **and** broker volume, including control, telemetry, account and gateway data and retained MQTT messages. It does not remove existing SQLite files or volumes. This command is destructive and is never run by application startup. Use it only after confirming the Compose project and exact volumes; otherwise select a new isolated project/volume for a fresh environment. Start the intended application version with the release-build command above to initialize fresh data, including any needed local override. Ordinary `down` preserves the volumes. Restore backups only with compatible application and schema versions.
 
 Runtime simulator state such as room presence, faults and light states remains in memory and resets when Building Control restarts. Saved designs, telemetry and event records are persisted. A restored database does not restore in-memory device state or MQTT retained messages.
 
 ## Backup and restore
 
-Automatic backups are not configured. A custom-format `pg_dump` of the complete `devices` database includes both schemas, so design revisions and instrumentation state can be recovered together. With the Compose database service running and healthy, use its `pg_dump`/`pg_restore` tools from inside the container because the PostgreSQL port is not published to the host. Keep a copied backup outside the Compose volumes and protect it as sensitive development data. Database dumps do not contain Compose credentials, `.env`, or MQTT broker retained messages.
+Automatic backups are not configured. A custom-format `pg_dump` of the complete `devices` database includes all four schemas, so design revisions and instrumentation state can be recovered together. With the Compose database service running and healthy, use its `pg_dump`/`pg_restore` tools from inside the container because the PostgreSQL port is not published to the host. Keep a copied backup outside the Compose volumes and protect it as sensitive development data. Database dumps do not contain Compose credentials, `.env`, or MQTT broker retained messages. Back up PostgreSQL and Mosquitto data together when a consistent application restore is required.
 
 Example PowerShell procedure (the restore replaces objects in the target database):
 
@@ -131,7 +202,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Copying the PostgreSQL backup to the host fail
 Before restoring, stop both applications, retain a separate copy of the current data, and copy the chosen dump into the running database container:
 
 ```powershell
-docker compose --project-directory . -p devices -f deploy/docker/compose.yaml stop simulator instrumentation
+docker compose --project-directory . -p devices -f deploy/docker/compose.yaml stop simulator-api instrumentation-api
 docker compose --project-directory . -p devices -f deploy/docker/compose.yaml cp (Join-Path $backupDirectory 'devices.dump') postgres:/opt/backups/devices.restore.dump
 if ($LASTEXITCODE -ne 0) { throw 'Copying the restore file into PostgreSQL failed.' }
 docker compose --project-directory . -p devices -f deploy/docker/compose.yaml exec postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore --clean --if-exists --exit-on-error --username=postgres --dbname=devices /opt/backups/devices.restore.dump'
@@ -143,6 +214,6 @@ The restore requires the Compose-created database roles to exist and a backup co
 
 ## Direct-host limitations
 
-The applications are PostgreSQL-only: each requires a configured PostgreSQL connection string (`ConnectionStrings:Control` or `ConnectionStrings:Telemetry`). No SQLite fallback is provided. Default Compose does not publish PostgreSQL or MQTT ports, so direct `dotnet run` processes cannot use its internal service names from the host. A direct-host setup needs a separately reachable PostgreSQL instance and its schemas/roles; MQTT can be configured separately.
+The applications are PostgreSQL-only: each requires its configured PostgreSQL connection strings, including separate initialization and runtime credentials. No SQLite fallback is provided. Default Compose does not publish PostgreSQL or MQTT ports, so direct `dotnet run` processes cannot use its internal service names from the host. A direct-host setup needs a separately reachable PostgreSQL instance, current schemas and role grants; run the control and telemetry initializers with their respective owner credentials before the APIs. MQTT can be configured separately.
 
-Direct-host simulator mutations keep the existing enabled-by-default setting (`Simulator:AllowHttpMutations`, default `true`), but are accepted only when both the remote TCP peer address and the local socket address are loopback. The request must also use `localhost` or a loopback IP as its host and pass same-origin/fetch-metadata checks; forwarding headers are rejected. Direct-host editor access additionally requires Development and its loopback listener checks. Neither direct-host nor Compose browser access has a login. Do not expose direct listeners, or the Compose web ports, through non-loopback bindings, tunnels or another proxy. Development credentials do not provide production identity, authorization, TLS, durable simulator state, HA or distributed ownership guarantees.
+Direct-host API processes do not use the gateway's browser session. They require `Security:Authority` and `Security:Audience`; callers must provide a valid JWT, and building routes enforce the caller's membership role or explicitly allowed machine permission. Editor and owner actions also require MFA. Instrumentation additionally requires its Auth0 M2M client credentials. Building Control requires `Accounts:BaseUrl`, `Auth0:Domain` and its dedicated `Auth0:BuildingInvitationClientId` and `Auth0:BuildingInvitationClientSecret` for invitation provisioning. Building Control runtime uses only the `control_app` database credential; initialize the schema beforehand with the separate `control_migrator` credential. Instrumentation uses its separate `telemetry_migrator` only for initialization. The split API projects do not serve site files; use the gateway/Compose stack for browser access. Do not expose APIs or the Compose gateway port through non-loopback bindings, tunnels or another proxy. Development credentials and a development Auth0 tenant do not provide production secret storage, operational monitoring, backup, high availability or distributed ownership guarantees.

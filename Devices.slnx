@@ -1,11 +1,16 @@
 <Solution>
   <Folder Name="/src/">
-    <Project Path="src/Devices.Contracts/Devices.Contracts.csproj" />
-    <Project Path="src/Devices.Instrumentation.Web/Devices.Instrumentation.Web.csproj" />
-    <Project Path="src/Devices.Connectors.Simulation/Devices.Connectors.Simulation.csproj" />
-    <Project Path="src/Devices.BuildingControl.Web/Devices.BuildingControl.Web.csproj" />
+    <Project Path="src/shared/Devices.Contracts/Devices.Contracts.csproj" />
+    <Project Path="src/shared/Devices.Security/Devices.Security.csproj" />
+    <Project Path="src/accounts/api/Devices.Accounts.Api.csproj" />
+    <Project Path="src/gateway/Devices.Gateway.csproj" />
+    <Project Path="src/instrumentation/api/Devices.Instrumentation.Web.csproj" />
+    <Project Path="src/shared/Devices.Connectors.Simulation/Devices.Connectors.Simulation.csproj" />
+    <Project Path="src/building-control/api/Devices.BuildingControl.Web.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Devices.Gateway.Tests/Devices.Gateway.Tests.csproj" />
+    <Project Path="tests/Devices.Accounts.Tests/Devices.Accounts.Tests.csproj" />
     <Project Path="tests/Devices.Instrumentation.Tests/Devices.Instrumentation.Tests.csproj" />
     <Project Path="tests/Devices.Simulator.Tests/Devices.Simulator.Tests.csproj" />
   </Folder>
