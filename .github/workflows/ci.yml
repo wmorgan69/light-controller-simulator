@@ -213,7 +213,8 @@ jobs:
       - name: Smoke test Docker Compose
         shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          trap 'echo "Compose smoke failed at shell line $LINENO" >&2' ERR
           for key in POSTGRES_PASSWORD CONTROL_DB_PASSWORD CONTROL_MIGRATIONS_DB_PASSWORD TELEMETRY_DB_PASSWORD TELEMETRY_MIGRATIONS_DB_PASSWORD MQTT_CONTROL_PASSWORD MQTT_TELEMETRY_PASSWORD DEV_GATEWAY_INGRESS_SECRET ACCOUNTS_DB_PASSWORD GATEWAY_DB_PASSWORD ACCOUNTS_MIGRATIONS_DB_PASSWORD GATEWAY_MIGRATIONS_DB_PASSWORD; do
             value=$(openssl rand -hex 32)
             echo "::add-mask::$value"
@@ -401,7 +402,8 @@ jobs:
           curl --fail --silent --show-error --max-time 5 --output "$response_file" "$instrumentation_url/telemetry/controller-floor-1"
           jq -e '.id == "controller-floor-1" and any(.rooms[]; .id == "floor-1-main" and .presence == true)' "$response_file"
           curl --fail --silent --show-error --max-time 10 --output "$response_file" \
-            --header 'X-CSRF: 1' --request POST 'http://localhost:5080/auth/logout?returnUrl=%2F'
+            --header 'Origin: http://localhost:5080' --header 'X-CSRF: 1' --header 'Content-Length: 0' \
+            --request POST 'http://localhost:5080/auth/logout?returnUrl=%2F'
           logout_url=$(jq -er '.logoutUrl' "$response_file")
           [[ "$logout_url" == http://localhost:19090/logout* ]]
           node -e 'const url = new URL(process.argv[1]); if (url.searchParams.get("client_id") !== "ci-gateway" || !url.searchParams.has("logout_hint") || url.searchParams.has("id_token_hint") || url.searchParams.get("post_logout_redirect_uri") !== "http://localhost:5080/auth/signed-out" || url.searchParams.get("state") !== "/" || url.searchParams.has("returnTo") || url.searchParams.has("access_token") || url.searchParams.has("refresh_token")) process.exit(1)' "$logout_url"
