@@ -40,7 +40,7 @@ exports.onExecutePostLogin = async (event, api) => {
   }
 
   const stepUp = Array.isArray(event.transaction.acr_values) &&
-    event.transaction.acr_values.includes(MFA_ACR);
+    event.transaction.acr_values.some(acr => acr === MFA_ACR);
   if (privileged || stepUp) {
     api.multifactor.enable('any', { allowRememberBrowser: false });
     api.accessToken.setCustomClaim(MFA_CLAIM, true);

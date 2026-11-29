@@ -41,6 +41,20 @@ test('requires MFA and marks the access token for privileged login and step-up',
   }
 });
 
+test('requires an exact MFA ACR value in an array for step-up', async () => {
+  const exact = harness();
+  await onExecutePostLogin(event([], 'oidc-basic-profile', ['other', mfaAcr]), exact.api);
+  assert.equal(exact.challenges.length, 1);
+  assert.equal(exact.claims.length, 1);
+
+  for (const acrValues of [[`https://attacker.example/${mfaAcr}`], [`${mfaAcr}.attacker.example`], mfaAcr]) {
+    const result = harness();
+    const input = event([]);
+    await onExecutePostLogin({ ...input, transaction: { ...input.transaction, acr_values: acrValues } }, result.api);
+    assert.deepEqual([result.challenges, result.claims, result.denials], [[], [], []]);
+  }
+});
+
 test('leaves ordinary logins and unrelated applications unchanged', async () => {
   const ordinary = harness();
   await onExecutePostLogin(event(undefined), ordinary.api);
