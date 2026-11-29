@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 
+[Collection(ControlDatabaseCollection.Name)]
 public sealed class ControllerCleanupProcessorTests
 {
     private readonly string path = ControlTestDatabase.ConnectionString;

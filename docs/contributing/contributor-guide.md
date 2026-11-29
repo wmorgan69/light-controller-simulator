@@ -20,6 +20,7 @@ The repository uses diff-first implementation/review, scoped instructions, and s
 | Scope | Guidance |
 |---|---|
 | .NET, contracts, API/state/configuration | [Runtime](../../.github/instructions/runtime.instructions.md) |
+| PostgreSQL schemas, migrations and persistence queries | [Database](../../.github/instructions/database.instructions.md) |
 | Simulator/instrumentation frontends, browser tests and recording helpers | [Browser](../../.github/instructions/browser.instructions.md) |
 | Executable behavior and tests | [Testing](../../.github/instructions/testing.instructions.md) |
 | Markdown and diagrams | [Documentation](../../.github/instructions/documentation.instructions.md) |
@@ -79,17 +80,18 @@ dotnet test Devices.slnx --no-build --no-restore --collect:"XPlat Code Coverage"
 
 Coverage XML files appear in: `tests/**/TestResults/*/coverage.cobertura.xml`
 
-Persistence tests require isolated PostgreSQL 18 databases. Set `DEVICES_TEST_CONTROL_CONNECTION`, `DEVICES_TEST_TELEMETRY_CONNECTION` and `INSTRUMENTATION_TEST_CONNECTION_STRING` to the appropriate test databases; the test helpers enforce database-name prefixes and reset data. Never point them at the local development database. CI provisions these test databases before running the suite.
+Persistence tests require isolated PostgreSQL 18 databases. Control tests use `DEVICES_TEST_CONTROL_CONNECTION` and `DEVICES_TEST_CONTROL_INITIALIZATION_CONNECTION`; simulator telemetry tests use `DEVICES_TEST_TELEMETRY_CONNECTION` and `DEVICES_TEST_TELEMETRY_INITIALIZATION_CONNECTION`; Instrumentation tests use `INSTRUMENTATION_TEST_CONNECTION_STRING` and `INSTRUMENTATION_TEST_INITIALIZATION_CONNECTION_STRING`. Runtime and initialization variables must address the same dedicated database. The test helpers enforce database-name prefixes and reset only that database. Accounts/Gateway tests also require `DEVICES_ACCOUNTS_TEST_CONNECTION_STRING`, `DEVICES_GATEWAY_TEST_CONNECTION_STRING`, `DEVICES_ACCOUNTS_MIGRATION_TEST_CONNECTION_STRING` and `DEVICES_GATEWAY_MIGRATION_TEST_CONNECTION_STRING`. These use the `accounts_app`, `gateway_app`, `accounts_migrator` and `gateway_migrator` roles against an isolated database whose name begins `devices_accounts_test_`. Never point any test variable at the local development database or another user's data. CI provisions the test databases and roles before running the suite.
 
 The CI workflow adds simulator view-logic and recording-helper Node tests and a Docker Compose smoke test. To run a focused subset of the Node tests and start the local Compose services:
 
 ```bash
-node --import tsx --test tests/building-control/building-access.test.mjs tests/building-control/wiring-routes.test.mjs tests/building-control/floor-view.test.mjs tests/building-control/room-state.test.mjs tests/shared/record-demo.test.mjs
+node --import tsx --test tests/building-control/building-access.test.ts tests/building-control/wiring-routes.test.ts tests/building-control/floor-view.test.ts tests/building-control/room-state.test.ts tests/shared/record-demo.test.mjs
 bash deploy/docker-dev-setup.sh
+bash deploy/mqtt-tls-setup.sh
 docker compose --project-directory . -p devices -f deploy/docker/compose.yaml up --build -d
 ```
 
-The Compose command above only starts the services; it does not run the [CI smoke-test checks](../../.github/workflows/ci.yml). The setup script generates local service credentials without overwriting an existing `.env`; see the [development environment guide](../technical/development-environment.md) for shutdown and local overrides. If WSL only exposes the Windows CLI, use `docker.exe compose` with the same options from a repository path accessible to that CLI. CI verifies access to both sites without a browser login, the controller count, a same-origin simulator mutation and rejection of a cross-origin mutation with `403`. It then checks MQTT/HTTP telemetry and recreates Instrumentation alone before querying state while the simulator is offline. Since the broker remains running, that last check does not isolate PostgreSQL restoration from retained broker messages. Readiness GET requests have bounded retries, including connection resets; the rejected POST is not retried. The CI job cleans up its disposable Compose resources after the check.
+The Compose command above only starts the services; it does not run the [CI smoke-test checks](../../.github/workflows/ci.yml). The setup script generates local service credentials without overwriting an existing `.env`; see the [development environment guide](../technical/development-environment.md) for shutdown and local overrides. If WSL only exposes the Windows CLI, use `docker.exe compose` with the same options from a repository path accessible to that CLI. CI bootstraps an administrator and signs in through the test-only OIDC issuer, verifies the catalog is empty, and creates a building using the CSRF-protected API. It checks owner access, scoped simulator and Instrumentation routes, rejection of requests without the CSRF header and cross-origin preflight, and scoped MQTT ACLs and transport security. After recreating Instrumentation, it primes its membership cache while Building Control is online and queries telemetry with Building Control offline. The cache is time-limited, and the broker remains running, so that check does not isolate PostgreSQL restoration from retained broker messages. Readiness GET requests have bounded retries, including connection resets; mutation requests are not retried. The CI job cleans up its disposable Compose resources after the check.
 
 ### 2. Check Focused Tests and Coverage
 

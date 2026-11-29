@@ -15,7 +15,9 @@ public sealed class TelemetryMessageTests
         TelemetryTestDatabase.Reset();
         var configuration = TelemetryTestDatabase.Configuration();
         store = new TelemetryStore(configuration);
-        subscriber = new TelemetrySubscriber(NullLogger<TelemetrySubscriber>.Instance, configuration, store);
+        subscriber = new TelemetrySubscriber(NullLogger<TelemetrySubscriber>.Instance, configuration,
+            new TelemetryStoreRegistry(TelemetryTestDatabase.BuildingId, store),
+            new TestInstrumentationTokenProvider());
     }
 
     [Theory]
@@ -27,7 +29,9 @@ public sealed class TelemetryMessageTests
     {
         var configuration = TelemetryTestDatabase.Configuration(
             new Dictionary<string, string?> { ["Telemetry:SimulatorBaseUrl"] = baseUrl });
-        var instance = new TelemetrySubscriber(NullLogger<TelemetrySubscriber>.Instance, configuration, store);
+        var instance = new TelemetrySubscriber(NullLogger<TelemetrySubscriber>.Instance, configuration,
+            new TelemetryStoreRegistry(TelemetryTestDatabase.BuildingId, store),
+            new TestInstrumentationTokenProvider());
         Assert.Equal(expected, instance.Status.SimulatorHttpSource);
     }
 
@@ -46,7 +50,7 @@ public sealed class TelemetryMessageTests
     [Fact]
     public void MatchingTopicAndPayloadAreIngested()
     {
-        subscriber.ProcessTelemetryMessage($"building/controllers/{controller.Id}/telemetry", Payload(controller.Id, controller));
+        subscriber.ProcessTelemetryMessage(Topic(controller.Id), Payload(controller.Id, controller));
 
         Assert.Equal(controller.Id, store.GetController(controller.Id)!.Id);
         Assert.Equal("event", Assert.Single(store.GetEvents()).EventId);
@@ -55,16 +59,18 @@ public sealed class TelemetryMessageTests
     [Theory]
     [InlineData(null)]
     [InlineData("")]
-    [InlineData("building/controllers//telemetry")]
-    [InlineData("building/controllers/ /telemetry")]
-    [InlineData("building/controllers/+/telemetry")]
-    [InlineData("building/controllers/#/telemetry")]
-    [InlineData("building/controllers/controller-floor-1/telemetry/extra")]
-    [InlineData("building/controllers/controller-floor-1")]
-    [InlineData("other/controllers/controller-floor-1/telemetry")]
-    [InlineData("/building/controllers/controller-floor-1/telemetry")]
-    [InlineData("building/controllers/other/telemetry")]
-    [InlineData("building/controllers/CONTROLLER-FLOOR-1/telemetry")]
+    [InlineData("buildings/0195b7d0-96d1-7b11-9d8a-7744b0d1c516/controllers//telemetry")]
+    [InlineData("buildings/0195b7d0-96d1-7b11-9d8a-7744b0d1c516/controllers/ /telemetry")]
+    [InlineData("buildings/0195b7d0-96d1-7b11-9d8a-7744b0d1c516/controllers/+/telemetry")]
+    [InlineData("buildings/0195b7d0-96d1-7b11-9d8a-7744b0d1c516/controllers/#/telemetry")]
+    [InlineData("buildings/0195b7d0-96d1-7b11-9d8a-7744b0d1c516/controllers/controller-floor-1/telemetry/extra")]
+    [InlineData("buildings/0195b7d0-96d1-7b11-9d8a-7744b0d1c516/controllers/controller-floor-1")]
+    [InlineData("other/0195b7d0-96d1-7b11-9d8a-7744b0d1c516/controllers/controller-floor-1/telemetry")]
+    [InlineData("/buildings/0195b7d0-96d1-7b11-9d8a-7744b0d1c516/controllers/controller-floor-1/telemetry")]
+    [InlineData("buildings/not-a-building/controllers/controller-floor-1/telemetry")]
+    [InlineData("building/controllers/controller-floor-1/telemetry")]
+    [InlineData("buildings/0195b7d0-96d1-7b11-9d8a-7744b0d1c516/controllers/other/telemetry")]
+    [InlineData("buildings/0195b7d0-96d1-7b11-9d8a-7744b0d1c516/controllers/CONTROLLER-FLOOR-1/telemetry")]
     public void InvalidOrMismatchedTopicIsRejected(string? topic)
     {
         subscriber.ProcessTelemetryMessage(topic, Payload(controller.Id, controller));
@@ -76,7 +82,7 @@ public sealed class TelemetryMessageTests
     [Fact]
     public void InvalidOrMismatchedPayloadIdsAndMalformedPayloadAreRejected()
     {
-        var topic = $"building/controllers/{controller.Id}/telemetry";
+        var topic = Topic(controller.Id);
         subscriber.ProcessTelemetryMessage(topic, Payload("other", controller));
         subscriber.ProcessTelemetryMessage(topic, Payload(controller.Id, controller with { Id = "other" }));
         subscriber.ProcessTelemetryMessage(topic, Payload("", controller));
@@ -126,7 +132,7 @@ public sealed class TelemetryMessageTests
     public void MalformedStateDoesNotReplaceOrPersistValidState(string mutation)
     {
         var state = controller with { Faults = [new ControllerFault("fault", "light", "light", "Broken")] };
-        var topic = $"building/controllers/{controller.Id}/telemetry";
+        var topic = Topic(controller.Id);
         subscriber.ProcessTelemetryMessage(topic, Payload(controller.Id, state));
         var json = JsonNode.Parse(Payload(controller.Id, state with { Revision = state.Revision + 1 }))!.AsObject();
         var stateNode = json["State"]!.AsObject();
@@ -182,7 +188,7 @@ public sealed class TelemetryMessageTests
         var state = controller with { Rooms = [], Faults = [] };
         var json = JsonNode.Parse(Payload(controller.Id, state))!.AsObject();
         json["State"]!.AsObject().Remove("Revision");
-        subscriber.ProcessTelemetryMessage($"building/controllers/{controller.Id}/telemetry", json.ToJsonString());
+        subscriber.ProcessTelemetryMessage(Topic(controller.Id), json.ToJsonString());
 
         Assert.Empty(store.GetController(controller.Id)!.Rooms);
         Assert.Single(store.GetEvents());
@@ -194,7 +200,7 @@ public sealed class TelemetryMessageTests
         var json = JsonNode.Parse(Payload(controller.Id, controller))!.AsObject();
         foreach (var room in json["State"]!["Rooms"]!.AsArray())
             room!.AsObject().Remove("SensorId");
-        subscriber.ProcessTelemetryMessage($"building/controllers/{controller.Id}/telemetry", json.ToJsonString());
+        subscriber.ProcessTelemetryMessage(Topic(controller.Id), json.ToJsonString());
 
         Assert.All(store.GetController(controller.Id)!.Rooms, room => Assert.Null(room.SensorId));
         Assert.Single(store.GetEvents());
@@ -203,4 +209,6 @@ public sealed class TelemetryMessageTests
     private static string Payload(string? controllerId, ControllerState? state) =>
         JsonSerializer.Serialize(new DeviceTelemetry("event", controllerId!, "state.changed", DateTimeOffset.UtcNow, state!));
 
+    private static string Topic(string controllerId) =>
+        $"buildings/{TelemetryTestDatabase.BuildingId:D}/controllers/{controllerId}/telemetry";
 }

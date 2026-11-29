@@ -13,7 +13,7 @@ The editor uses the simulator's dark theme, an SVG floor plan and forms. The ill
 
 ## Visual direction
 
-The React and strict TypeScript editor component uses Material UI controls and follows the simulator's dark theme. Its current styles are part of the simulator's [frontend stylesheet](../../../../src/Devices.BuildingControl.Web/frontend/simulator.css). The plan is schematic: connections represent logical associations, not verified cable routes or electrical compliance. See the [shared design language](../../design-language.md) and [main simulator design guide](../main/design-language.md) for broader visual and accessibility targets.
+The React and strict TypeScript editor component uses Material UI controls and follows the simulator's dark theme. Its current styles are part of the simulator's [frontend stylesheet](../../../../src/building-control/ui/frontend/simulator.css). The plan is schematic: connections represent logical associations, not verified cable routes or electrical compliance. See the [shared design language](../../design-language.md) and [main simulator design guide](../main/design-language.md) for broader visual and accessibility targets.
 
 ## Layout wireframes
 

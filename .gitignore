@@ -2,8 +2,7 @@
 **/bin/
 **/obj/
 node_modules/
-src/Devices.BuildingControl.Web/wwwroot/dist/
-src/Devices.Instrumentation.Web/wwwroot/dist/
+**/wwwroot/dist/
 
 # Test and coverage output
 **/TestResults/

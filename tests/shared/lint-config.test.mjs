@@ -3,7 +3,7 @@ import test from 'node:test';
 import { ESLint } from 'eslint';
 
 const eslint = new ESLint();
-const filePath = 'src/Devices.BuildingControl.Web/frontend/lint-fixture.tsx';
+const filePath = 'src/building-control/ui/frontend/lint-fixture.tsx';
 
 async function ruleIds(source, options = {}) {
   const linter = Object.keys(options).length ? new ESLint(options) : eslint;

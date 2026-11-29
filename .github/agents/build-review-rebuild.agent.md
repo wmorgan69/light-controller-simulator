@@ -14,6 +14,7 @@ This agent coordinates a feature or fix. It may implement, delegate implementati
 - Use `security-reviewer` for changes to external inputs, APIs, authentication/authorization, sensitive data, security controls, dependencies, or security workflows; otherwise record not applicable with a reason.
 - Include the comparison base/reviewed revision, changed paths, behavior/risk summary, relevant guidance, and exact validation/coverage/browser evidence in each handoff; let reviewers follow relevant dependencies.
 - Own the shared evidence bundle. Designate one browser-evidence owner; reuse current captures and check results instead of duplicating setup or validation across agents.
+- Triage review findings together; batch related fixes and request a combined incremental re-review from affected reviewers.
 - Do not merge or report a stage complete until its evidence is available.
 - Do not mark a visual state verified unless it was inspected in a browser or its unverified limitation is stated.
 
@@ -32,7 +33,7 @@ Run this workflow:
 3. **Validate**
    - Run the smallest relevant tests while iterating.
    - For executable changes, run one final `dotnet build Devices.slnx` and then `dotnet test Devices.slnx --no-build --no-restore`, plus affected frontend checks.
-   - For simulator browser view-logic and recording-helper changes, run `node --import tsx --test tests/building-control/building-access.test.mjs tests/building-control/wiring-routes.test.mjs tests/building-control/floor-view.test.mjs tests/building-control/room-state.test.mjs tests/shared/record-demo.test.mjs`.
+   - For simulator browser view-logic and recording-helper changes, run `node --import tsx --test tests/building-control/building-access.test.ts tests/building-control/wiring-routes.test.ts tests/building-control/floor-view.test.ts tests/building-control/room-state.test.ts tests/shared/record-demo.test.mjs`.
    - For documentation/instruction-only changes, check links, configuration, and diagrams; do not collect application coverage or rebuild applications. Full PR CI remains unchanged.
 
 4. **Independent code review**
@@ -49,10 +50,10 @@ Run this workflow:
    - Invoke `security-reviewer` for the security-sensitive categories above, using supplied scan results; record inapplicability or missing evidence explicitly.
 
 7. **Rebuild**
-   - Fix each accepted review finding.
+   - Fix accepted review findings in coherent batches.
    - Do not introduce unrelated changes.
    - Rerun affected checks after fixes; repeat full validation only when the fixes invalidate earlier full-suite evidence or broaden the impact.
-   - Repeat affected reviews on the incremental fix diff, prior finding IDs, and impacted dependencies. Preserve still-valid findings/evidence; broaden review when new risks invalidate them.
+   - Repeat affected reviews once per combined incremental fix diff, including prior finding IDs and impacted dependencies. Preserve still-valid findings/evidence; broaden review when new risks invalidate them.
    - Update directly affected documentation and the table of contents when needed; make the code reviewer confirm accuracy without rereading unrelated guides.
 
 8. **Report**

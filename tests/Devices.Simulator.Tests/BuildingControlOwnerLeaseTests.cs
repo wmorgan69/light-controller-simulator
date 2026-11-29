@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 
+[Collection(ControlDatabaseCollection.Name)]
 public sealed class BuildingControlOwnerLeaseTests
 {
     [Fact]
@@ -34,9 +35,10 @@ public sealed class BuildingControlOwnerLeaseTests
     {
         using var lifetime = new TestApplicationLifetime();
         var logger = new TestLogger();
+        var buildingId = new BuildingDesignStore(ControlTestDatabase.ConnectionString).BuildingId;
         var settings = new NpgsqlConnectionStringBuilder(ControlTestDatabase.ConnectionString)
         {
-            ApplicationName = $"control-owner-loss-test-{Guid.NewGuid():N}"
+            ApplicationName = $"building-control-lease-{buildingId:N}"
         };
         await using var lease = new BuildingControlOwnerLease(settings.ConnectionString, lifetime, logger);
         await lease.StartAsync(CancellationToken.None);
@@ -55,7 +57,7 @@ public sealed class BuildingControlOwnerLeaseTests
         await lifetime.Stopped.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.True(lifetime.ApplicationStopping.IsCancellationRequested);
         Assert.Equal(LogLevel.Error, logger.Level);
-        Assert.Contains("owner lease connection", logger.Message);
+        Assert.Contains("lost a PostgreSQL owner lease", logger.Message);
         await lease.StopAsync(CancellationToken.None);
 
         using var nextLifetime = new TestApplicationLifetime();

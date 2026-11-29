@@ -4,7 +4,7 @@ import reactHooks from 'eslint-plugin-react-hooks';
 
 export default [
   {
-    files: ['src/*/frontend/**/*.{js,jsx,ts,tsx}'],
+    files: ['src/**/frontend/**/*.{js,jsx,ts,tsx}'],
     languageOptions: {
       parser: babelParser,
       parserOptions: {
@@ -32,7 +32,7 @@ export default [
     },
   },
   {
-    files: ['src/*/frontend/**/*.{jsx,tsx}'],
+    files: ['src/**/frontend/**/*.{jsx,tsx}'],
     languageOptions: {
       parserOptions: {
         babelOptions: {

@@ -6,12 +6,18 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run the development setup first}
       CONTROL_DB_PASSWORD: ${CONTROL_DB_PASSWORD:?Run the development setup first}
+      CONTROL_MIGRATIONS_DB_PASSWORD: ${CONTROL_MIGRATIONS_DB_PASSWORD:?Run the development setup first}
       TELEMETRY_DB_PASSWORD: ${TELEMETRY_DB_PASSWORD:?Run the development setup first}
+      TELEMETRY_MIGRATIONS_DB_PASSWORD: ${TELEMETRY_MIGRATIONS_DB_PASSWORD:?Run the development setup first}
+      ACCOUNTS_DB_PASSWORD: ${ACCOUNTS_DB_PASSWORD:?Run the development setup first}
+      GATEWAY_DB_PASSWORD: ${GATEWAY_DB_PASSWORD:?Run the development setup first}
+      ACCOUNTS_MIGRATIONS_DB_PASSWORD: ${ACCOUNTS_MIGRATIONS_DB_PASSWORD:?Run the development setup first}
+      GATEWAY_MIGRATIONS_DB_PASSWORD: ${GATEWAY_MIGRATIONS_DB_PASSWORD:?Run the development setup first}
     volumes:
       - postgres-data:/var/lib/postgresql
       - ./deploy/docker/dev/postgres-init.sql:/docker-entrypoint-initdb.d/10-dev.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "PGPASSWORD=\"$$CONTROL_DB_PASSWORD\" psql -h 127.0.0.1 -U control_app -d devices -tAc \"SELECT to_regnamespace('control') IS NOT NULL AND to_regnamespace('telemetry') IS NOT NULL\" | grep -qx t"]
+      test: ["CMD-SHELL", "PGPASSWORD=\"$$CONTROL_DB_PASSWORD\" psql -h 127.0.0.1 -U control_app -d devices -tAc \"SELECT to_regnamespace('control') IS NOT NULL AND to_regnamespace('telemetry') IS NOT NULL AND to_regnamespace('accounts') IS NOT NULL AND to_regnamespace('gateway') IS NOT NULL\" | grep -qx t"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -24,9 +30,36 @@ services:
     entrypoint: ["/bin/sh", "/opt/dev/mosquitto-start.sh"]
     volumes:
       - ./deploy/docker/dev/mosquitto-start.sh:/opt/dev/mosquitto-start.sh:ro
+      - ./.secrets/mqtt/broker.crt:/opt/mqtt-tls/broker.crt:ro
+      - ./.secrets/mqtt/broker.key:/opt/mqtt-tls/broker.key:ro
+      - ./.secrets/mqtt/ca.crt:/opt/mqtt-tls/ca.crt:ro
       - mqtt-data:/mosquitto/data
 
-  simulator:
+  control-schema-initializer:
+    build:
+      context: .
+      target: simulator
+    command: ["--initialize-control"]
+    environment:
+      ConnectionStrings__ControlInitialization: Host=postgres;Database=devices;Username=control_migrator;Password=${CONTROL_MIGRATIONS_DB_PASSWORD:?Run the development setup first}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  telemetry-schema-initializer:
+    build:
+      context: .
+      target: instrumentation
+    command: ["--initialize-telemetry"]
+    environment:
+      ConnectionStrings__TelemetryInitialization: Host=postgres;Database=devices;Username=telemetry_migrator;Password=${TELEMETRY_MIGRATIONS_DB_PASSWORD:?Run the development setup first}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  simulator-api:
     build:
       context: .
       target: simulator
@@ -34,20 +67,29 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__Control: Host=postgres;Database=devices;Username=control_app;Password=${CONTROL_DB_PASSWORD:?Run the development setup first}
-      Simulator__AllowHttpMutations: "true"
-      Simulator__ProxyDevelopment__Enabled: "true"
-      Simulator__ProxyDevelopment__Secret: ${DEV_PROXY_SECRET:?Run the development setup first}
-      Simulator__ProxyDevelopment__PublicPort: ${DEV_CONTROL_PORT:-5080}
+      Security__Authority: https://${AUTH0_DOMAIN:?Configure Auth0 development tenant}/
+      Security__Audience: ${AUTH0_AUDIENCE:?Configure the shared Auth0 API audience}
+      Security__RequireHttpsMetadata: "true"
       Mqtt__Host: mqtt
+      Mqtt__CaCertificatePath: /opt/mqtt-tls/ca.crt
       Mqtt__Username: control
       Mqtt__Password: ${MQTT_CONTROL_PASSWORD:?Run the development setup first}
+      BuildingControl__MaxBuildings: ${BUILDING_LIMIT:-10}
+      Accounts__BaseUrl: http://accounts-api:8080
+      Auth0__Domain: ${AUTH0_DOMAIN:?Configure Auth0 development tenant}
+      Auth0__BuildingInvitationClientId: ${AUTH0_BUILDING_INVITATION_CLIENT_ID:?Configure the building invitation M2M client}
+      Auth0__BuildingInvitationClientSecret: ${AUTH0_BUILDING_INVITATION_CLIENT_SECRET:?Configure the building invitation M2M secret}
+    volumes:
+      - ./.secrets/mqtt/ca.crt:/opt/mqtt-tls/ca.crt:ro
     depends_on:
       postgres:
         condition: service_healthy
       mqtt:
         condition: service_started
+      control-schema-initializer:
+        condition: service_completed_successfully
 
-  instrumentation:
+  instrumentation-api:
     build:
       context: .
       target: instrumentation
@@ -55,16 +97,81 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__Telemetry: Host=postgres;Database=devices;Username=telemetry_app;Password=${TELEMETRY_DB_PASSWORD:?Run the development setup first}
-      Telemetry__SimulatorBaseUrl: http://simulator:8080
+      Telemetry__SimulatorBaseUrl: http://simulator-api:8080
+      Telemetry__MaxBuildings: ${BUILDING_LIMIT:-10}
+      Security__Authority: https://${AUTH0_DOMAIN:?Configure Auth0 development tenant}/
+      Security__Audience: ${AUTH0_AUDIENCE:?Configure the shared Auth0 API audience}
+      Security__RequireHttpsMetadata: "true"
+      Auth0__Domain: ${AUTH0_DOMAIN:?Configure Auth0 development tenant}
+      Auth0__InstrumentationClientId: ${AUTH0_INSTRUMENTATION_CLIENT_ID:?Configure the Instrumentation polling M2M client}
+      Auth0__InstrumentationClientSecret: ${AUTH0_INSTRUMENTATION_CLIENT_SECRET:?Configure the Instrumentation polling M2M client secret}
       Mqtt__Host: mqtt
+      Mqtt__CaCertificatePath: /opt/mqtt-tls/ca.crt
       Mqtt__Username: telemetry
       Mqtt__Password: ${MQTT_TELEMETRY_PASSWORD:?Run the development setup first}
+    volumes:
+      - ./.secrets/mqtt/ca.crt:/opt/mqtt-tls/ca.crt:ro
     depends_on:
       postgres:
         condition: service_healthy
       mqtt:
         condition: service_started
-      simulator:
+      telemetry-schema-initializer:
+        condition: service_completed_successfully
+
+  accounts-api:
+    build:
+      context: .
+      target: accounts
+    command: ["--urls", "http://0.0.0.0:8080"]
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__Accounts: Host=postgres;Database=devices;Username=accounts_app;Password=${ACCOUNTS_DB_PASSWORD:?Run the development setup first}
+      ConnectionStrings__AccountsMigrations: Host=postgres;Database=devices;Username=accounts_migrator;Password=${ACCOUNTS_MIGRATIONS_DB_PASSWORD:?Run the development setup first}
+      Security__Authority: https://${AUTH0_DOMAIN:?Configure Auth0 development tenant}/
+      Security__Audience: ${AUTH0_AUDIENCE:?Configure the shared Auth0 API audience}
+      Security__RequireHttpsMetadata: "true"
+      Auth0__Domain: ${AUTH0_DOMAIN:?Configure Auth0 development tenant}
+      Auth0__ClientId: ${AUTH0_CLIENT_ID:?Configure the gateway Auth0 client}
+      Auth0__ManagementClientId: ${AUTH0_MANAGEMENT_CLIENT_ID:?Configure the Auth0 Management API client}
+      Auth0__ManagementClientSecret: ${AUTH0_MANAGEMENT_CLIENT_SECRET:?Configure the Auth0 Management API secret}
+      Auth0__ManagementAudience: ${AUTH0_MANAGEMENT_AUDIENCE:?Configure the Auth0 Management API audience}
+      Auth0__DatabaseConnection: ${AUTH0_DATABASE_CONNECTION:?Configure the Auth0 database connection}
+      Auth0__AdminRoleId: ${AUTH0_ADMIN_ROLE_ID:?Configure the Auth0 accounts administrator role}
+      Auth0__SessionRevocationClientId: ${AUTH0_REVOCATION_CLIENT_ID:?Configure the session-revocation M2M client}
+      Auth0__SessionRevocationClientSecret: ${AUTH0_REVOCATION_CLIENT_SECRET:?Configure the session-revocation M2M secret}
+      Gateway__InternalBaseUrl: http://gateway:8080
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  gateway:
+    build:
+      context: .
+      target: gateway
+    command: ["--urls", "http://0.0.0.0:8080"]
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      DevelopmentProxy__IngressSecret: ${DEV_GATEWAY_INGRESS_SECRET:?Run the development setup or migrate existing credentials first}
+      ConnectionStrings__Gateway: Host=postgres;Database=devices;Username=gateway_app;Password=${GATEWAY_DB_PASSWORD:?Run the development setup first}
+      ConnectionStrings__GatewayMigrations: Host=postgres;Database=devices;Username=gateway_migrator;Password=${GATEWAY_MIGRATIONS_DB_PASSWORD:?Run the development setup first}
+      Security__Authority: https://${AUTH0_DOMAIN:?Configure Auth0 development tenant}/
+      Security__Audience: ${AUTH0_AUDIENCE:?Configure the shared Auth0 API audience}
+      Auth0__Domain: ${AUTH0_DOMAIN:?Configure Auth0 development tenant}
+      Auth0__ClientId: ${AUTH0_CLIENT_ID:?Configure the gateway Auth0 client}
+      Auth0__ClientSecret: ${AUTH0_CLIENT_SECRET:?Configure the gateway Auth0 client secret}
+      DataProtection__KeysPath: /var/lib/devices/keys
+      Accounts__BaseUrl: http://accounts-api:8080
+      Sites__BuildingControl: /app/sites/building-control
+      Sites__Instrumentation: /app/sites/instrumentation
+    volumes:
+      - gateway-keys:/var/lib/devices/keys
+    depends_on:
+      simulator-api:
+        condition: service_started
+      instrumentation-api:
+        condition: service_started
+      accounts-api:
         condition: service_started
 
   nginx:
@@ -72,21 +179,18 @@ services:
       context: .
       target: proxy
     environment:
-      DEV_PROXY_SECRET: ${DEV_PROXY_SECRET:?Run the development setup first}
       DEV_CONTROL_PORT: ${DEV_CONTROL_PORT:-5080}
-      DEV_INSTRUMENTATION_PORT: ${DEV_INSTRUMENTATION_PORT:-5081}
-      NGINX_ENVSUBST_FILTER: ^DEV_(PROXY_SECRET|CONTROL_PORT|INSTRUMENTATION_PORT)$
+      DEV_GATEWAY_INGRESS_SECRET: ${DEV_GATEWAY_INGRESS_SECRET:?Run the development setup or migrate existing credentials first}
+      NGINX_ENVSUBST_FILTER: ^(DEV_CONTROL_PORT|DEV_GATEWAY_INGRESS_SECRET)$
     ports:
       - "127.0.0.1:${DEV_CONTROL_PORT:-5080}:5080"
-      - "127.0.0.1:${DEV_INSTRUMENTATION_PORT:-5081}:5081"
     volumes:
       - ./deploy/docker/dev/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
     depends_on:
-      simulator:
-        condition: service_started
-      instrumentation:
+      gateway:
         condition: service_started
 
 volumes:
   postgres-data:
   mqtt-data:
+  gateway-keys:

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { activateRoomControl, captureBuildingLightingDemo, recordingCamera, rotateFullTurn, selectBaselineRoom, selectFloor2OfficeA, showDashboardUpdate, showFloorLayouts, showOccupancyScenario, showSiteAddress } from '../../docs/assets/record-demo.mjs';
-import { fieldOfViewForAspect, selectedFloorCamera } from '../../src/Devices.BuildingControl.Web/frontend/scene/floor-view.ts';
+import { fieldOfViewForAspect, selectedFloorCamera } from '../../src/building-control/ui/frontend/scene/floor-view.ts';
 
 test('recording camera uses the simulator floor preset at desktop and mobile widths', async () => {
   for (const width of [320, 1280]) {
@@ -216,10 +216,10 @@ test('recording address strip shows the current URL without duplicating it', asy
   });
   const page = { evaluate: async action => dom.window.eval(`(${action})()`) };
   await showSiteAddress(page);
-  dom.reconfigure({ url: 'http://localhost:5081/' });
+  dom.reconfigure({ url: 'http://localhost:5080/instrumentation/' });
   await showSiteAddress(page);
   assert.equal(dom.window.document.querySelectorAll('#recording-site-address').length, 1);
-  assert.equal(dom.window.document.querySelector('[aria-label="Site address"]').textContent, 'http://localhost:5081/');
+  assert.equal(dom.window.document.querySelector('[aria-label="Site address"]').textContent, 'http://localhost:5080/instrumentation/');
   dom.window.close();
 });
 
@@ -291,7 +291,8 @@ test('restores the baseline if initial reset fails', async () => {
     screencast: Object.fromEntries(
       ['start', 'stop', 'showActions', 'showChapter'].map(method => [method, async () => {}])
     ),
-    evaluate: async () => {
+    evaluate: async (action, path) => {
+      if (typeof path === 'string') return path;
       stateReads++;
       if (stateReads === 1) return 'visible';
       if (stateReads === 2) return [];

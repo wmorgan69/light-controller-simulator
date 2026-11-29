@@ -20,8 +20,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Devices.Contracts\Devices.Contracts.csproj" />
-    <ProjectReference Include="..\..\src\Devices.Instrumentation.Web\Devices.Instrumentation.Web.csproj" />
+    <ProjectReference Include="..\..\src\shared\Devices.Contracts\Devices.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\shared\Devices.Security\Devices.Security.csproj" />
+    <ProjectReference Include="..\..\src\instrumentation\api\Devices.Instrumentation.Web.csproj" />
   </ItemGroup>
 
 </Project>

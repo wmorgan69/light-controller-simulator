@@ -3,7 +3,13 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Devices.Contracts;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -75,7 +81,7 @@ public sealed class ControllerSnapshotTests
     {
         var store = CreateStore();
         store.ApplySnapshot(new(1, controllers));
-        using (var connection = Open())
+        using (var connection = OpenInitialization())
         using (var command = connection.CreateCommand())
         {
             command.CommandText = """
@@ -88,7 +94,7 @@ public sealed class ControllerSnapshotTests
                 """;
             command.ExecuteNonQuery();
         }
-        using (var connection = Open())
+        using (var connection = OpenInitialization())
         using (var command = connection.CreateCommand())
         {
             command.CommandText = """
@@ -103,7 +109,7 @@ public sealed class ControllerSnapshotTests
         }
         finally
         {
-            using var connection = Open();
+            using var connection = OpenInitialization();
             using var command = connection.CreateCommand();
             command.CommandText = "DROP TRIGGER reject_snapshot ON telemetry.controller_tombstones";
             command.ExecuteNonQuery();
@@ -194,25 +200,20 @@ public sealed class ControllerSnapshotTests
         Assert.Equal(0L, CountRows("controller_tombstones", controllers[1].Id));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task HttpRejectsOmittedRequiredNestedFieldsBeforeChangingState(bool legacy)
+    [Fact]
+    public async Task HttpRejectsOmittedRequiredNestedFieldsBeforeChangingState()
     {
         var store = CreateStore();
         store.ApplySnapshot(new(1, controllers));
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         var array = JsonSerializer.SerializeToNode(new[] { controllers[0] }, options)!.AsArray();
         array[0]!["rooms"]![0]!["lightStrips"]![0]!.AsObject().Remove("isOn");
-        var json = legacy ? array.ToJsonString() :
-            new JsonObject { ["revision"] = 2, ["controllers"] = array }.ToJsonString();
-        using var http = new HttpClient(new Handler(request =>
-            legacy && request.RequestUri!.AbsolutePath == "/api/controller-snapshot"
-                ? Response(HttpStatusCode.NotFound, "")
-                : Response(HttpStatusCode.OK, json)))
+        var json = new JsonObject { ["revision"] = 2, ["controllers"] = array }.ToJsonString();
+        using var http = new HttpClient(new Handler(_ => Response(HttpStatusCode.OK, json)))
         { BaseAddress = new Uri("http://simulator") };
+        var configuration = TelemetryTestDatabase.Configuration();
         var subscriber = new TelemetrySubscriber(NullLogger<TelemetrySubscriber>.Instance,
-            new ConfigurationBuilder().Build(), store);
+            configuration, store, new TestInstrumentationTokenProvider());
 
         await Assert.ThrowsAsync<JsonException>(() => subscriber.PollOnceAsync(http, CancellationToken.None));
 
@@ -222,12 +223,63 @@ public sealed class ControllerSnapshotTests
         Assert.Equal(0L, CountRows("controller_tombstones", controllers[1].Id));
     }
 
+    [Fact]
+    public async Task HttpPollingContinuesAfterOneBuildingSnapshotFails()
+    {
+        TelemetryTestDatabase.Reset();
+        var failedBuilding = Guid.Parse("0195b7d0-96d1-7b11-9d8a-7744b0d1c516");
+        var healthyBuilding = Guid.Parse("0195b7d0-96d1-7b11-9d8a-7744b0d1c517");
+        var controller = controllers[0];
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        await using var app = builder.Build();
+        app.MapGet("/api/buildings/discovery", () =>
+            Results.Json(new { buildingIds = new[] { failedBuilding, healthyBuilding } }));
+        app.MapGet("/api/buildings/{buildingId:guid}/controller-snapshot", (Guid buildingId) =>
+        {
+            if (buildingId == failedBuilding) return Results.StatusCode(503);
+            return Results.Json(new BuildingControllerSnapshot(1, [controller]));
+        });
+        await app.StartAsync();
+        var origin = app.Services.GetRequiredService<IServer>().Features
+            .Get<IServerAddressesFeature>()!.Addresses.Single();
+        var configuration = TelemetryTestDatabase.Configuration(new Dictionary<string, string?>
+        {
+            ["Telemetry:SimulatorBaseUrl"] = origin,
+            ["Mqtt:Host"] = "127.0.0.1",
+            ["Mqtt:Port"] = "1"
+        });
+        var stores = new TelemetryStoreRegistry(configuration, NullLoggerFactory.Instance);
+        var subscriber = new TelemetrySubscriber(NullLogger<TelemetrySubscriber>.Instance,
+            configuration, stores, new TestInstrumentationTokenProvider());
+
+        try
+        {
+            await subscriber.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() =>
+                    subscriber.Status.HttpAvailable &&
+                    stores.TryGet(healthyBuilding, out var store) &&
+                    store.GetController(controller.Id) is not null,
+                TimeSpan.FromSeconds(10)), "Healthy building snapshot was not polled after the preceding failure.");
+            Assert.True(subscriber.Status.HttpAvailable);
+            Assert.True(stores.TryGet(failedBuilding, out var failedStore));
+            Assert.Empty(failedStore.GetSnapshot());
+            Assert.True(stores.TryGet(healthyBuilding, out var loadedStore));
+            Assert.NotNull(loadedStore.GetController(controller.Id));
+            Assert.Contains("HTTP fallback active", subscriber.Status.Message);
+        }
+        finally
+        {
+            await subscriber.StopAsync(CancellationToken.None);
+            await app.StopAsync();
+        }
+    }
+
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task HttpValidatesNestedValuesAndAllowsOptionalFields(bool legacy, bool malformed)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HttpValidatesNestedValuesAndAllowsOptionalFields(bool malformed)
     {
         var store = CreateStore();
         store.ApplySnapshot(new(1, controllers));
@@ -236,15 +288,12 @@ public sealed class ControllerSnapshotTests
         array[0]!.AsObject().Remove("revision");
         array[0]!["rooms"]![0]!.AsObject().Remove("sensorId");
         if (malformed) array[0]!["rooms"]![0]!["lightStrips"]![0] = null;
-        var json = legacy ? array.ToJsonString() :
-            new JsonObject { ["revision"] = 1, ["controllers"] = array }.ToJsonString();
-        using var http = new HttpClient(new Handler(request =>
-            legacy && request.RequestUri!.AbsolutePath == "/api/controller-snapshot"
-                ? Response(HttpStatusCode.NotFound, "")
-                : Response(HttpStatusCode.OK, json)))
+        var json = new JsonObject { ["revision"] = 1, ["controllers"] = array }.ToJsonString();
+        using var http = new HttpClient(new Handler(_ => Response(HttpStatusCode.OK, json)))
         { BaseAddress = new Uri("http://simulator") };
+        var configuration = TelemetryTestDatabase.Configuration();
         var subscriber = new TelemetrySubscriber(NullLogger<TelemetrySubscriber>.Instance,
-            new ConfigurationBuilder().Build(), store);
+            configuration, store, new TestInstrumentationTokenProvider());
 
         if (malformed)
             await Assert.ThrowsAsync<InvalidDataException>(() => subscriber.PollOnceAsync(http, CancellationToken.None));
@@ -300,9 +349,11 @@ public sealed class ControllerSnapshotTests
             command.ExecuteNonQuery();
             command.Parameters.Clear();
             command.CommandText = """
-                INSERT INTO telemetry.telemetry_events (event_id, controller_id, event_type, timestamp, payload)
-                VALUES ('broken-json', @id, 'state', '9999-01-01'::timestamptz, '{')
+                INSERT INTO telemetry.telemetry_events
+                    (building_id, event_id, controller_id, event_type, timestamp, payload)
+                VALUES (@buildingId, 'broken-json', @id, 'state', '9999-01-01'::timestamptz, '{')
                 """;
+            command.Parameters.AddWithValue("buildingId", TelemetryTestDatabase.BuildingId);
             command.Parameters.AddWithValue("id", controllers[0].Id);
             command.ExecuteNonQuery();
         }
@@ -328,49 +379,54 @@ public sealed class ControllerSnapshotTests
     }
 
     [Fact]
-    public async Task PollFallsBackOnlyOn404AndLeavesStateOnFailures()
+    public async Task PollUsesScopedSnapshotAndNeverFallsBackToLegacyRoutes()
     {
         var store = CreateStore();
         var calls = new List<string>();
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         options.Converters.Add(new JsonStringEnumConverter());
         var mode = 0;
+        var snapshotPath = $"/api/buildings/{TelemetryTestDatabase.BuildingId:D}/controller-snapshot";
         using var http = new HttpClient(new Handler(request =>
         {
+            Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
+            Assert.Equal("test-access-token", request.Headers.Authorization?.Parameter);
             calls.Add(request.RequestUri!.AbsolutePath);
             return (mode, request.RequestUri.AbsolutePath) switch
             {
-                (0, "/api/controller-snapshot") => Response(HttpStatusCode.NotFound, ""),
-                (0, "/api/controllers") => Response(HttpStatusCode.OK, JsonSerializer.Serialize(controllers, options)),
+                (0, _) => Response(HttpStatusCode.OK, JsonSerializer.Serialize(new BuildingControllerSnapshot(1, controllers), options)),
                 (1, _) => Response(HttpStatusCode.InternalServerError, ""),
                 (2, _) => Response(HttpStatusCode.OK, """{"controllers":[]}"""),
-                (3, _) => Response(HttpStatusCode.OK, JsonSerializer.Serialize(new BuildingControllerSnapshot(1, [controllers[0]]), options)),
-                (4, "/api/controller-snapshot") => Response(HttpStatusCode.NotFound, ""),
-                (4, "/api/controllers") => Response(HttpStatusCode.ServiceUnavailable, ""),
+                (3, _) => Response(HttpStatusCode.OK, JsonSerializer.Serialize(new BuildingControllerSnapshot(2, [controllers[0]]), options)),
+                (4, _) => Response(HttpStatusCode.NotFound, ""),
                 _ => throw new InvalidOperationException()
             };
         }))
         { BaseAddress = new Uri("http://simulator") };
         var subscriber = new TelemetrySubscriber(NullLogger<TelemetrySubscriber>.Instance,
-            new ConfigurationBuilder().Build(), store);
+            TelemetryTestDatabase.Configuration(), store, new TestInstrumentationTokenProvider());
         await subscriber.PollOnceAsync(http, CancellationToken.None);
-        Assert.Equal(new[] { "/api/controller-snapshot", "/api/controllers" }, calls);
+        Assert.Equal(new[] { snapshotPath }, calls);
         Assert.Equal(2, store.GetSnapshot().Count);
         calls.Clear();
         mode = 1;
         await Assert.ThrowsAsync<HttpRequestException>(() => subscriber.PollOnceAsync(http, CancellationToken.None));
-        Assert.Equal(new[] { "/api/controller-snapshot" }, calls);
+        Assert.Equal(new[] { snapshotPath }, calls);
         Assert.Equal(2, store.GetSnapshot().Count);
         calls.Clear();
         mode = 2;
         await Assert.ThrowsAsync<InvalidDataException>(() => subscriber.PollOnceAsync(http, CancellationToken.None));
-        Assert.Equal(new[] { "/api/controller-snapshot" }, calls);
+        Assert.Equal(new[] { snapshotPath }, calls);
         Assert.Equal(2, store.GetSnapshot().Count);
+        calls.Clear();
         mode = 3;
         await subscriber.PollOnceAsync(http, CancellationToken.None);
+        Assert.Equal(new[] { snapshotPath }, calls);
         Assert.Null(store.GetController(controllers[1].Id));
+        calls.Clear();
         mode = 4;
         await Assert.ThrowsAsync<HttpRequestException>(() => subscriber.PollOnceAsync(http, CancellationToken.None));
+        Assert.Equal(new[] { snapshotPath }, calls);
         Assert.Single(store.GetSnapshot());
     }
 
@@ -392,6 +448,13 @@ public sealed class ControllerSnapshotTests
     private static NpgsqlConnection Open()
     {
         var connection = new NpgsqlConnection(TelemetryTestDatabase.ConnectionString);
+        connection.Open();
+        return connection;
+    }
+
+    private static NpgsqlConnection OpenInitialization()
+    {
+        var connection = new NpgsqlConnection(TelemetryTestDatabase.InitializationConnectionString);
         connection.Open();
         return connection;
     }

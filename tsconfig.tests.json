@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "types": ["node", "vite/client"]
+  },
+  "include": [
+    "tests/**/*.component.test.tsx",
+    "tests/building-control/*.test.ts",
+    "tests/instrumentation/*.test.ts"
+  ]
+}

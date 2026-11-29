@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="api-base" content="/api/building-control">
+  <title data-i18n="pageTitle">Building Control (Simulation)</title>
+  <link rel="stylesheet" href="/building-control/dist/app.css">
+</head>
+<body>
+  <div id="root">
+    <p id="simulator-initializing" role="status" data-i18n="appInitializing">Initializing simulator… If it does not start, check that JavaScript is enabled and reload the page.</p>
+  </div>
+  <noscript><style>#simulator-initializing { display: none; }</style><p data-i18n="appJavaScriptRequired">JavaScript is required to run the simulator. Enable JavaScript and reload the page.</p></noscript>
+  <script type="module" src="/building-control/dist/app.js"></script>
+</body>
+</html>

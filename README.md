@@ -1,6 +1,6 @@
 # Building Control
 
-A .NET building control application with an interactive 3D lighting simulation and editor, plus a separate telemetry and instrumentation dashboard. A fresh installation starts with a four-floor office building; the editor can create other layouts. The current connector simulates devices; physical IoT integration is not implemented.
+A .NET building control application with an interactive 3D lighting simulation and editor, plus a separate telemetry and instrumentation dashboard. A fresh installation starts with an empty building catalog; authorized users can create buildings with a four-floor initial design and edit their layouts. The shell selects among a deployment-limited set of buildings (10 by default), with per-building membership and invitations. The current connector simulates devices; physical IoT integration is not implemented.
 
 ## Agentic workflow
 
@@ -59,20 +59,24 @@ config:
     textColor: '#F8FAFC'
 ---
 flowchart LR
-  Browser("Local browser") -->|localhost:5080 / :5081| Proxy("NGINX<br/>loopback ingress")
-  Proxy -->|Building Control| Control("Building Control")
-  Proxy -->|Instrumentation| Instrumentation("Lighting Instrumentation")
+  Browser("Local browser") -->|localhost:5080| Proxy("NGINX<br/>loopback ingress")
+  Proxy --> Gateway("YARP gateway")
+  Gateway -->|/ and /users| Shell("Shell and account management")
+  Gateway -->|/building-control/| ControlSite("Building Control site")
+  Gateway -->|/instrumentation/| InstrumentationSite("Instrumentation site")
+  Gateway -->|/api/building-control/*| Control("Building Control API")
+  Gateway -->|/api/instrumentation/*| Instrumentation("Instrumentation API")
   Instrumentation -->|HTTP snapshot polling| Control
   Control -->|control_app| Database[("PostgreSQL 18+ · devices<br/>control + telemetry schemas")]
   Instrumentation -->|telemetry_app| Database
-  Control -->|control credentials| Broker("MQTT broker<br/>topic ACLs")
-  Broker -->|telemetry credentials| Instrumentation
+  Control -->|TLS + control credentials| Broker("MQTT broker<br/>topic ACLs")
+  Broker -->|TLS + telemetry credentials| Instrumentation
   classDef default fill:#1E293B,stroke:#60A5FA,color:#F8FAFC;
 ```
 
-The two applications share one PostgreSQL database with separate `control` and `telemetry` schemas and roles. PostgreSQL UUIDv7 primary keys are distinct from stable protocol IDs. Instrumentation polls Building Control over HTTP and can also ingest authenticated MQTT telemetry. Both schemas and the broker state use Compose volumes.
+The two applications share one PostgreSQL database with separate `control` and `telemetry` schemas and least-privilege runtime/initialization roles. Fresh current schemas include building-scoped state and durable version markers; startup verifies rather than upgrades or resets them. PostgreSQL UUIDv7 primary keys are distinct from stable protocol IDs. Instrumentation polls Building Control over HTTP and can also ingest authenticated MQTT telemetry. Both schemas and the broker state use Compose volumes.
 
-For a proposed production deployment connected to physical IoT devices, see the [production infrastructure proposal](docs/infrastructure/production-iot-architecture.md). It is not implemented. For end users, production also requires [user accounts, account management and login](docs/infrastructure/production-iot-architecture.md#user-accounts-and-sign-in), which the current applications do not have.
+For a proposed production deployment connected to physical IoT devices, see the [production infrastructure proposal](docs/infrastructure/production-iot-architecture.md). It is not implemented. Invite-only accounts, Auth0 sign-in, account management, and JWT permission enforcement in Building Control and Instrumentation are implemented for the local Compose stack; building roles and production identity operations remain future work.
 
 The applications currently use English localization resources. There is no language selector or automatic language switching.
 
@@ -80,8 +84,11 @@ The applications currently use English localization resources. There is no langu
 
 | Application | URL | Purpose |
 |---|---|---|
-| Building Control | `http://localhost:5080/` | 3D building view, room controls, faults, scenarios, and simulated device state |
-| Lighting Instrumentation | `http://localhost:5081/` | Controller health, occupancy, lighting activity, faults, and events |
+| Shell | `http://localhost:5080/` | Sign-in, permission-aware applications and administrator user management |
+| Building Control | `http://localhost:5080/building-control/` | 3D building view, room controls, faults, scenarios, and simulated device state |
+| Lighting Instrumentation | `http://localhost:5080/instrumentation/` | Controller health, occupancy, lighting activity, faults, and events |
+
+Sign in through the shell at `http://localhost:5080/`. The shell dashboard can create buildings when the account has `buildings:create` and select the active building for either site. Administrators can manage users at `/users`; role assignment remains in Auth0. The Auth0 tenant and initial-administrator setup are documented in the [development environment guide](docs/technical/development-environment.md#auth0-setup-and-first-administrator).
 
 ## Screenshots and demo
 
@@ -107,25 +114,28 @@ The demo page contains two walkthroughs: building navigation and live instrument
 
 ## Quick start
 
-The local environment is configured as a Docker Compose project with PostgreSQL, MQTT and an NGINX localhost proxy. Kiri is the intended Windows Compose interface, but Kiri/Windows behavior is still being validated; command examples use Docker Compose CLI. The [development environment guide](docs/technical/development-environment.md) covers credential setup, release-build and live-development modes, port overrides, and recovery. This is a local development environment, not a production deployment.
+The local environment is configured as a Docker Compose project with PostgreSQL, MQTT, an Accounts API, an Auth0-backed YARP BFF, and an NGINX localhost proxy. Kiri is the intended Windows Compose interface, but Kiri/Windows behavior is still being validated; command examples use Docker Compose CLI. The [development environment guide](docs/technical/development-environment.md) covers credential setup, Auth0 tenant configuration, first-administrator bootstrap, release-build and live-development modes, port overrides, and recovery. This is a local development environment, not a production deployment.
 
 From Linux or WSL at the repository root, provision credentials and start the release-build mode:
 
 ```bash
 bash deploy/docker-dev-setup.sh
+bash deploy/mqtt-tls-setup.sh
 bash deploy/docker-dev-start.sh
 ```
 
 If WSL only exposes the Windows CLI, use `docker.exe compose` with the same options from a repository path accessible to that CLI.
 
-Open `http://localhost:5080/` for Building Control and `http://localhost:5081/` for Lighting Instrumentation. There is no browser login; local users and processes can access the sites and controls. The script creates fresh local secrets and does not overwrite an existing `.env`. The host ports are loopback-only; do not expose them remotely. Use the same Compose options with `down` to stop containers without deleting data. See the guide for local overrides, changing credentials, switching modes, resetting volumes, or connecting directly to host applications.
+Open `http://localhost:5080/` and sign in with the bootstrapped Auth0 administrator, then choose a building and open Building Control or Lighting Instrumentation. All three sites and their APIs share one origin through the YARP gateway. Port `5081` is retired. There is no sign-in bypass. The setup script creates fresh local secrets and does not overwrite an existing `.env`; older credential files and database volumes are not automatically upgraded. See the [development environment guide](docs/technical/development-environment.md#local-access-and-limitations) for fresh-start and database safety guidance. The published port is loopback-only; do not expose it remotely. Use the same Compose options with `down` to stop containers without deleting data.
 
 ## Documentation
 
 - [Documentation home](docs/README.md)
 - Plans
   - [Project plan](docs/plans/plan.md)
+  - [Development environment specification](docs/plans/development-environment-spec.md)
   - [Building editor specification](docs/plans/building-editor-spec.md)
+  - [Accounts and sign-in specification](docs/plans/accounts-and-sign-in-spec.md)
 - [Building Control](docs/technical/building-control.md)
 - [Simulated device connector](docs/technical/simulated-device-connector.md)
 - [Building Instrumentation guide](docs/technical/building-instrumentation.md)
@@ -136,28 +146,35 @@ Open `http://localhost:5080/` for Building Control and `http://localhost:5081/` 
 
 ```text
 Dockerfile                       Release-build, development, and proxy container stages
-database/                        PostgreSQL control and telemetry schemas/migrations
+database/                        PostgreSQL control and telemetry initial schemas/ERDs
 deploy/docker/                   Compose stack, live-development overlay and local service setup
 deploy/kubernetes/               Placeholder for a future Kubernetes deployment
 deploy/docker-dev-setup.sh       Local development credential setup
+deploy/mqtt-tls-setup.sh         Development-only MQTT certificates
 deploy/docker-dev-start.sh       Build and start the local Compose stack
 .dockerignore                    Container build exclusions
 package.json                     Frontend scripts and pinned dependencies
 package-lock.json                Reproducible npm dependency lock
 tsconfig.json                    Strict TypeScript compiler settings
-vite.config.js                   Two-app static asset bundler
+vite.config.js                   Three-site static asset bundler
 src/
-  Devices.Contracts/             Shared device and telemetry contracts
-  Devices.Connectors.Simulation/
-    BuildingSimulator.cs         Simulated state and mutations
-    BuildingSimulator.Design.cs  Design activation and reconciliation
-  Devices.BuildingControl.Web/
-    frontend/                    React, TypeScript, simulator and editor UI
-    wwwroot/                     Static entry point and assets
-  Devices.Instrumentation.Web/
-    frontend/                    React, TypeScript dashboard UI
-    wwwroot/                     Static entry point and assets
+  accounts/api/                  Invite-only accounts, Auth0 administration and revocation
+  building-control/
+    api/                         Building Control API
+    ui/                          Simulator and editor frontend and site assets
+  instrumentation/
+    api/                         Instrumentation API
+    ui/                          Instrumentation frontend and site assets
+  shell/ui/                      Shell dashboard and user-management frontend
+  gateway/                       OIDC BFF, sessions, static hosting and API proxy
+  shared/
+    Devices.Contracts/           Shared device and telemetry contracts
+    Devices.Connectors.Simulation/  Simulated device connector
+    Devices.Security/            Shared JWT validation and permission policies
+    frontend/                    Shared account state and signed-in header
 tests/
+  Devices.Accounts.Tests/        Accounts, migration and server-side session tests
+  Devices.Gateway.Tests/         Gateway ingress and proxy tests
   building-control/              Building Control browser and component tests
   instrumentation/              Instrumentation browser and component tests
   deployment/                   Docker setup and Compose tests
@@ -176,7 +193,7 @@ AGENTS.md                        Repository-wide agent instructions
 dotnet build Devices.slnx
 dotnet test Devices.slnx --no-build --no-restore
 npm run test:components
-node --import tsx --test tests\building-control\building-access.test.mjs tests\building-control\placeable-access.test.mjs tests\building-control\wiring-routes.test.mjs tests\building-control\floor-view.test.mjs tests\building-control\room-state.test.mjs tests\shared\record-demo.test.mjs tests\building-control\building-design-view.test.mjs tests\building-control\building-editor.test.mjs tests\building-control\building-editor-ui.test.mjs tests\building-control\localization-en.test.mjs tests\building-control\simulator-react-model.test.mjs tests\instrumentation\instrumentation-localization.test.mjs tests\instrumentation\instrumentation-react-telemetry.test.mjs
+node --import tsx --test tests\building-control\building-access.test.ts tests\building-control\placeable-access.test.ts tests\building-control\wiring-routes.test.ts tests\building-control\floor-view.test.ts tests\building-control\room-state.test.ts tests\shared\record-demo.test.mjs tests\building-control\building-design-view.test.ts tests\building-control\building-editor.test.ts tests\building-control\building-editor-ui.test.ts tests\building-control\localization-en.test.ts tests\building-control\simulator-react-model.test.ts tests\instrumentation\instrumentation-localization.test.ts tests\instrumentation\instrumentation-react-telemetry.test.ts
 ```
 
 The PostgreSQL persistence tests require isolated PostgreSQL 18 test databases and connection-string environment variables; never point them at development data. See the [contributor guide](docs/contributing/contributor-guide.md#working-on-code-changes) for the variable names and isolation requirements.
