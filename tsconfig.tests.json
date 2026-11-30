@@ -6,7 +6,8 @@
   },
   "include": [
     "tests/**/*.component.test.tsx",
-    "tests/building-control/*.test.ts",
-    "tests/instrumentation/*.test.ts"
+    "tests/building-control/ui/*.test.ts",
+    "tests/instrumentation/ui/*.test.ts",
+    "tests/test-oidc/*.mts"
   ]
 }

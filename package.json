@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.tests.json",
     "lint": "eslint src/building-control/ui/frontend src/instrumentation/ui/frontend src/shell/ui/frontend src/shared/frontend --max-warnings 0",
     "test:lint": "node --test tests/shared/lint-config.test.mjs",
-    "test:standalone": "node --test tests/gateway/auth-controls.test.mjs tests/test-oidc/logout-uri.test.mjs tests/test-oidc/account-id-action.test.mjs",
+    "test:standalone": "node --test tests/gateway/auth-controls.test.mjs tests/test-oidc/logout-uri.test.mts tests/test-oidc/account-id-action.test.mts tests/test-oidc/mfa-action.test.mts",
     "test:components": "vitest run",
     "test:components:coverage": "vitest run --coverage",
     "build": "npm run typecheck && npm run build:simulator && npm run build:instrumentation && npm run build:shell",
@@ -22,6 +22,7 @@
     "@emotion/styled": "11.14.1",
     "@mui/icons-material": "9.6.0",
     "@mui/material": "9.6.0",
+    "cesium": "1.147.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "three": "0.187.0"
@@ -46,6 +47,7 @@
     "tsx": "4.23.15",
     "typescript": "7.0.2",
     "vite": "8.3.8",
+    "vite-plugin-cesium": "1.2.23",
     "vitest": "4.1.12"
   },
   "overrides": {

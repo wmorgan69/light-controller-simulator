@@ -19,12 +19,16 @@ devices/
     gateway/
     shared/
   tests/
-    Devices.Simulator.Tests/
-    Devices.Instrumentation.Tests/
-    building-control/
-    instrumentation/
+    accounts/api/
+    building-control/api/
+    building-control/ui/
+    instrumentation/api/
+    instrumentation/ui/
+    shell/ui/
+    gateway/
     deployment/
     shared/
+    test-oidc/
   docs/
     README.md
     plans/
@@ -88,7 +92,7 @@ These phases record the original implementation sequence, not outstanding work. 
 2. **Fault scope:** sensor, light-strip, and controller fault targets are supported.
 3. **MQTT:** an external broker is configurable; HTTP polling remains active and supports operation without a broker.
 4. **3D:** Three.js is bundled locally for the building visualization.
-5. **Persistence:** PostgreSQL stores simulator designs and instrumentation latest state and events in separate schemas of one database. Fresh schemas use current initial SQL and durable version markers; this development setup does not import prior SQLite data or automatically upgrade existing schemas.
+5. **Persistence:** PostgreSQL stores simulator designs and instrumentation latest state and events in separate schemas of one database. The fresh control schema is version 2; telemetry remains fresh-only version 1. Older or unversioned schemas fail without data loss; control-schema upgrades are not provided. This setup does not migrate or import prior SQLite data.
 6. **Startup:** The baseline selects Floor 3 and Collaboration Space; edited designs need not contain them.
 7. **Occupancy demo:** 1–2 random rooms are occupied per floor, up to the number available.
 
@@ -106,7 +110,7 @@ These phases record the original implementation sequence, not outstanding work. 
 
 ## Accounts, sign-in and service split
 
-The service/site split and YARP gateway, invite-only Accounts API and Auth0 OIDC BFF, server-side sessions, session revocation, MFA gates, account audit records, JWT authorization, authenticated M2M polling, append-only control audit records, administration UI, MQTT TLS, multi-building runtimes, building membership and invitations are implemented. The map dashboard remains planned. See the [accounts and sign-in specification](accounts-and-sign-in-spec.md) for implementation details and the remaining sequence:
+The service/site split and YARP gateway, invite-only Accounts API and Auth0 OIDC BFF, server-side sessions, session revocation, MFA gates, account audit records, JWT authorization, authenticated M2M polling, append-only control audit records, administration UI, MQTT TLS, multi-building runtimes, building membership, invitations and map dashboard are implemented. Live integration and dashboard validation remain outstanding; see the [accounts and sign-in specification](accounts-and-sign-in-spec.md) for implementation details:
 
 - A new Accounts API with `user_account`, `user_identity`, audit and revocation tables in a versioned `accounts` schema, keyed to sign-in identities by token issuer and subject; the gateway stores encrypted session tickets in the versioned `gateway` schema.
 - Auth0 sign-in through the BFF gateway with an HttpOnly session cookie, server-side tickets and token refresh; invite-only account provisioning, Auth0 role-based permissions with one shared API audience, MFA for administrators and editors, CSRF, open-redirect protection, and administrator bootstrap are implemented.
@@ -114,8 +118,8 @@ The service/site split and YARP gateway, invite-only Accounts API and Auth0 OIDC
 - The shell site provides an account dashboard and administrative UI; the MQTT broker uses TLS. Instrumentation polling uses a restricted M2M client, and both account/control audit records have bounded 90-day retention.
 - Phase 6 provides a bounded per-building runtime, scoped APIs and telemetry, ID-only M2M discovery, fresh current schemas and a shell building selector.
 - Building access permits each user to belong to several buildings as viewer, operator, editor or owner; owners can invite others by email, including people without an account. Invitations expire after 7 days and are accepted from the shell.
-- The [multi-building and dashboard specification](multi-building-dashboard-spec.md) documents the implemented runtime and the proposed [dashboard concept](../ux/building-dashboard/ux.md); location is optional, with CesiumJS and OpenStreetMap standard street tiles selected.
-- Delivery is planned as eight phases; phases 1–6 are implemented.
+- The [multi-building and dashboard specification](multi-building-dashboard-spec.md) documents the implemented runtime and dashboard, with [illustrative UX concepts](../ux/building-dashboard/ux.md); location is optional, CesiumJS renders the map and OpenStreetMap standard street tiles are the default.
+- The eight accounts and building-access phases are implemented; see the specifications for remaining validation.
 
 ## Agent workflow
 

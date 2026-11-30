@@ -164,6 +164,9 @@ services:
       Accounts__BaseUrl: http://accounts-api:8080
       Sites__BuildingControl: /app/sites/building-control
       Sites__Instrumentation: /app/sites/instrumentation
+      Map__TileUrl:
+      Map__AttributionText:
+      Map__AttributionUrl:
     volumes:
       - gateway-keys:/var/lib/devices/keys
     depends_on:

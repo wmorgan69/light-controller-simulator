@@ -8,7 +8,8 @@ public sealed record BuildingCatalogEntry(
     string Name,
     double? Latitude,
     double? Longitude,
-    int LeaseKey);
+    int LeaseKey,
+    long DetailsRevision);
 
 public sealed record BuildingCreation(
     BuildingCatalogEntry Building,
@@ -22,6 +23,11 @@ public enum BuildingCreationStatus
 
 public sealed record BuildingCreationResult(BuildingCreationStatus Status, BuildingCreation? Creation);
 
+public enum BuildingDetailsUpdateStatus { Updated, NotFound, Forbidden, Conflict }
+public sealed record BuildingDetailsUpdateResult(BuildingDetailsUpdateStatus Status, BuildingCatalogEntry? Building);
+public sealed class BuildingDetailsCommitUncertainException(Exception innerException)
+    : Exception("The building details commit outcome is uncertain.", innerException);
+
 public sealed class BuildingCatalogStore(string connectionString, int maximumBuildings)
 {
     private const int CreateLockKey = 1936028790;
@@ -32,7 +38,7 @@ public sealed class BuildingCatalogStore(string connectionString, int maximumBui
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT id, name, latitude, longitude, runtime_lease_key
+            SELECT id, name, latitude, longitude, runtime_lease_key, details_revision
             FROM control.building
             ORDER BY lower(name), id
             """;
@@ -44,7 +50,8 @@ public sealed class BuildingCatalogStore(string connectionString, int maximumBui
                 reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetDouble(2),
                 reader.IsDBNull(3) ? null : reader.GetDouble(3),
-                reader.GetInt32(4)));
+                reader.GetInt32(4),
+                reader.GetInt64(5)));
         return buildings;
     }
 
@@ -56,6 +63,110 @@ public sealed class BuildingCatalogStore(string connectionString, int maximumBui
         ControlAuditEvent auditEvent) =>
         BuildingRuntimeRegistration.ExecuteCatalogCreate(
             markCommitStarted => CreateCore(name, latitude, longitude, creatorUserId, auditEvent, markCommitStarted));
+
+    public BuildingDetailsUpdateResult UpdateDetails(
+        Guid buildingId, Guid actorId, string name, double? latitude, double? longitude, long expectedRevision, ControlAuditEvent auditEvent)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        long currentRevision;
+        using (var building = Command(connection, transaction,
+            "SELECT details_revision FROM control.building WHERE id = @building FOR UPDATE"))
+        {
+            building.Parameters.AddWithValue("building", buildingId);
+            var value = building.ExecuteScalar();
+            if (value is null)
+                return new(BuildingDetailsUpdateStatus.NotFound, null);
+            currentRevision = (long)value;
+        }
+
+        var access = CheckDetailsAccess(connection, transaction, buildingId, actorId);
+        if (access != BuildingDetailsUpdateStatus.Updated) return new(access, null);
+        if (currentRevision != expectedRevision)
+            return new(BuildingDetailsUpdateStatus.Conflict, null);
+
+        BuildingCatalogEntry updated;
+        using (var command = Command(connection, transaction, """
+            UPDATE control.building SET name = @name, latitude = @latitude, longitude = @longitude,
+                details_revision = details_revision + 1
+            WHERE id = @building
+            RETURNING runtime_lease_key, details_revision
+            """))
+        {
+            command.Parameters.AddWithValue("building", buildingId);
+            command.Parameters.AddWithValue("name", name);
+            command.Parameters.AddWithValue("latitude", (object?)latitude ?? DBNull.Value);
+            command.Parameters.AddWithValue("longitude", (object?)longitude ?? DBNull.Value);
+            using var reader = command.ExecuteReader();
+            if (!reader.Read()) throw new InvalidOperationException("The locked building disappeared.");
+            updated = new(buildingId, name, latitude, longitude, reader.GetInt32(0), reader.GetInt64(1));
+        }
+        InsertAuditEvent(connection, transaction, auditEvent with
+        {
+            ActorUserId = actorId,
+            TargetId = buildingId.ToString("D")
+        });
+        try { transaction.Commit(); }
+        catch (Exception exception) { throw new BuildingDetailsCommitUncertainException(exception); }
+        return new(BuildingDetailsUpdateStatus.Updated, updated);
+    }
+
+    public BuildingDetailsUpdateResult ReconcileDetails(
+        Guid buildingId, Guid actorId, long expectedRevision, ControlAuditEvent auditEvent)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        BuildingCatalogEntry current;
+        using (var building = Command(connection, transaction, """
+            SELECT id, name, latitude, longitude, runtime_lease_key, details_revision
+            FROM control.building WHERE id = @building FOR UPDATE
+            """))
+        {
+            building.Parameters.AddWithValue("building", buildingId);
+            using var reader = building.ExecuteReader();
+            if (!reader.Read()) return new(BuildingDetailsUpdateStatus.NotFound, null);
+            current = new(reader.GetGuid(0), reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetDouble(2),
+                reader.IsDBNull(3) ? null : reader.GetDouble(3),
+                reader.GetInt32(4), reader.GetInt64(5));
+        }
+
+        var access = CheckDetailsAccess(connection, transaction, buildingId, actorId);
+        if (access != BuildingDetailsUpdateStatus.Updated) return new(access, null);
+        if (current.DetailsRevision < expectedRevision)
+            return new(BuildingDetailsUpdateStatus.Conflict, null);
+        if (current.DetailsRevision == expectedRevision)
+        {
+            using var fence = Command(connection, transaction, """
+                UPDATE control.building SET details_revision = details_revision + 1
+                WHERE id = @building RETURNING details_revision
+                """);
+            fence.Parameters.AddWithValue("building", buildingId);
+            current = current with { DetailsRevision = (long)fence.ExecuteScalar()! };
+            InsertAuditEvent(connection, transaction, auditEvent with
+            {
+                ActorUserId = actorId,
+                TargetId = buildingId.ToString("D")
+            });
+        }
+        try { transaction.Commit(); }
+        catch (Exception exception) { throw new BuildingDetailsCommitUncertainException(exception); }
+        return new(BuildingDetailsUpdateStatus.Updated, current);
+    }
+
+    private static BuildingDetailsUpdateStatus CheckDetailsAccess(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, Guid buildingId, Guid actorId)
+    {
+        using var actor = Command(connection, transaction, """
+            SELECT role FROM control.building_member
+            WHERE building_id = @building AND user_account_id = @actor
+            """);
+        actor.Parameters.AddWithValue("building", buildingId);
+        actor.Parameters.AddWithValue("actor", actorId);
+        var role = actor.ExecuteScalar() as string;
+        if (role is null) return BuildingDetailsUpdateStatus.NotFound;
+        return role is "editor" or "owner" ? BuildingDetailsUpdateStatus.Updated : BuildingDetailsUpdateStatus.Forbidden;
+    }
 
     private BuildingCreationResult CreateCore(
         string name,
@@ -92,7 +203,7 @@ public sealed class BuildingCatalogStore(string connectionString, int maximumBui
                 (id, name, latitude, longitude, created_by_user_id, saved_design_id, active_design_id, edit_revision)
             VALUES
                 (@id, @name, @latitude, @longitude, @creator, @design, @design, 1)
-            RETURNING runtime_lease_key
+            RETURNING runtime_lease_key, details_revision
             """))
         {
             building.Parameters.AddWithValue("id", buildingId);
@@ -105,6 +216,7 @@ public sealed class BuildingCatalogStore(string connectionString, int maximumBui
             if (!reader.Read())
                 throw new InvalidOperationException("The new building runtime lease key was not created.");
             var leaseKey = reader.GetInt32(0);
+            var detailsRevision = reader.GetInt64(1);
             reader.Close();
             using (var design = Command(connection, transaction, """
                 INSERT INTO control.building_design (id, building_id, design, revision)
@@ -125,7 +237,7 @@ public sealed class BuildingCatalogStore(string connectionString, int maximumBui
             markCommitStarted();
             transaction.Commit();
             return new(BuildingCreationStatus.Created,
-                new(new(buildingId, name, latitude, longitude, leaseKey), creatorUserId));
+                new(new(buildingId, name, latitude, longitude, leaseKey, detailsRevision), creatorUserId));
         }
     }
 

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { selectedBuildingId } from '../../../../shared/frontend/building-selection.js';
 import { ProtectedContent, useAccountActive } from '../../../../shared/frontend/account.js';
 import { createPortal } from 'react-dom';
 import { Alert, Box, Button, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material';
@@ -281,6 +282,9 @@ export default function BuildingEditor({ mutationAccess, onActivated = () => {},
   const focusOnEditorMount = useRef(false);
   const entryRef = useRef<HTMLButtonElement | null>(null);
   const wasOpen = useRef(false);
+  const requestedBuilding = useRef(
+    new URLSearchParams(window.location.search).get('editDesign') === '1' ? selectedBuildingId() : null
+  );
   const activateAfterMenu = useRef(false);
   const tabAfterMenu = useRef<boolean | null>(null);
   const dragRef = useRef<PlanDrag | null>(null);
@@ -443,6 +447,13 @@ export default function BuildingEditor({ mutationAccess, onActivated = () => {},
     mounted.current = true;
     return disposeOnUnmount;
   }, [disposeOnUnmount]);
+  useEffect(() => () => {
+    if (!requestedBuilding.current || selectedBuildingId() === requestedBuilding.current) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('editDesign') !== '1') return;
+    url.searchParams.delete('editDesign');
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+  }, []);
   useEffect(() => {
     let active = true;
     const unsubscribe = mutationAccess?.subscribe(() => {
@@ -574,6 +585,14 @@ export default function BuildingEditor({ mutationAccess, onActivated = () => {},
       if (isCurrent()) { loadingSessionRef.current = null; setLoading(false); }
     }
   });
+  const consumeEditRequest = (): void => {
+    if (!requestedBuilding.current || selectedBuildingId() !== requestedBuilding.current) return;
+    requestedBuilding.current = null;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('editDesign') !== '1') return;
+    url.searchParams.delete('editDesign');
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+  };
   const close = (): void => {
     if (session?.saving || session?.saveUncertain) {
       if (!window.confirm(t('editorExitSavingConfirm'))) return;
@@ -1026,6 +1045,7 @@ export default function BuildingEditor({ mutationAccess, onActivated = () => {},
           window.setTimeout(() => {
             if (!mounted.current) return;
             if (mutationAccess.editorAllowed) {
+              consumeEditRequest();
               focusOnEditorMount.current = true;
               setOpen(true);
               void load();
@@ -1059,6 +1079,22 @@ export default function BuildingEditor({ mutationAccess, onActivated = () => {},
 
   return <Box ref={rootRef} sx={{ minWidth: 0 }}>
     {menuContainer ? createPortal(menu, menuContainer) : menu}
+    {!open && requestedBuilding.current && selectedBuildingId() === requestedBuilding.current &&
+      new URLSearchParams(window.location.search).get('editDesign') === '1' &&
+      <Alert severity="info">
+        <Stack spacing={1} sx={{ alignItems: 'flex-start' }}>
+          <Typography>{t('editorDestinationPrompt')}</Typography>
+          <Button sx={actionSx} variant="outlined" disabled={!allowed || !accountActive} onClick={() => {
+            if (!accountActiveRef.current || !mutationAccess.editorAllowed || busyRef.current || activateAfterMenu.current ||
+                !requestedBuilding.current || selectedBuildingId() !== requestedBuilding.current ||
+                new URLSearchParams(window.location.search).get('editDesign') !== '1') return;
+            consumeEditRequest();
+            focusOnEditorMount.current = true;
+            setOpen(true);
+            void load();
+          }}>{t('editorDestinationOpen')}</Button>
+        </Stack>
+      </Alert>}
     {open && !allowed && <>
       <Alert ref={setAccessNotice} tabIndex={-1} severity="warning" role="status">
         {mutationAccess.editorMessage || t('mutationAccess_checking')}

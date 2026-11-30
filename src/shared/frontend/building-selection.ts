@@ -33,6 +33,14 @@ export function setBuildingSelection(buildingId: string, mode: 'push' | 'replace
   window.dispatchEvent(new Event(selectionChangedEvent));
 }
 
+export function clearBuildingSelection(): void {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has('buildingId')) return;
+  url.searchParams.delete('buildingId');
+  window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+  window.dispatchEvent(new Event(selectionChangedEvent));
+}
+
 export function subscribeToBuildingSelectionChanges(listener: () => void): () => void {
   window.addEventListener('popstate', listener);
   window.addEventListener(selectionChangedEvent, listener);

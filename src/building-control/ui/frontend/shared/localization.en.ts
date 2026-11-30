@@ -118,6 +118,8 @@ const messages: Readonly<Record<string, string | PluralForms>> = Object.freeze({
   editorMenu: 'Building menu',
   openBuildingMenu: 'Open building menu',
   editBuilding: 'Edit building',
+  editorDestinationPrompt: 'Open the editor to continue. This may reconcile save recovery and advance the edit revision.',
+  editorDestinationOpen: 'Open building editor',
   editorLoading: 'Loading editor…',
   editorLoadFailed: 'Editor unavailable: {error}',
   editorRetry: 'Retry',

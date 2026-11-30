@@ -8,7 +8,7 @@
 - [Development environment specification](plans/development-environment-spec.md)
 - [Building editor specification](plans/building-editor-spec.md)
 - [Accounts and sign-in specification](plans/accounts-and-sign-in-spec.md)
-- [Multi-building and dashboard specification (phase 6 implemented with fresh-start schemas; dashboard evolution proposed)](plans/multi-building-dashboard-spec.md)
+- [Multi-building and dashboard specification (implemented; validation pending)](plans/multi-building-dashboard-spec.md)
 - [Building editor technical guide](technical/building-editor.md)
 - [Development environment: setup and recovery](technical/development-environment.md)
 - [Simulated device connector](technical/simulated-device-connector.md)
@@ -19,7 +19,7 @@
 - [Screenshots and demo](#screenshots-and-demo)
 - [UX design references](ux/README.md)
 - [Shell and account management UX](ux/shell/ux.md)
-- [Building dashboard UX concept (proposed)](ux/building-dashboard/ux.md)
+- [Building dashboard UX and concepts](ux/building-dashboard/ux.md)
 - [Frontend build and tests](#frontend-build-and-tests)
 - [Quality and security](#quality-and-security)
 - [Cost-aware agent workflow](contributing/contributor-guide.md#bounded-agent-workflow)
@@ -116,6 +116,7 @@ flowchart TD
 |   |-- accounts/
 |   `-- gateway/
 |-- deploy/
+|   |-- auth0/                Auth0 development setup and Actions
 |   |-- docker-dev-setup.sh
 |   |-- mqtt-tls-setup.sh
 |   |-- docker/
@@ -144,15 +145,16 @@ flowchart TD
 |       |-- Devices.Security/
 |       `-- frontend/          Shared account UI and localization
 |-- tests/
-|   |-- Devices.Gateway.Tests/
-|   |-- Devices.Accounts.Tests/
-|   |-- test-oidc/         Test-only OIDC/Auth0 simulator; never used by default Compose
-|   |-- Devices.Simulator.Tests/
-|   |-- Devices.Instrumentation.Tests/
-|   |-- building-control/     Building Control browser and component tests
-|   |-- instrumentation/     Instrumentation browser and component tests
-|   |-- deployment/          Docker setup and Compose tests
-|   `-- shared/              Shared tooling and recording-helper tests
+|   |-- accounts/api/          Accounts and session tests
+|   |-- building-control/api/  Simulator and Building Control API tests
+|   |-- building-control/ui/   Building Control browser and component tests
+|   |-- instrumentation/api/   Instrumentation API and telemetry tests
+|   |-- instrumentation/ui/    Instrumentation browser and component tests
+|   |-- shell/ui/              Shell component tests
+|   |-- gateway/               Gateway tests
+|   |-- deployment/            Docker setup and Compose tests
+|   |-- shared/                Cross-service and tooling tests
+|   `-- test-oidc/             Test-only OIDC simulator; not used by default Compose
 `-- docs/
     |-- assets/
     |   |-- diagrams/
@@ -239,8 +241,8 @@ npm run test:components:coverage
 The simulator component tests replace the WebGL scene because jsdom cannot render it; coverage includes that untested scene, and is distinct from the .NET CI coverage threshold. These tests do not replace browser or visual verification. Run the existing browser-side logic tests with Node's built-in test runner:
 
 ```powershell
-node --import tsx --test tests\building-control\building-access.test.ts tests\building-control\placeable-access.test.ts tests\building-control\wiring-routes.test.ts tests\building-control\floor-view.test.ts tests\building-control\room-state.test.ts tests\shared\record-demo.test.mjs tests\building-control\localization-en.test.ts tests\building-control\building-design-view.test.ts tests\building-control\building-editor.test.ts tests\building-control\building-editor-ui.test.ts tests\building-control\simulator-react-model.test.ts
-node --import tsx --test tests\instrumentation\instrumentation-localization.test.ts tests\instrumentation\instrumentation-react-telemetry.test.ts
+node --import tsx --test tests\building-control\ui\building-access.test.ts tests\building-control\ui\placeable-access.test.ts tests\building-control\ui\wiring-routes.test.ts tests\building-control\ui\floor-view.test.ts tests\building-control\ui\room-state.test.ts tests\shared\record-demo.test.mjs tests\building-control\ui\localization-en.test.ts tests\building-control\ui\building-design-view.test.ts tests\building-control\ui\building-editor.test.ts tests\building-control\ui\building-editor-ui.test.ts tests\building-control\ui\simulator-react-model.test.ts
+node --import tsx --test tests\instrumentation\ui\instrumentation-localization.test.ts tests\instrumentation\ui\instrumentation-react-telemetry.test.ts
 ```
 
 See the [simulator guide](technical/building-control.md#running-and-testing) and [instrumentation guide](technical/building-instrumentation.md#running-and-testing) for application-specific commands.
@@ -272,7 +274,7 @@ The CI workflow also checks GitHub Actions files with a checksum-verified, pinne
 | [Development environment specification](plans/development-environment-spec.md) | Requirements and remaining validation for the local Compose environment; see the [implementation guide](technical/development-environment.md) for current behavior |
 | [Building editor specification](plans/building-editor-spec.md) | Current editor workflow, validation, storage, access limits, and remaining gaps |
 | [Accounts and sign-in specification](plans/accounts-and-sign-in-spec.md) | Accounts API, Auth0 sign-in, session security and audit behavior; implementation status and later phases |
-| [Multi-building and dashboard specification](plans/multi-building-dashboard-spec.md) | Building-scoped runtime, shell selector, membership and invitations; map dashboard planned |
+| [Multi-building and dashboard specification](plans/multi-building-dashboard-spec.md) | Building-scoped runtime, membership, invitations and implemented map dashboard; remaining validation |
 | [Changelog](CHANGELOG.md) | Project history, recorded commits, and upcoming changes |
 | [Contributor Guide](contributing/contributor-guide.md) | Cost-aware scoped agent workflow, diff-first review, shared evidence, code coverage, testing, and security review |
 | [Branch Protection Configuration](contributing/branch-protection.md) | CI/CD enforcement, GitHub status checks, Codecov setup |

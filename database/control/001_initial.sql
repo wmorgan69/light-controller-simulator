@@ -31,12 +31,14 @@ CREATE TABLE control.building (
     saved_design_id uuid NOT NULL,
     active_design_id uuid NOT NULL,
     edit_revision bigint NOT NULL CHECK (edit_revision > 0),
+    details_revision bigint NOT NULL DEFAULT 1,
     latitude double precision,
     longitude double precision,
     created_by_user_id uuid,
     runtime_lease_key integer GENERATED ALWAYS AS IDENTITY UNIQUE,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    CONSTRAINT building_details_revision_positive CHECK (details_revision > 0),
     CONSTRAINT building_location_pair_check
         CHECK ((latitude IS NULL) = (longitude IS NULL)),
     CONSTRAINT building_latitude_range_check
@@ -539,7 +541,7 @@ CREATE TRIGGER controller_mqtt_retained_cleanup_updated_at BEFORE UPDATE ON cont
 CREATE TRIGGER audit_event_updated_at BEFORE UPDATE ON control.audit_event
     FOR EACH ROW EXECUTE FUNCTION control.set_updated_at();
 
-INSERT INTO control.schema_version (singleton_key, version) VALUES (1, 1);
+INSERT INTO control.schema_version (singleton_key, version) VALUES (1, 2);
 
 REVOKE ALL ON SCHEMA control FROM PUBLIC;
 GRANT USAGE ON SCHEMA control TO control_app;

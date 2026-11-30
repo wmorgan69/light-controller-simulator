@@ -2,11 +2,38 @@ using Devices.Contracts;
 
 public sealed class BuildingRuntime(Guid id, BuildingCatalogEntry catalog, BuildingDesignStore store)
 {
+    private readonly object catalogGate = new();
+    private BuildingCatalogEntry currentCatalog = catalog;
     public Guid Id { get; } = id;
-    public BuildingCatalogEntry Catalog { get; set; } = catalog;
+    public BuildingCatalogEntry Catalog => Volatile.Read(ref currentCatalog);
     public BuildingDesignStore Store { get; } = store;
     public BuildingSimulator Simulator { get; } = new();
     public BuildingEditorService? Editor { get; set; }
+
+    public BuildingDetailsUpdateResult UpdateDetails(
+        BuildingCatalogStore catalogStore, Guid actorId, string name, double? latitude, double? longitude,
+        long expectedRevision, ControlAuditEvent audit)
+    {
+        lock (catalogGate)
+        {
+            var result = catalogStore.UpdateDetails(Id, actorId, name, latitude, longitude, expectedRevision, audit);
+            if (result.Building is { } updated)
+                Volatile.Write(ref currentCatalog, updated);
+            return result;
+        }
+    }
+
+    public BuildingDetailsUpdateResult ReconcileDetails(
+        BuildingCatalogStore catalogStore, Guid actorId, long expectedRevision, ControlAuditEvent audit)
+    {
+        lock (catalogGate)
+        {
+            var result = catalogStore.ReconcileDetails(Id, actorId, expectedRevision, audit);
+            if (result.Building is { } current)
+                Volatile.Write(ref currentCatalog, current);
+            return result;
+        }
+    }
 }
 
 public sealed class BuildingRuntimeRegistry

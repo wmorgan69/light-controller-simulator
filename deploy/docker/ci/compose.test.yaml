@@ -2,7 +2,7 @@ services:
   test-oidc:
     image: node:22.23.5-alpine
     working_dir: /test-oidc
-    command: ["node", "server.mjs"]
+    command: ["node", "server.mts"]
     environment:
       TEST_OIDC_ISSUER: http://test-oidc:8080/
       TEST_OIDC_AUTHORIZATION_URL: http://localhost:19090/authorize
@@ -11,8 +11,8 @@ services:
     ports:
       - "127.0.0.1:19090:8080"
     volumes:
-      - ./tests/test-oidc/server.mjs:/test-oidc/server.mjs:ro
-      - ./tests/test-oidc/logout-uri.mjs:/test-oidc/logout-uri.mjs:ro
+      - ./tests/test-oidc/server.mts:/test-oidc/server.mts:ro
+      - ./tests/test-oidc/logout-uri.mts:/test-oidc/logout-uri.mts:ro
 
   accounts-api:
     environment:

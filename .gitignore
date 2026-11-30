@@ -3,6 +3,7 @@
 **/obj/
 node_modules/
 **/wwwroot/dist/
+__pycache__/
 
 # Test and coverage output
 **/TestResults/

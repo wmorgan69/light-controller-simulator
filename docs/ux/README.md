@@ -8,15 +8,15 @@ The static, non-interactive references below are not live telemetry. The simulat
 | Building editor | [SVG](building-control/editor/wireframe-web.svg) | [SVG](building-control/editor/wireframe-mobile.svg) | [Proposed SVG](building-control/editor/hidef-web.svg) | [Proposed SVG](building-control/editor/hidef-mobile.svg) |
 | Lighting Instrumentation | [SVG](instrumentation/wireframe-web.svg) | [SVG](instrumentation/wireframe-mobile.svg) | [PNG](instrumentation/hidef-web.png) | [SVG](instrumentation/hidef-mobile.svg) |
 
-The proposed [building dashboard UX concept](building-dashboard/ux.md) includes desktop and mobile layouts for the later multi-building shell. Its map and building data are illustrative.
+The [building dashboard UX concepts](building-dashboard/ux.md) illustrate desktop and mobile layouts for the implemented multi-building shell. Their map and building data are illustrative, not screenshots.
 
 ## Design language
 
-The [repository instructions](../../AGENTS.md#ui-implementation-standards) direct UI work to these guides; the [UX reviewer](../../.github/agents/ux-reviewer.agent.md) assesses changed UI against the shared targets.
+The [repository instructions](../../AGENTS.md) direct UI work to these guides; the [UX reviewer](../../.github/agents/ux-reviewer.agent.md) assesses changed UI against the shared targets.
 
 - Both applications use React with strict TypeScript and Material UI; the [frontend build and test commands](../README.md#frontend-build-and-tests) cover the Vite bundles served by ASP.NET Core.
 - [Shared design language](design-language.md) - baseline targets for new and changed interfaces across both apps.
-- [Shell and account management](shell/ux.md) - sign-in, account states, dashboard cards and administrator flows.
+- [Shell and account management](shell/ux.md) - sign-in, account states, building selection and administrator flows.
 - [Building Control](building-control/main/design-language.md) - colors, typography, layout, controls, and responsive dimensions.
 - [Lighting Instrumentation](instrumentation/design-language.md) - colors, typography, dashboard components, and responsive dimensions.
 
