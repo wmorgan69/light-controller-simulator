@@ -5,8 +5,12 @@
 - [Architecture overview](#architecture-overview)
 - [Production IoT architecture proposal](infrastructure/production-iot-architecture.md)
 - [Project plan](plans/plan.md)
+- [Development environment specification](plans/development-environment-spec.md)
 - [Building editor specification](plans/building-editor-spec.md)
+- [Accounts and sign-in specification](plans/accounts-and-sign-in-spec.md)
+- [Multi-building and dashboard specification (implemented; validation pending)](plans/multi-building-dashboard-spec.md)
 - [Building editor technical guide](technical/building-editor.md)
+- [Development environment: setup and recovery](technical/development-environment.md)
 - [Simulated device connector](technical/simulated-device-connector.md)
 - [Changelog](CHANGELOG.md)
 - [Applications](#applications)
@@ -14,6 +18,8 @@
 - [Running the system](#running-the-system)
 - [Screenshots and demo](#screenshots-and-demo)
 - [UX design references](ux/README.md)
+- [Shell and account management UX](ux/shell/ux.md)
+- [Building dashboard UX and concepts](ux/building-dashboard/ux.md)
 - [Frontend build and tests](#frontend-build-and-tests)
 - [Quality and security](#quality-and-security)
 - [Cost-aware agent workflow](contributing/contributor-guide.md#bounded-agent-workflow)
@@ -22,13 +28,44 @@
 
 ## Architecture overview
 
-The solution has two web applications connected by shared contracts and optional MQTT telemetry. The Building Control uses a separate in-process simulator connector; it does not yet connect to physical devices.
+The solution has three web sites, three APIs and a YARP backend-for-frontend gateway connected by shared contracts and optional MQTT telemetry. The shell offers sign-in, membership-aware navigation and administrator account management. Invite-only Accounts and Auth0 OIDC sign-in are implemented. Building Control and Instrumentation validate JWTs through `Devices.Security` and enforce hierarchical per-building roles; editor and owner actions also require MFA. Building Control uses a separate in-process simulator connector; it does not yet connect to physical devices.
 
-![System architecture: browser users access the simulator and dashboard; HTTP polling and optional MQTT telemetry feed the telemetry store, which persists data in SQLite.](assets/diagrams/architecture.svg)
+```mermaid
+---
+config:
+  theme: base
+  themeVariables:
+    darkMode: true
+    primaryColor: '#1E293B'
+    primaryTextColor: '#F8FAFC'
+    primaryBorderColor: '#60A5FA'
+    lineColor: '#60A5FA'
+    edgeLabelBackground: '#1E293B'
+    textColor: '#F8FAFC'
+---
+flowchart LR
+  Browser("Local browser") -->|localhost:5080| Proxy("NGINX<br/>loopback ingress")
+  Proxy --> Gateway("YARP gateway")
+  Gateway -->|/ and /users| Shell("Shell and account management")
+  Gateway -->|/building-control/| ControlSite("Building Control site")
+  Gateway -->|/instrumentation/| InstrumentationSite("Instrumentation site")
+  Gateway -->|/api/building-control/*| Control("Building Control API")
+  Gateway -->|/api/instrumentation/*| Instrumentation("Instrumentation API")
+  Instrumentation -->|HTTP snapshot polling| Control
+  Gateway <-->|OIDC / Management API| Auth0("Auth0 tenant")
+  Gateway -->|Bearer token / account status| AccountsApi("Accounts API")
+  Gateway -->|gateway_app encrypted tickets| Database[("PostgreSQL 18+ · devices<br/>control · telemetry · accounts · gateway")]
+  AccountsApi -->|accounts_app| Database
+  Control -->|control_app| Database
+  Instrumentation -->|telemetry_app| Database
+  Control -->|authenticated| Broker("MQTT broker<br/>topic ACLs")
+  Broker -->|authenticated telemetry| Instrumentation
+  classDef default fill:#1E293B,stroke:#60A5FA,color:#F8FAFC;
+```
 
-Both web applications use shared contracts. The instrumentation service polls the simulator over HTTP and can also ingest optional MQTT telemetry; both inputs feed the telemetry store, which persists it in SQLite. The simulator separately persists saved building designs in SQLite.
+Both web applications use shared contracts. The APIs share one PostgreSQL database with separate `control`, `telemetry`, `accounts` and `gateway` schemas and least-privilege runtime roles. Application-owned primary keys use PostgreSQL UUIDv7; protocol IDs remain separate. Instrumentation polls Building Control over HTTP and can also ingest MQTT telemetry. PostgreSQL and broker data use persistent Compose volumes. Auth0 is used only for the interactive local development sign-in; the test issuer is not in the default Compose stack.
 
-The browser frontends are React applications written in strict TypeScript and use Material UI. Vite builds both into local static bundles; ASP.NET Core serves the generated files from each application's `wwwroot/dist` directory. Docker runs this frontend build before publishing either .NET application.
+The browser frontends are React applications written in strict TypeScript; the two device sites use Material UI. Vite builds all three sites into `wwwroot/dist` directories, with the shell assets in the gateway's `wwwroot/dist`. Docker copies the site assets to the gateway image, which serves them; the API projects do not serve static sites.
 
 ```mermaid
 ---
@@ -48,12 +85,16 @@ flowchart TD
   Install --> Build("npm run build<br/>strict typecheck + Vite")
   Build --> SimAssets("Simulator wwwroot/dist")
   Build --> InstAssets("Instrumentation wwwroot/dist")
-  SimAssets --> Publish("Docker .NET publish")
-  InstAssets --> Publish
-  Publish --> Sim("Simulator ASP.NET Core app")
-  Publish --> Inst("Instrumentation ASP.NET Core app")
-  Browser("Browser") --> Sim
-  Browser --> Inst
+  Build --> ShellAssets("Gateway wwwroot/dist<br/>shell")
+  SimAssets --> Gateway("Gateway image<br/>three static sites")
+  InstAssets --> Gateway
+  ShellAssets --> Gateway
+  Dotnet(".NET API + gateway source") --> Publish("Docker .NET publish")
+  Publish --> Gateway
+  Publish --> APIs("Building Control + Instrumentation APIs")
+  Browser("Browser") --> Proxy("NGINX loopback ingress")
+  Proxy --> Gateway
+  Gateway -->|API routes| APIs
   classDef default fill:#1E293B,stroke:#60A5FA,color:#F8FAFC;
 ```
 
@@ -62,36 +103,58 @@ flowchart TD
 - [Building Control](technical/building-control.md) - Interactive 3D building model, local building editor, simulated device state, scenarios, and MQTT publication.
 - [Simulated device connector](technical/simulated-device-connector.md) - In-process simulator boundary, state, activation, and limitations.
 - [Building editor](technical/building-editor.md) - Local editing, validation, API, persistence and recovery.
-- [Lighting Instrumentation](technical/building-instrumentation.md) - Live controller health, room/lighting state, events, SQLite persistence, and MQTT/HTTP transport status.
+- [Lighting Instrumentation](technical/building-instrumentation.md) - Live controller health, room/lighting state, events, PostgreSQL persistence, and MQTT/HTTP transport status.
 
 ## Directory structure
 
 ```text
 .
 |-- Dockerfile
+|-- database/
+|   |-- control/
+|   |-- telemetry/
+|   |-- accounts/
+|   `-- gateway/
+|-- deploy/
+|   |-- auth0/                Auth0 development setup and Actions
+|   |-- docker-dev-setup.sh
+|   |-- mqtt-tls-setup.sh
+|   |-- docker/
+|   |   |-- compose.yaml
+|   |   |-- compose.dev.yaml
+|   |   |-- ci/compose.test.yaml
+|   |   `-- dev/
+|   `-- kubernetes/
 |-- package.json
 |-- package-lock.json
 |-- tsconfig.json
 |-- vite.config.js
 |-- src/
-|   |-- Devices.Contracts/
-|   |-- Devices.Connectors.Simulation/
-|   |-- Devices.BuildingControl.Web/
-|   |   |-- frontend/          React, TypeScript, and simulator styles
-|   |   |-- Properties/
-|   |   `-- wwwroot/
-|   |       `-- dist/          generated by Vite before publish
-|   |       `-- vendor/
-|   `-- Devices.Instrumentation.Web/
-|       |-- Properties/
-|       |-- frontend/          React, TypeScript, and dashboard styles
-|       `-- wwwroot/
-|           `-- dist/          generated by Vite before publish
+|   |-- accounts/api/          Invite-only account administration
+|   |-- building-control/
+|   |   |-- api/               Building Control API
+|   |   `-- ui/                Simulator frontend and site assets
+|   |-- instrumentation/
+|   |   |-- api/               Instrumentation API
+|   |   `-- ui/                Instrumentation frontend and site assets
+|   |-- shell/ui/              Shell and user-management frontend
+|   |-- gateway/               OIDC BFF, YARP and static hosting
+|   `-- shared/
+|       |-- Devices.Contracts/
+|       |-- Devices.Connectors.Simulation/
+|       |-- Devices.Security/
+|       `-- frontend/          Shared account UI and localization
 |-- tests/
-|   |-- *.test.mjs            Node browser-logic and frontend model tests
-|   |-- *.component.test.jsx  React component tests
-|   |-- Devices.Simulator.Tests/
-|   `-- Devices.Instrumentation.Tests/
+|   |-- accounts/api/          Accounts and session tests
+|   |-- building-control/api/  Simulator and Building Control API tests
+|   |-- building-control/ui/   Building Control browser and component tests
+|   |-- instrumentation/api/   Instrumentation API and telemetry tests
+|   |-- instrumentation/ui/    Instrumentation browser and component tests
+|   |-- shell/ui/              Shell component tests
+|   |-- gateway/               Gateway tests
+|   |-- deployment/            Docker setup and Compose tests
+|   |-- shared/                Cross-service and tooling tests
+|   `-- test-oidc/             Test-only OIDC simulator; not used by default Compose
 `-- docs/
     |-- assets/
     |   |-- diagrams/
@@ -104,56 +167,17 @@ flowchart TD
         |-- building-control/
         |   |-- main/
         |   `-- editor/
+        |-- building-dashboard/
         `-- instrumentation/
 ```
 
-Generated `bin/`, `obj/`, and SQLite files are runtime/build artifacts and are not source documentation.
+Generated `bin/`, `obj/`, `wwwroot/dist/`, database volume contents, and local secret files are runtime/development artifacts and are not source documentation.
 
 ## Running the system
 
-```powershell
-dotnet run --project src/Devices.BuildingControl.Web/Devices.BuildingControl.Web.csproj --urls http://localhost:5080
-dotnet run --project src/Devices.Instrumentation.Web/Devices.Instrumentation.Web.csproj --urls http://localhost:5081
-```
+Follow the [development environment guide](technical/development-environment.md) for database/Auth0 credential provisioning, Auth0 application and MFA setup, first-administrator bootstrap, Compose commands and shutdown. The release-build mode uses `deploy/docker/compose.yaml`; the live-development overlay adds `compose.dev.yaml`. Both modes use PostgreSQL 18+, MQTT credentials, NGINX, the YARP gateway and the same persistent volumes. Sign in at `/auth/login?returnUrl=%2F` through the local gateway; Building Control is at `/building-control/` and Instrumentation at `/instrumentation/`. Port `5081` is retired. The single published port can be overridden. The [Kubernetes directory](../deploy/kubernetes/README.md) is a placeholder, not a deployment.
 
-Open the simulator at `http://localhost:5080/` and instrumentation at `http://localhost:5081/`.
-
-For direct local runs, generate the browser bundles first; Docker builds them automatically:
-
-```powershell
-npm ci
-npm run build
-```
-
-Alternatively, run both applications with Docker and Docker Compose:
-
-```powershell
-docker compose up --build
-```
-
-The same host ports are bound to loopback. The dashboard polls `http://simulator:8080` on the Compose network and stores SQLite data in the `telemetry-data` named volume; the simulator uses the separate `building-design-data` volume. Simulator HTTP mutations and editor access are disabled in Compose. Instrumentation APIs remain unauthenticated, and MQTT commands require a separately secured broker. Do not expose the services through proxies or non-loopback bindings; local users and processes share access. Stop the containers with `docker compose down`.
-
-```mermaid
----
-config:
-  theme: base
-  themeVariables:
-    darkMode: true
-    primaryColor: '#1E293B'
-    primaryTextColor: '#F8FAFC'
-    primaryBorderColor: '#60A5FA'
-    lineColor: '#60A5FA'
-    edgeLabelBackground: '#1E293B'
-    textColor: '#F8FAFC'
----
-flowchart LR
-  Browser("Browser") -->|5080| Simulator("Simulator container")
-  Browser -->|5081| Dashboard("Instrumentation container")
-  Dashboard -->|HTTP: simulator:8080| Simulator
-  Dashboard --> Volume[("telemetry-data volume")]
-  Simulator --> DesignVolume[("building-design-data volume")]
-  classDef default fill:#1E293B,stroke:#60A5FA,color:#F8FAFC;
-```
+The direct-host applications are not a self-contained alternative: each requires configured PostgreSQL connections and JWT validation. Building access and actions require the appropriate membership role; editor actions also require MFA. Browser sign-in is provided by the gateway and is not a direct-host authentication mechanism. Do not expose direct listeners, Compose ports, database or broker outside the local machine. Local users and processes share the environment's trust boundary; development credentials are not production secret storage.
 
 ## Screenshots and demo
 
@@ -161,7 +185,7 @@ The [root README](../README.md#screenshots-and-demo) includes screenshots of bot
 
 The GitHub Pages deployment publishes this `docs/` directory when changes are pushed to `main`. Enable **Settings > Pages > Build and deployment > Source > GitHub Actions** in the repository to activate the deployment workflow.
 
-An alternative main walkthrough and baseline screenshots can be captured with [record-demo.mjs](assets/record-demo.mjs). This helper records a different scenario from the published lighting video: it uses Floor 2's Meeting Office for presence and the sensor fault, with a baseline occupied room on Floor 1. Install the frontend dependencies with `npm ci` and use a Playwright environment supporting local module imports and `page.screencast`: import `captureBuildingLightingDemo` and call `await captureBuildingLightingDemo(page, outputDirectory)` with a visible page. The helper uses `tsx` to load TypeScript camera presets; the Integrated Browser's code runner may not support importing local modules directly. Both apps default to ports 5080 and 5081; pass `simulatorUrl` and `instrumentationUrl` in the optional third argument to use other instances. The output directory must contain writable `screenshots/` and `videos/` subdirectories. The helper resets the building and restores a baseline occupancy/fault state when it finishes; use isolated instances and databases to avoid changing other users' state. The checked-in walkthroughs, selected-floor screenshot and editor screenshot were captured separately, not by this helper.
+An alternative main walkthrough and baseline screenshots can be captured with [record-demo.mjs](assets/record-demo.mjs). This helper records a different scenario from the published lighting video: it uses Floor 2's Meeting Office for presence and the sensor fault, with a baseline occupied room on Floor 1. Install the frontend dependencies with `npm ci` and use a Playwright environment supporting local module imports and `page.screencast`: import `captureBuildingLightingDemo` and call `await captureBuildingLightingDemo(page, outputDirectory)` with a visible page. The helper uses `tsx` to load TypeScript camera presets; the Integrated Browser's code runner may not support importing local modules directly. Its defaults use the single gateway origin at `http://localhost:5080/building-control/` and `/instrumentation/`; pass `simulatorUrl` and `instrumentationUrl` in the optional third argument to use other instances. The output directory must contain writable `screenshots/` and `videos/` subdirectories. The helper resets the building and restores a baseline occupancy/fault state when it finishes; use isolated instances and databases to avoid changing other users' state. The checked-in walkthroughs, selected-floor screenshot and editor screenshot were captured separately, not by this helper.
 
 If the process or browser is terminated, cleanup may not run: check the simulator state and reset it if needed. Verify that the recording completed before publishing it; an interrupted output may be incomplete.
 
@@ -190,17 +214,20 @@ The [bounded agent workflow](contributing/contributor-guide.md#bounded-agent-wor
 
 ## Frontend build and tests
 
-Use Node.js 22.18 or later in the 22.x line, or Node.js 24.11 or later, and npm from the Node installation. CI uses Node.js 22. From the repository root, install the locked dependencies and build both applications:
+Use Node.js 22.22.2 or later in the 22.x line, 24.15.0 or later in the 24.x line, or 26 or later, and npm from the Node installation. CI uses Node.js 22. From the repository root, install the locked dependencies and build the applications:
 
 ```powershell
 npm ci
 npm run lint
 npm run test:lint
+npm run test:standalone
 npm run typecheck
 npm run build
 ```
 
-`npm run build` also runs `npm run typecheck` before bundling the simulator and instrumentation. TypeScript uses `strict: true` and emits no JavaScript; Vite writes `app.js` and `app.css` under each application's `wwwroot/dist`.
+`npm run build` also runs `npm run typecheck` before bundling the simulator, instrumentation and shell. TypeScript checks both frontend source and TypeScript tests with `strict: true` and emits no JavaScript; Vite writes `app.js` and `app.css` under each site's `wwwroot/dist` (the shell uses the gateway's directory).
+
+Run the Auth0 development setup tests with `python tests/deployment/auth0-dev-setup.test.py`. POSIX terminal-specific cases are skipped on Windows and run in Linux CI.
 
 ESLint checks frontend JavaScript and TypeScript for selected correctness, React Hooks, and JSX accessibility issues. It uses Babel's TypeScript parser rather than type-aware ESLint rules; `npm run typecheck` remains the type checker. The lint configuration tests exercise representative rules and the pinned minimatch override used to address GHSA-g3hv-75wg-m249 in the accessibility plugin. Revisit the override when the plugin supports a patched version directly.
 
@@ -214,8 +241,8 @@ npm run test:components:coverage
 The simulator component tests replace the WebGL scene because jsdom cannot render it; coverage includes that untested scene, and is distinct from the .NET CI coverage threshold. These tests do not replace browser or visual verification. Run the existing browser-side logic tests with Node's built-in test runner:
 
 ```powershell
-node --import tsx --test tests\building-access.test.mjs tests\wiring-routes.test.mjs tests\floor-view.test.mjs tests\room-state.test.mjs tests\record-demo.test.mjs tests\localization-en.test.mjs tests\building-design-view.test.mjs tests\building-editor.test.mjs tests\building-editor-ui.test.mjs tests\simulator-react-model.test.mjs
-node --import tsx --test tests\instrumentation-localization.test.mjs tests\instrumentation-react-telemetry.test.mjs
+node --import tsx --test tests\building-control\ui\building-access.test.ts tests\building-control\ui\placeable-access.test.ts tests\building-control\ui\wiring-routes.test.ts tests\building-control\ui\floor-view.test.ts tests\building-control\ui\room-state.test.ts tests\shared\record-demo.test.mjs tests\building-control\ui\localization-en.test.ts tests\building-control\ui\building-design-view.test.ts tests\building-control\ui\building-editor.test.ts tests\building-control\ui\building-editor-ui.test.ts tests\building-control\ui\simulator-react-model.test.ts
+node --import tsx --test tests\instrumentation\ui\instrumentation-localization.test.ts tests\instrumentation\ui\instrumentation-react-telemetry.test.ts
 ```
 
 See the [simulator guide](technical/building-control.md#running-and-testing) and [instrumentation guide](technical/building-instrumentation.md#running-and-testing) for application-specific commands.
@@ -228,7 +255,9 @@ dotnet format Devices.slnx --verify-no-changes --no-restore
 dotnet test Devices.slnx --no-build --no-restore
 ```
 
-The CI workflow also checks GitHub Actions files with a checksum-verified, pinned actionlint release, runs frontend lint and tests, builds both container images (including the npm frontend build), and smoke-tests HTTP telemetry and SQLite persistence with Docker Compose. Actionlint's optional shellcheck and pyflakes integrations are not enabled.
+The PostgreSQL persistence tests require isolated PostgreSQL 18 test databases and connection-string environment variables; never point them at development data. Accounts/Gateway tests use separate runtime and migration-role connections and an isolated `devices_accounts_test_*` database. See the [contributor guide](contributing/contributor-guide.md#working-on-code-changes) for names and isolation requirements.
+
+The CI workflow also checks GitHub Actions files with a checksum-verified, pinned actionlint release, runs frontend lint and tests, builds both container images (including the npm frontend build), and smoke-tests the BFF through the test-only OIDC issuer, first-administrator bootstrap and PKCE sign-in. It creates a building in the initially empty catalog and checks owner-authorized, building-scoped HTTP and MQTT telemetry with Docker Compose. Its service-recreation check primes Instrumentation's temporary membership cache and leaves MQTT running, so it does not isolate database recovery from retained broker state. Actionlint's optional shellcheck and pyflakes integrations are not enabled.
 
 ## Documentation map
 
@@ -238,10 +267,14 @@ The CI workflow also checks GitHub Actions files with a checksum-verified, pinne
 | [Simulated device connector](technical/simulated-device-connector.md) | Connector contracts, in-process state, activation and limitations |
 | [Building editor](technical/building-editor.md) | Editing, validation, editor API, persistence and recovery |
 | [Building Instrumentation](technical/building-instrumentation.md) | Lighting dashboard design, telemetry flow, persistence, stale/offline behavior, source map |
+| [Development environment](technical/development-environment.md) | Compose setup, local access, release-build and live-development modes, PostgreSQL backup and restore limitations |
 | [Production IoT architecture proposal](infrastructure/production-iot-architecture.md) | Proposed AWS and Azure deployments, user accounts and sign-in, IoT integration, phased scaling approach and security |
 | [UX design references](ux/README.md) | Shared design baseline, app-specific design guides, and desktop and mobile references |
 | [Project plan](plans/plan.md) | Goals, delivery phases, implementation decisions, acceptance criteria |
+| [Development environment specification](plans/development-environment-spec.md) | Requirements and remaining validation for the local Compose environment; see the [implementation guide](technical/development-environment.md) for current behavior |
 | [Building editor specification](plans/building-editor-spec.md) | Current editor workflow, validation, storage, access limits, and remaining gaps |
+| [Accounts and sign-in specification](plans/accounts-and-sign-in-spec.md) | Accounts API, Auth0 sign-in, session security and audit behavior; implementation status and later phases |
+| [Multi-building and dashboard specification](plans/multi-building-dashboard-spec.md) | Building-scoped runtime, membership, invitations and implemented map dashboard; remaining validation |
 | [Changelog](CHANGELOG.md) | Project history, recorded commits, and upcoming changes |
 | [Contributor Guide](contributing/contributor-guide.md) | Cost-aware scoped agent workflow, diff-first review, shared evidence, code coverage, testing, and security review |
 | [Branch Protection Configuration](contributing/branch-protection.md) | CI/CD enforcement, GitHub status checks, Codecov setup |

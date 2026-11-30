@@ -1,0 +1,114 @@
+using Devices.Security;
+
+/// <summary>Requests a building invitation for an email address and role.</summary>
+public sealed record CreateBuildingInvitationRequest(string? Email, string? Role);
+
+public static class BuildingInvitationEndpoints
+{
+    public static void MapBuildingInvitationEndpoints(this WebApplication app)
+    {
+        app.MapGet("/api/buildings/{buildingId:guid}/invitations",
+                (Guid buildingId, int? offset, int? limit, HttpContext context, BuildingInvitationStore store) =>
+                {
+                    context.Response.Headers.CacheControl = "no-store";
+                    var owner = BuildingAuthorizationContext.GetUserAccountId(context);
+                    return owner is null ? Results.Forbid() :
+                        Results.Ok(store.ListForOwner(buildingId, owner.Value,
+                            Math.Max(0, offset ?? 0), Math.Clamp(limit ?? 50, 1, 100)));
+                })
+            .RequireBuildingAccess(BuildingRole.Owner)
+            .WithName("ListBuildingInvitations")
+            .WithSummary("List pending building invitations.");
+
+        app.MapPost("/api/buildings/{buildingId:guid}/invitations",
+                (Guid buildingId, CreateBuildingInvitationRequest request, HttpContext context,
+                    BuildingInvitationStore store) =>
+                {
+                    var owner = BuildingAuthorizationContext.GetUserAccountId(context);
+                    if (owner is null) return Results.Forbid();
+                    if (!TryNormalizeEmail(request.Email, out var email) ||
+                        !BuildingMembershipEndpoints.TryParseRole(request.Role, out var role))
+                        return Results.Problem(statusCode: StatusCodes.Status400BadRequest,
+                            title: "Invalid invitation", detail: "Provide a valid email address and building role.");
+                    return store.Create(buildingId, owner.Value, email, role,
+                        ControlAuditEvent.From(context, "building.invitation.created", "building_invitation", null)) switch
+                    {
+                        BuildingInvitationCreateStatus.Created or BuildingInvitationCreateStatus.Duplicate => Results.Accepted(),
+                        BuildingInvitationCreateStatus.RateLimited => Results.Problem(
+                            statusCode: StatusCodes.Status429TooManyRequests, title: "Invitation limit reached"),
+                        BuildingInvitationCreateStatus.NotAuthorized => Results.NotFound(),
+                        _ => throw new InvalidOperationException("Invalid invitation creation status.")
+                    };
+                })
+            .RequireBuildingAccess(BuildingRole.Owner)
+            .WithName("CreateBuildingInvitation")
+            .WithSummary("Invite an email address to a building.");
+
+        app.MapDelete("/api/buildings/{buildingId:guid}/invitations/{invitationId:guid}",
+                (Guid buildingId, Guid invitationId, HttpContext context, BuildingInvitationStore store) =>
+                {
+                    var owner = BuildingAuthorizationContext.GetUserAccountId(context);
+                    if (owner is null) return Results.Forbid();
+                    if (invitationId == Guid.Empty) return Results.NotFound();
+                    return ChangeResult(store.Revoke(buildingId, invitationId, owner.Value,
+                        ControlAuditEvent.From(context, "building.invitation.revoked", "building_invitation",
+                            invitationId.ToString("D"))));
+                })
+            .RequireBuildingAccess(BuildingRole.Owner)
+            .WithName("RevokeBuildingInvitation")
+            .WithSummary("Revoke a pending building invitation.");
+
+        app.MapGet("/api/invitations", (int? offset, int? limit, HttpContext context, BuildingInvitationStore store) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return TryReadIdentity(context, out _, out var email)
+                ? Results.Ok(store.ListForInvitee(email, true, Math.Max(0, offset ?? 0), Math.Clamp(limit ?? 50, 1, 100)))
+                : Results.Forbid();
+        }).RequireAuthorization().WithName("ListMyBuildingInvitations")
+            .WithSummary("List invitations matching the caller's verified email.");
+
+        app.MapPost("/api/invitations/{invitationId:guid}/accept",
+                (Guid invitationId, HttpContext context, BuildingInvitationStore store) =>
+                    Respond(invitationId, context, store, true))
+            .RequireAuthorization().WithName("AcceptBuildingInvitation")
+            .WithSummary("Accept a pending invitation for the caller's verified email.");
+
+        app.MapPost("/api/invitations/{invitationId:guid}/decline",
+                (Guid invitationId, HttpContext context, BuildingInvitationStore store) =>
+                    Respond(invitationId, context, store, false))
+            .RequireAuthorization().WithName("DeclineBuildingInvitation")
+            .WithSummary("Decline a pending invitation for the caller's verified email.");
+    }
+
+    private static IResult Respond(Guid invitationId, HttpContext context, BuildingInvitationStore store, bool accept)
+    {
+        if (!TryReadIdentity(context, out var userId, out var email)) return Results.Forbid();
+        if (invitationId == Guid.Empty) return Results.NotFound();
+        return ChangeResult(store.Respond(invitationId, userId, email, true, accept,
+            ControlAuditEvent.From(context, accept ? "building.invitation.accepted" : "building.invitation.declined",
+                "building_invitation", invitationId.ToString("D"))));
+    }
+
+    private static IResult ChangeResult(BuildingInvitationChangeStatus status) => status switch
+    {
+        BuildingInvitationChangeStatus.Changed => Results.NoContent(),
+        BuildingInvitationChangeStatus.Unavailable or BuildingInvitationChangeStatus.NotAuthorized => Results.NotFound(),
+        _ => throw new InvalidOperationException("Invalid invitation change status.")
+    };
+
+    private static bool TryReadIdentity(HttpContext context, out Guid userId, out string email)
+    {
+        email = string.Empty;
+        return VerifiedInvitationIdentity.TryRead(context.User, out userId, out var claimEmail) &&
+            TryNormalizeEmail(claimEmail, out email);
+    }
+
+    private static bool TryNormalizeEmail(string? value, out string email)
+    {
+        email = string.Empty;
+        if (value is null) return false;
+        try { email = BuildingInvitationStore.NormalizeEmail(value); return true; }
+        catch (ArgumentException) { return false; }
+    }
+
+}

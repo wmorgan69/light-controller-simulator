@@ -3,23 +3,26 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": "^22.18.0 || >=24.11.0"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
-    "lint": "eslint src/Devices.BuildingControl.Web/frontend src/Devices.Instrumentation.Web/frontend --max-warnings 0",
-    "test:lint": "node --test tests/lint-config.test.mjs",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.tests.json",
+    "lint": "eslint src/building-control/ui/frontend src/instrumentation/ui/frontend src/shell/ui/frontend src/shared/frontend --max-warnings 0",
+    "test:lint": "node --test tests/shared/lint-config.test.mjs",
+    "test:standalone": "node --test tests/gateway/auth-controls.test.mjs tests/test-oidc/logout-uri.test.mts tests/test-oidc/account-id-action.test.mts tests/test-oidc/mfa-action.test.mts",
     "test:components": "vitest run",
     "test:components:coverage": "vitest run --coverage",
-    "build": "npm run typecheck && npm run build:simulator && npm run build:instrumentation",
+    "build": "npm run typecheck && npm run build:simulator && npm run build:instrumentation && npm run build:shell",
     "build:simulator": "vite build --mode simulator",
-    "build:instrumentation": "vite build --mode instrumentation"
+    "build:instrumentation": "vite build --mode instrumentation",
+    "build:shell": "vite build --mode shell"
   },
   "dependencies": {
     "@emotion/react": "11.14.0",
     "@emotion/styled": "11.14.1",
     "@mui/icons-material": "9.6.0",
     "@mui/material": "9.6.0",
+    "cesium": "1.147.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "three": "0.187.0"
@@ -31,6 +34,8 @@
     "@babel/preset-typescript": "8.0.7",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",
+    "@types/jsdom": "30.0.0",
+    "@types/node": "22.20.7",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@types/three": "0.187.0",
@@ -42,6 +47,7 @@
     "tsx": "4.23.15",
     "typescript": "7.0.2",
     "vite": "8.3.8",
+    "vite-plugin-cesium": "1.2.23",
     "vitest": "4.1.12"
   },
   "overrides": {

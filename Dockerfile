@@ -2,24 +2,48 @@ FROM node:22-bookworm-slim AS frontend-build
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN npm ci
-COPY tsconfig.json vite.config.js ./
+COPY tsconfig.json tsconfig.tests.json vite.config.js ./
 COPY src/ src/
+COPY tests/ tests/
 RUN npm run build
 
 FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /src
 COPY src/ src/
-COPY --from=frontend-build /src/src/Devices.BuildingControl.Web/wwwroot/dist/ src/Devices.BuildingControl.Web/wwwroot/dist/
-COPY --from=frontend-build /src/src/Devices.Instrumentation.Web/wwwroot/dist/ src/Devices.Instrumentation.Web/wwwroot/dist/
-RUN dotnet publish src/Devices.BuildingControl.Web/Devices.BuildingControl.Web.csproj -c Release -o /out/simulator \
-    && dotnet publish src/Devices.Instrumentation.Web/Devices.Instrumentation.Web.csproj -c Release -o /out/instrumentation
+COPY database/ database/
+COPY --from=frontend-build /src/src/gateway/wwwroot/dist/ src/gateway/wwwroot/dist/
+RUN dotnet publish src/building-control/api/Devices.BuildingControl.Web.csproj -c Release -o /out/simulator \
+    && dotnet publish src/instrumentation/api/Devices.Instrumentation.Web.csproj -c Release -o /out/instrumentation \
+    && dotnet publish src/accounts/api/Devices.Accounts.Api.csproj -c Release -o /out/accounts \
+    && dotnet publish src/gateway/Devices.Gateway.csproj -c Release -o /out/gateway
+
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS development
+WORKDIR /workspace
 
 FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS simulator
 WORKDIR /app
 COPY --from=build /out/simulator/ .
-ENTRYPOINT ["dotnet", "Devices.BuildingControl.Web.dll"]
+ENTRYPOINT ["dotnet", "Devices.BuildingControl.Api.dll"]
 
 FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS instrumentation
 WORKDIR /app
 COPY --from=build /out/instrumentation/ .
-ENTRYPOINT ["dotnet", "Devices.Instrumentation.Web.dll"]
+ENTRYPOINT ["dotnet", "Devices.Instrumentation.Api.dll"]
+
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS gateway
+WORKDIR /app
+COPY --from=build /out/gateway/ .
+COPY --from=frontend-build /src/src/building-control/ui/wwwroot/ ./sites/building-control/
+COPY --from=frontend-build /src/src/instrumentation/ui/wwwroot/ ./sites/instrumentation/
+ENV Sites__BuildingControl=/app/sites/building-control \
+    Sites__Instrumentation=/app/sites/instrumentation
+ENTRYPOINT ["dotnet", "Devices.Gateway.dll"]
+
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS accounts
+WORKDIR /app
+COPY --from=build /out/accounts/ .
+ENTRYPOINT ["dotnet", "Devices.Accounts.Api.dll"]
+
+FROM nginx:1.28-alpine AS proxy
+COPY deploy/docker/dev/nginx-check.sh /docker-entrypoint.d/15-check-development.sh
+RUN chmod 755 /docker-entrypoint.d/15-check-development.sh

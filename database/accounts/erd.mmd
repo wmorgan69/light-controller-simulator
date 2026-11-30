@@ -1,0 +1,62 @@
+%% Accounts schema version 1.
+%%{init: {'theme':'base','themeVariables':{'primaryColor':'#1E293B','primaryTextColor':'#F8FAFC','primaryBorderColor':'#60A5FA','lineColor':'#60A5FA','secondaryColor':'#1E293B','tertiaryColor':'#1E293B','textColor':'#F8FAFC','attributeBackgroundColorOdd':'#1E293B','attributeBackgroundColorEven':'#27364D'},'themeCSS':'.row-rect-odd path[stroke=none] { fill: #1E293B !important; } .row-rect-even path[stroke=none] { fill: #27364D !important; }'}}%%
+erDiagram
+    USER_ACCOUNT ||--o{ USER_IDENTITY : has
+    USER_ACCOUNT ||--o{ SESSION_REVOCATION : requests
+
+    SCHEMA_VERSION {
+        uuid id PK "UUIDv7"
+        smallint singleton_key UK "Always 1"
+        integer version
+        timestamptz applied_at
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    USER_ACCOUNT {
+        uuid id PK "UUIDv7"
+        text name
+        text email "Unique case-insensitively"
+        boolean email_verified
+        text status "invited, active, or disabled"
+        timestamptz last_login_at "Optional"
+        timestamptz invitation_email_sent_at "Optional"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    USER_IDENTITY {
+        uuid id PK "UUIDv7"
+        uuid user_account_id FK
+        text issuer "Unique with subject"
+        text subject "Unique with issuer"
+        timestamptz last_login_at "Optional"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    SESSION_REVOCATION {
+        uuid id PK "UUIDv7"
+        uuid user_account_id FK
+        text status "pending or completed"
+        integer attempt_count
+        timestamptz next_attempt_at
+        text last_error "Optional"
+        timestamptz completed_at "Optional"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    AUDIT_EVENT {
+        uuid id PK "UUIDv7"
+        timestamptz occurred_at
+        uuid actor_user_id "Optional; no foreign key"
+        text actor_subject
+        text action
+        text target_type
+        text target_id "Optional"
+        text outcome
+        text correlation_id
+        timestamptz created_at
+        timestamptz updated_at
+    }

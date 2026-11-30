@@ -17,7 +17,7 @@
 
 ## Purpose
 
-Building Control starts with a four-floor office building and provides simulated device state that can be changed through HTTP or MQTT. A local editor can save a different building design. The heading identifies the application, with **Connection: Simulated** underneath; this identifies the configured connector, not its health or MQTT transport status. It uses an in-process simulator connector; it does not connect to physical devices. It remains intended for local use, IoT protocol experiments, and testing the separate instrumentation dashboard.
+Building Control provides simulated device state that can be changed through HTTP or MQTT. A fresh building catalog starts empty; new buildings start with a four-floor office design, which a local editor can change. The heading identifies the application, with **Connection: Simulated** underneath; this identifies the configured connector, not its health or MQTT transport status. It uses an in-process simulator connector; it does not connect to physical devices. It remains intended for local use, IoT protocol experiments, and testing the separate instrumentation dashboard.
 
 ## Design
 
@@ -36,7 +36,7 @@ The [building editor technical guide](building-editor.md) covers operation and i
 
 ![Building model: the building has four floors; Floor 1 contains a controller, Open Workspace with six strips, and Reception Office and Support Office with one strip each.](../assets/diagrams/building-control-model.svg)
 
-The initial, seeded design has one controller and one sensor per room:
+The initial design template has one controller and one sensor per room:
 
 - 4 controllers
 - 9 rooms and 9 presence sensors
@@ -48,17 +48,17 @@ The initial, seeded design has one controller and one sensor per room:
 
 ![Floor layouts and named rooms on all four floors, with their light-strip counts.](../assets/diagrams/building-control-floors.svg)
 
-Stable IDs are created in [Ids.cs](../../src/Devices.Contracts/Ids.cs):
+Stable IDs are created in [Ids.cs](../../src/shared/Devices.Contracts/Ids.cs):
 
 - Controller: `controller-floor-{n}`
 - Room: `floor-{n}-{room}`
 - Sensor: `sensor-floor-{n}-{room}`
 - Light: `light-floor-{n}-{room}-{index}`
 
-The seed preserves these existing IDs, names and strips. Room state carries an explicit `sensorId`; older state without it uses the legacy ID derived from floor and room key. Edited designs can use other stable IDs. IDs removed from a saved design are retired and cannot be reused. Runtime presence, faults and lights are in memory, not persisted across simulator restart.
+The template preserves these existing IDs, names and strips. Room state carries an explicit `sensorId`; older state without it uses the legacy ID derived from floor and room key. Edited designs can use other stable IDs. IDs removed from a saved design are retired and cannot be reused. Runtime presence, faults and lights are in memory, not persisted across simulator restart.
 
 Room names are display names in HTTP and MQTT state; seeded IDs retain their existing `main`, `office-a` and `office-b` keys. Stored telemetry history may show previous names.
-The model's English room names are embedded from [RoomNames.resx](../../src/Devices.Contracts/RoomNames.resx). They are independent of the server's UI culture so the shared HTTP and MQTT state remains consistent.
+The model's English room names are embedded from [RoomNames.resx](../../src/shared/Devices.Contracts/RoomNames.resx). They are independent of the server's UI culture so the shared HTTP and MQTT state remains consistent.
 
 ## Runtime architecture
 
@@ -68,10 +68,14 @@ The model's English room names are embedded from [RoomNames.resx](../../src/Devi
 
 The web project depends on `IBuildingDeviceConnector` for reads and design activation, and on `ISimulatedDeviceConnector` for simulated sensor, fault, scenario and MQTT commands. Dependency injection resolves both interfaces to one `BuildingSimulator` in the separate `Devices.Connectors.Simulation` project, so reads, activation, mutations and MQTT share the same state. The [connector guide](simulated-device-connector.md) describes the boundary and its limitations. The simulator-specific operations are not a physical-device contract; real connectors, production identity, durable device state and cloud IoT integration remain unimplemented.
 
+Building Control loads one independent runtime for each catalog building. `BuildingControl:MaxBuildings` bounds the process and defaults to 10; startup fails if the catalog exceeds the configured limit. Each building has its own simulator, design store/editor, controller identities, revisions, cleanup state and PostgreSQL advisory lease. Instrumentation discovers IDs through a restricted machine endpoint and the shell carries the selected building ID into each site.
+
 ## User interactions
 
 The Building list sits beside the 3D view on desktop; on narrow screens, **Open building navigation** opens a drawer with the same floor and scenario controls. Selecting a floor closes the drawer. It shows each floor's controller status, occupied-room count, and the current selection, with scenario controls below the floors. An icon marks faulted controllers, and the occupancy count reflects room presence. The controller view refreshes every five seconds as well as after local mutations.
 On narrow screens the camera widens its view to keep the floor visible; on wider screens the selected-floor view is slightly farther out. The preset updates across the breakpoint unless the camera has been moved manually.
+
+Choose a building from the signed-in shell selector before opening either site. The list includes only buildings where the user is a member. The selected UUID is carried in the `buildingId` query parameter and scopes every site API call. If the ID is missing, malformed or no longer available, the site asks the user to return to the shell rather than silently switching buildings.
 
 ![Navigation flow: the Building floor list selects either a floor and its main room or the full building overview. Selecting a floor in the overview opens that floor; selecting a room opens its controls.](../assets/diagrams/building-control-navigation.svg)
 
@@ -92,13 +96,13 @@ On narrow screens the camera widens its view to keep the floor visible; on wider
 - **Building status** summarizes activation and flags pending or failed controller cleanup. Expand its details for saved and running revisions and cleanup counts; these counts describe controller cleanup, not unsaved editor changes.
 - **3D view failure** reports renderer or scene errors and offers a retry. The live status panel's accessible controls remain available for floor selection, sensor actions, and fault management when WebGL is unavailable.
 
-The browser UI is a strict TypeScript React application using Material UI. `frontend/main.tsx` mounts the app; `SimulatorApp.tsx` owns page state and controls, `BuildingEditor.tsx` implements the editor interface, and `SceneCanvas.tsx` owns the Three.js renderer and disposes its resources on unmount. The editor, access, localization, view-model, geometry and scene helpers are TypeScript modules under `frontend/`. The renderer, OrbitControls and geometry helpers use the same locally bundled Three.js package, without a CDN. `wwwroot/index.html` loads `/dist/app.js` and `/dist/app.css`, generated by the root Vite build. The [frontend build and test commands](../README.md#frontend-build-and-tests) cover local setup; Docker runs the same build before .NET publish.
+The browser UI is a strict TypeScript React application using Material UI. `frontend/main.tsx` loads the shared account and building-access boundaries before mounting the app; `SimulatorApp.tsx` owns page state and controls, `BuildingEditor.tsx` implements the editor interface, and `SceneCanvas.tsx` owns the Three.js renderer and disposes its resources on unmount. The editor, access, localization, view-model, geometry and scene helpers are TypeScript modules under `frontend/`. The renderer, OrbitControls and geometry helpers use the same locally bundled Three.js package, without a CDN. `wwwroot/index.html` loads the site bundle under `/building-control/dist/`; Vite generates it with the `/building-control/` base path. The gateway serves these static files separately from the API process. The [frontend build and test commands](../README.md#frontend-build-and-tests) cover local setup; Docker builds the sites before publishing the APIs and gateway.
 
 Build the React bundle rather than loading TypeScript source files directly.
 
 Before the app mounts, the page displays an initialization message with reload guidance; a separate message explains that JavaScript is required when scripting is disabled.
 
-Browser interface text is in [localization.en.ts](../../src/Devices.BuildingControl.Web/frontend/shared/localization.en.ts). React components use these resources directly; the HTML title retains an English fallback. Only English is provided; there is no language selector or automatic culture negotiation.
+Browser interface text is in [localization.en.ts](../../src/building-control/ui/frontend/shared/localization.en.ts); shared account text is in the [shared resource](../../src/shared/frontend/localization.en.ts). React components use these resources directly; the HTML title retains an English fallback. Only English is provided; there is no language selector or automatic culture negotiation.
 
 ![Access flow: a room connects through an open doorway and rear walkway to a stair landing and the adjacent floor.](../assets/diagrams/building-control-access.svg)
 
@@ -106,49 +110,64 @@ Browser interface text is in [localization.en.ts](../../src/Devices.BuildingCont
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| `GET` | `/api/controllers` | List controller states |
-| `GET` | `/api/controller-snapshot` | Authoritative active design revision and controller membership |
-| `GET` | `/api/building-view` | Active design and current controllers, returned together |
-| `GET` | `/api/building-design-status` | Saved and running revisions, activation status, and cleanup counts |
-| `GET` | `/api/capabilities` | Non-cached `mutationsAllowed` and `editorAllowed` flags for this request |
-| `GET` | `/api/controllers/{controllerId}` | Get one controller |
-| `GET` | `/api/status` | MQTT and HTTP transport status |
-| `POST` | `/api/rooms/{roomId}/sensor/trigger` | Trigger a room sensor |
-| `POST` | `/api/rooms/{roomId}/sensor/reset` | Reset presence and room lights |
-| `POST` | `/api/devices/{deviceId}/faults` | Add sensor, strip, or controller fault |
-| `DELETE` | `/api/devices/{deviceId}/faults/{faultId}` | Clear a fault |
-| `POST` | `/api/scenarios/reset` | Reset the full building |
-| `POST` | `/api/scenarios/occupancy` | Randomize 1–2 occupied rooms per floor, up to the number available |
+| `GET` | `/api/buildings` | List the signed-in user's buildings, including IDs, names, locations and roles; machine tokens are denied. |
+| `GET` | `/api/buildings/{buildingId}` | Get one accessible building's ID, name and optional location. |
+| `PUT` | `/api/buildings/{buildingId}` | Update name and optional paired coordinates; requires editor or owner membership and MFA. |
+| `GET` | `/api/buildings/{buildingId}/access` | Get the caller's role for Instrumentation's access check. |
+| `GET` / `PUT` / `DELETE` | `/api/buildings/{buildingId}/members` and `/members/{userAccountId}` | Owner-only member listing, role changes and removal; owner MFA required. |
+| `DELETE` | `/api/buildings/{buildingId}/membership` | Leave a building, unless the caller is its last owner. |
+| `GET` / `POST` / `DELETE` | `/api/buildings/{buildingId}/invitations` and `/invitations/{invitationId}` | Owner-only pending invitation listing, creation and revocation; owner MFA required. |
+| `GET` / `POST` | `/api/invitations` and `/api/invitations/{invitationId}/accept` or `/decline` | List or respond to invitations for the caller's verified email; no prior membership required. |
+| `POST` | `/api/buildings` | Create a building with optional paired WGS84 coordinates; requires `buildings:create`. Names containing NUL are rejected with `400`. Creator identity is resolved from the authenticated account, never the request body. |
+| `GET` | `/api/buildings/discovery` | Machine-only, ID-only building discovery for the Instrumentation poller (`simulator:read`). |
+| `GET` | `/api/buildings/{buildingId}/controller-snapshot` | Authoritative active design revision and controller membership; the only machine snapshot route. |
+| `GET` | `/api/buildings/{buildingId}/controllers`, `/controllers/{controllerId}` | List controllers or get one controller. |
+| `GET` | `/api/buildings/{buildingId}/building-view` | Active design and current controllers, returned together. |
+| `GET` | `/api/buildings/{buildingId}/building-design-status` | Saved and running revisions, activation status, and cleanup counts. |
+| `GET` | `/api/buildings/{buildingId}/capabilities` | Non-cached role and `mutationsAllowed`, `editorAllowed` and `ownerAllowed` flags for this request. |
+| `GET` | `/api/buildings/{buildingId}/status` | MQTT and HTTP transport status. |
+| `POST` | `/api/buildings/{buildingId}/rooms/{roomId}/sensor/trigger`, `/sensor/reset` | Trigger or reset a room sensor. |
+| `POST` / `DELETE` | `/api/buildings/{buildingId}/devices/{deviceId}/faults` and `/faults/{faultId}` | Add or clear sensor, strip, or controller faults. |
+| `POST` | `/api/buildings/{buildingId}/scenarios/reset`, `/scenarios/occupancy` | Reset the building or randomize 1–2 occupied rooms per floor. |
 
-The snapshot is `{ "revision": number, "controllers": [...] }`. Instrumentation polls it, rejects stale revisions or changed membership at the same revision, persists removed-controller tombstones, and retains event history. Only a `404` falls back to the legacy `/api/controllers` list. See [instrumentation persistence](building-instrumentation.md#persistence).
+All simulator and editor routes are building-scoped; an unknown building or a building where the user is not a member returns `404`. A member with an insufficient role receives `403`. These are API-local routes. Through the gateway, use `/api/building-control/` before each route (for example, `/api/building-control/buildings/{buildingId}/controllers`); browser calls use this prefix automatically. Direct API callers retain the `/api/*` paths. The API process does not serve the site files. There is no unscoped HTTP compatibility route or legacy polling fallback.
+
+Building detail updates accept `{ "name": "...", "latitude": null, "longitude": null, "detailsRevision": "1" }`; coordinates must both be absent or both be finite WGS84 values within latitude `[-90, 90]` and longitude `[-180, 180]`. Names are trimmed, nonblank, at most 200 characters and cannot contain NUL. The required positive decimal-string revision is supplied by building list, detail, creation and update responses. The update rechecks membership and the revision under the building lock, then persists the change, incremented revision and audit event in one transaction. A stale revision returns `409` with problem type `urn:devices:problem:building-details-conflict`; no update or audit is committed. If the commit outcome is uncertain, the API reports `503` and stops for recovery.
+
+To settle an uncertain update, an editor or owner with MFA can call `POST /api/buildings/{buildingId}/details/reconcile` with `{ "detailsRevision": "1" }` from that attempt. Under the building lock, it advances the revision if still current, or leaves an already-advanced revision unchanged, and returns current details. A revision newer than the stored revision returns `409` without fencing. A late update with a fenced revision cannot take effect after reconciliation. The dashboard records pending revisions in browser storage before sending saves and invokes this action only when the user explicitly checks current details, replacing any open draft for review; it does not automatically retry the update. Markers contain a hash of the building ID, a random attempt ID and the revision, not draft details. Hashes are deterministic, not confidentiality or account isolation: other users or scripts sharing the origin can inspect them and test known building IDs. They survive reloads and tabs on the same origin, but clearing site data or switching browsers, devices or origins removes this safeguard.
+
+Invitation creation accepts `{ "email": "...", "role": "viewer" }` (also `operator`, `editor` or `owner`) and returns `202` for both new and duplicate pending invitations without disclosing account existence. It returns `429` after 20 pending invitations per building or 50 new invitations per owner in 24 hours. Invitations expire after seven days. The user-scoped routes reject machine tokens and require trusted, verified email and local account ID claims; mismatched, expired, revoked or already answered invitations return `404`. Lists accept bounded `offset` and `limit` parameters. Acceptance and membership creation are transactional. Examples are in [`BuildingEditor.http`](../../src/building-control/api/Editor/BuildingEditor.http).
+
+The snapshot is `{ "revision": number, "controllers": [...] }`. Instrumentation polls each discovered building, rejects stale revisions or changed membership at the same revision, persists per-building removed-controller tombstones, and retains event history. See [instrumentation persistence](building-instrumentation.md#persistence).
 
 The read-only design status returns `savedRevision`, `runningRevision`, `activationStatus`, `pendingCleanup`, `failedCleanup`, and `completedCleanup`. The simulator header polls it every five seconds after each response and shows an unavailable state if the request fails. When the running revision changes, the simulator refreshes its building view and controls; a failed refresh is reported and retried on the next poll. This endpoint remains available when editor access is disabled.
 
-The [manual HTTP examples](../../src/Devices.BuildingControl.Web/Editor/BuildingEditor.http) exercise these endpoints and the editor API. **The save example replaces design data**; use an isolated simulator database.
+The [manual HTTP examples](../../src/building-control/api/Editor/BuildingEditor.http) exercise these endpoints and the editor API. **The save example replaces design data**; use an isolated simulator database.
 
 ## Building editor
 
 The editor offers an SVG plan and forms for building dimensions, floors, rooms, doors, controllers, sensors, lights and logical connections. Unsaved edits stay in the open browser session; the editor provides session undo/redo and JSON export, and can save, retry work or leave. Leaving with unsaved edits prompts for confirmation. A revision conflict stops writes; local edits can be exported or the current server state adopted.
 
-The toolbar's right-aligned desktop **Building menu** contains **Edit building**; on narrow screens its overflow trigger is named **Open building menu** and remains opposite the navigation hamburger. The item is disabled until server-backed editor access is confirmed, with an access explanation next to the trigger and in the menu. Floor and scenario controls remain available through the navigation drawer on narrow screens. Opening the editor closes the menu and moves keyboard focus to its heading. Escape closes the menu, and returning from the editor moves focus to the menu trigger even if access became unavailable.
+The toolbar's right-aligned desktop **Building menu** contains **Edit building**; on narrow screens its overflow trigger is named **Open building menu** and remains opposite the navigation hamburger. The item is disabled until server-backed editor access is confirmed, with an access explanation next to the trigger and in the menu. Editing requires at least the building's editor role and MFA. Floor and scenario controls remain available through the navigation drawer on narrow screens. Opening the editor closes the menu and moves keyboard focus to its heading. Escape closes the menu, and returning from the editor moves focus to the menu trigger even if access became unavailable.
 
-Editor endpoints are available **only** in the Development environment on a directly connected loopback server and client. Every configured listening address and the request host must be loopback; the request scheme and port must match a listener. Forwarding headers are rejected. Mutations require a same-origin `Origin`; GET/HEAD may omit it. No authentication is provided. Non-loopback listeners, proxies, and the supplied Compose deployment cannot use the editor.
+All API routes require a validated JWT except `/health/live`. User reads require at least the building's viewer role, simulator mutations require operator, and editor routes require editor plus an `amr` claim containing `mfa`. Owner actions also require MFA. A privileged action without MFA returns `403` with problem type `urn:devices:problem:mfa-required`; the site offers interactive verification and the user must retry the action. Building creation instead requires `buildings:create` and assigns the creator the owner role. The Instrumentation machine client uses `simulator:read` only for discovery and the controller snapshot; it cannot access user or mutation routes. Browser requests use the gateway's authenticated session, which forwards the access token; direct API callers must supply their own token. See the [accounts and sign-in specification](../plans/accounts-and-sign-in-spec.md#building-access-phases-7-8) and [development environment guide](development-environment.md#local-access-and-limitations).
 
-**Deployment warning:** other simulator API mutations reject forwarding headers, non-loopback Host values, cross-origin or malformed `Origin` headers, and `Sec-Fetch-Site` values other than `same-origin`. Originless command-line requests are allowed. These checks do not authenticate callers or verify the TCP peer; they rely on loopback-bound deployment. `Simulator:AllowHttpMutations` defaults to `true`; Compose sets it to `false`, disabling HTTP simulator controls as well as editor access while retaining read-only viewing and telemetry. This also blocks mutations from Compose-network peers. The browser checks `/api/capabilities` periodically, reports view-only or unavailable access, and disables mutation controls until access is confirmed. These UI flags are not authorization; the server checks every mutation. MQTT commands are separate and require a trusted broker with its own access controls. Compose publishes both application ports on `127.0.0.1`; instrumentation APIs remain unauthenticated. Do not expose these services through proxies or non-loopback bindings. Local users and processes share access.
+**Deployment warning:** the gateway and each API independently enforce authentication and authorization; a localhost listener or the NGINX-to-gateway ingress credential does not grant API access. The gateway strips client-supplied authorization and forwarding headers before attaching the signed-in user's access token. NGINX also adds `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY` to both sites. PostgreSQL, MQTT and application ports are not host-published; NGINX ports bind to `127.0.0.1`. MQTT uses separate control and telemetry credentials with topic ACLs. Development credentials are not production secret storage. Do not expose these services through tunnels, non-loopback bindings or another proxy.
 
 | Method | Editor endpoint | Request / result |
 |---|---|---|
-| `GET` | `/api/building-editor` | Saved `design`, `activeDesign`, `editRevision`, `activationStatus`, and `cleanup` |
-| `POST` | `/api/building-editor/save` | `{ "expectedRevision": n, "design": {...} }`; saves, attempts activation, returns state |
-| `POST` | `/api/building-editor/retry` | Retries activation |
-| `POST` | `/api/building-editor/retry-cleanup` | Requests cleanup retry, returns `202` |
+| `GET` | `/api/buildings/{buildingId}/building-editor` | Saved `design`, `activeDesign`, `editRevision`, `activationStatus`, and `cleanup` |
+| `GET` | `/api/buildings/{buildingId}/building-editor/default-design` | Read the seed template without changing the saved building |
+| `POST` | `/api/buildings/{buildingId}/building-editor/save` | `{ "expectedRevision": n, "design": {...} }`; saves, attempts activation, returns state |
+| `POST` | `/api/buildings/{buildingId}/building-editor/retry` | Retries activation |
+| `POST` | `/api/buildings/{buildingId}/building-editor/retry-cleanup` | Requests cleanup retry, returns `202` |
 
 JSON uses camelCase. Successful state responses include saved and active revisions separately. Save compares the client-observed `editRevision`; stale revisions return `409`. Invalid designs return `400` with `detail` and field-path `errors`. Access failures return `403`. Save can return success with `activationStatus` `failed` or `pending`; a saved design is not necessarily running. The editor refreshes status every 20 seconds. See the [editor specification](../plans/building-editor-spec.md#building-design-and-validation) for payload and geometry rules.
 
 ## MQTT protocol
 
-The publisher uses `building/controllers/{controllerId}/telemetry` for retained state telemetry.
-Commands are received on `building/controllers/{controllerId}/commands`; validly routed commands that are accepted or rejected return a non-retained acknowledgement on `building/controllers/{controllerId}/commands/{commandId}/ack`.
+The publisher uses `buildings/{buildingId}/controllers/{controllerId}/telemetry` for retained state telemetry.
+Commands are received on `buildings/{buildingId}/controllers/{controllerId}/commands`; validly routed commands that are accepted or rejected return a non-retained acknowledgement on `buildings/{buildingId}/controllers/{controllerId}/commands/{commandId}/ack`.
 
 ![MQTT command flow: DeviceCommand reaches the command handler via the controller commands topic. The resulting state mutation produces an acknowledgement and controller telemetry.](../assets/diagrams/building-control-mqtt.svg)
 
@@ -159,58 +178,97 @@ Supported actions:
 - `add-fault`
 - `clear-fault`
 
-The command contract includes stable command, controller, room, target, scope, description, and timestamp fields. The topic must have exactly the stated four levels, and its controller ID must match the payload controller ID. Controller and command IDs must be nonblank, at most 128 characters, and each must fit one MQTT topic level without `+`, `#`, `/` or control characters. Malformed or mismatched topics and invalid IDs are rejected without publishing an acknowledgement. Once routing is valid, an invalid target or other command rejection produces a negative acknowledgement. Command IDs and timestamps are not tracked for replay protection, so repeated valid commands are processed independently. MQTT routing validation is not publisher authentication; broker access controls remain necessary.
+Topics include the building UUID, so equal controller IDs in different buildings remain isolated. The command contract includes stable command, controller, room, target, scope, description, and timestamp fields. The topic must have exactly the expected levels, and its building and controller IDs must match a registered runtime and the payload controller ID. Controller and command IDs must be nonblank, at most 128 characters, and each must fit one MQTT topic level without `+`, `#`, `/` or control characters. Malformed or mismatched topics and invalid IDs are rejected without publishing an acknowledgement. Once routing is valid, an invalid target or other command rejection produces a negative acknowledgement. Command IDs and timestamps are not tracked for replay protection, so repeated valid commands are processed independently. MQTT routing validation is not publisher authentication; broker access controls remain necessary.
 
-After activation removes a controller, a persistent cleanup item causes an empty retained payload to be published to its telemetry topic. Pending and failed work is retried while MQTT is connected, normally every five seconds, and is revision-fenced. HTTP mutations and saves do not wait for MQTT. Broker failure leaves cleanup outstanding; completion reflects a successful broker publish, not confirmation by every subscriber.
+After activation removes a controller, a persistent cleanup item causes an empty retained payload to be published to its building-scoped telemetry topic. Pending and failed work is retried while MQTT is connected, normally every five seconds, and is revision-fenced. HTTP mutations and saves do not wait for MQTT. Broker failure leaves cleanup outstanding; completion reflects a successful broker publish, not confirmation by every subscriber.
+
+Creating a building schedules its current controller states for retained MQTT publication without waiting for the broker. A separate per-building retry tracks later changes independently of the bounded mutation queue and retries failed or stale publication. A pre-commit creation failure returns `503` without stopping the host; an uncertain catalog commit or a post-commit runtime failure stops the host for recovery. Lease acquisition and registration continue independently of client disconnect.
 
 ## Persistence and backup
 
-The simulator stores saved and active designs, the edit revision, retired IDs and controller cleanup work in its own SQLite database. `BuildingDesign:SqlitePath` defaults to `building-design.db` relative to the simulator content root (`src/Devices.BuildingControl.Web/building-design.db` with the normal project run). A fresh database is seeded once. Schema version 4 migrates versions 1–3, retaining saved and active designs and revisions; versions 1–2 stored drafts are discarded. Unknown versions and nonempty unversioned databases are rejected. A version 1 migration can retire IDs visible in its active design but cannot reconstruct earlier deleted IDs. The table definitions are in the [building editor guide's schema](building-editor.md#persistence-and-activation); the separate instrumentation telemetry schema is in the [instrumentation guide](building-instrumentation.md#persistence).
+The simulator stores buildings, memberships, invitations, the account-provisioning outbox, saved and active designs, design and details revisions, retired IDs, controller cleanup work, leases and audit events in the PostgreSQL `control` schema of the shared `devices` database. It connects with its separate `control_app` role; a one-shot initializer creates a fresh version-2 schema with an empty building catalog. Creating a building saves its initial design and creator's owner membership in one transaction. The initializer rejects older or incompatible schemas rather than migrating or resetting them. PostgreSQL 18 or later supplies UUIDv7 primary-key defaults; stable design entity and controller IDs are stored separately. Instrumentation uses the distinct `telemetry` schema and `telemetry_app` role; see the [instrumentation persistence guide](building-instrumentation.md#persistence) and [telemetry ERD](../../database/telemetry/erd.mmd).
 
-The project directory was renamed; a database at an old `src/Devices.Simulator.Web/building-design.db` or `src/Devices.BuildingConfigurator.Web/building-design.db` path is not automatically moved or loaded. To keep it, use a validated backup or set `BuildingDesign:SqlitePath` explicitly. Compose uses its existing named volume and is unaffected by the project directory rename.
+Invitation creation and its provisioning request are committed together. A bounded worker runs every 30 seconds, expires up to 100 invitations, and processes up to 20 outbox entries per pass. It checks invitation state before calling Accounts using its dedicated `accounts:invite` client, retries failures up to ten times with backoff, and stores only sanitized failure codes. An exhausted request remains pending until its invitation is revoked or expires; an owner may revoke and reinvite. The Accounts endpoint preserves existing active and disabled accounts.
+
+```mermaid
+---
+config:
+  theme: base
+  themeVariables:
+    darkMode: true
+    primaryColor: '#1E293B'
+    primaryTextColor: '#F8FAFC'
+    primaryBorderColor: '#60A5FA'
+    lineColor: '#60A5FA'
+    edgeLabelBackground: '#1E293B'
+    textColor: '#F8FAFC'
+---
+flowchart LR
+  Postgres("PostgreSQL entrypoint<br/>initial roles and schemas") --> Initializer("One-shot schema initializer<br/>control_migrator")
+  Initializer -->|fresh DDL| Schema[("PostgreSQL control schema")]
+  Initializer -->|completed successfully| Api("Building Control API<br/>control_app")
+  Api -->|runtime read/write; schema_version read-only| Schema
+  classDef default fill:#1E293B,stroke:#60A5FA,color:#F8FAFC;
+```
+
+The [version 2 initial schema](../../database/control/001_initial.sql) and its [ERD](../../database/control/erd.mmd) support multiple buildings while retaining immutable design versions with same-building saved and active pointers. The registry holds at most `BuildingControl:MaxBuildings` runtimes (default 10); attempts to exceed the configured catalog limit return `409 Conflict`. Missing, partial, or unsupported schemas fail explicitly; initialization never upgrades or resets them.
+
+Audit events record successful simulator mutations and editor saves, activation retries and cleanup retries. Simulator events use a bounded in-memory queue; queue overflow or exhausted write retries increment `auditEventsDropped`, exposed with the queue capacity from authenticated `/api/buildings/{buildingId}/status`. Shutdown drains the queue for a bounded interval and counts any remaining events as dropped. Editor save/activation state changes and their audit inserts share a PostgreSQL transaction, so an audit failure rolls back the edit. Runtime access to `control.audit_event` is append/read only; a bounded `SECURITY DEFINER` function deletes at most 1,000 records per call when older than 90 days. The retention worker processes at most 10 batches per run by default and retries after 60 seconds when it reaches that work budget or a batch fails; it waits 24 hours after catching up. `ControlAudit:RetentionMaxBatchesPerRun` (1–100, default 10) and `ControlAudit:RetentionRetrySeconds` (1–3600, default 60) configure the bounded work and retry delay. Audit reads are not exposed through the API.
+
+Building-creation audit targets contain the new building UUID. Room and device mutation targets use `buildings/{buildingId}/rooms/{roomId}` or `buildings/{buildingId}/devices/{deviceId}`, with the entity ID URI-escaped.
+
+Building Control validates `Accounts:BaseUrl` at startup because identity lookup forwards the user's bearer token. HTTPS with normal certificate validation is required outside `Development` and `Testing`; those two environments permit HTTP only for isolated local development and tests. The documented local Compose setup uses Development HTTP on its isolated network. Identity lookup never follows redirects. It allows up to 100 seconds for response headers and a separate 100 seconds to read the response body; a timeout is reported as an Accounts dependency failure.
+
+This PostgreSQL-only environment does not import, migrate, or delete existing SQLite databases or volumes. Older SQLite files remain untouched but are not read by the current applications. Applications reject incomplete or incompatible PostgreSQL schemas instead of creating an empty SQLite database. See the [development environment guide](development-environment.md#postgresql-and-fresh-data) for initialization and [backup and restore](development-environment.md#backup-and-restore).
+
+Building Control holds a PostgreSQL advisory owner lease on a dedicated connection and monitors it. If that connection fails, the process stops rather than continuing as an owner. This is fail-stop single-instance protection, not distributed fencing or high availability.
 
 Save transactionally stores the saved design. Activation is separate: retained device IDs preserve compatible in-memory state, removed devices are dropped, and removed-controller cleanup is queued only when activation succeeds. On startup the last active design is restored, then a different saved revision is retried; a failed retry leaves the old active design. Activation failure status is recomputed by the startup attempt, rather than stored as a durable failure record. After a runtime activation failure, use the editor retry action or restart; there is no separate periodic activation retry. Cleanup state is durable and retried asynchronously.
 
-For a consistent live backup, use SQLite's online backup API. From the repository root, with Python installed:
-
-```powershell
-python -c "import sqlite3; source=sqlite3.connect(r'src\Devices.BuildingControl.Web\building-design.db'); backup=sqlite3.connect('building-design-backup.db'); source.backup(backup); backup.close(); source.close()"
-python -c "import sqlite3; db=sqlite3.connect('building-design-backup.db'); print(db.execute('PRAGMA integrity_check').fetchone(), db.execute('PRAGMA user_version').fetchone()); db.close()"
-```
-
-Confirm integrity is `ok` and schema version is supported before restoring. Stop the simulator, retain a recovery copy, replace the database with the validated backup, and restart. For Compose, stop the simulator before copying or restoring the file in the `building-design-data` volume; do not copy a live SQLite database without its online backup API. Design and telemetry databases are separate: restoring an older design alone can make instrumentation reject its older revision or retired IDs; plan a consistent recovery of both stores. Automatic backups are not implemented.
+Automatic backups are not configured. Back up the entire `devices` database, not just `control`, so designs and revisions are recovered consistently with telemetry membership and tombstones. The [backup and restore procedure](development-environment.md#backup-and-restore) was exercised against a disposable Kiri Compose stack; validate your own backups and recovery process. A backup does not restore in-memory presence, faults or lighting state, nor MQTT retained messages.
 
 ## Source tree
 
 ```text
-src/Devices.Contracts/
+src/shared/Devices.Contracts/
   BuildingDesign.cs          design records, validation, baseline seed
   BuildingDeviceConnector.cs connector contracts and shared results
-src/Devices.Connectors.Simulation/
+src/shared/Devices.Connectors.Simulation/
   BuildingSimulator.cs       simulation state and mutations
   BuildingSimulator.Design.cs active design reconciliation
-src/Devices.BuildingControl.Web/
-  Devices.BuildingControl.Web.csproj
-  Program.cs                 application setup and HTTP endpoints
+src/building-control/api/
+  Devices.BuildingControl.Web.csproj  API-only process (assembly: Devices.BuildingControl.Api)
+  Program.cs                 API setup and HTTP endpoints
   Building/
-    BuildingDesignStore.cs   SQLite persistence, revision checks and cleanup
+    BuildingDesignStore.cs   schema verification, design persistence and cleanup
+    BuildingCatalogStore.cs  building catalog and bounded creation
+    BuildingMembershipStore.cs membership lookup and audited role changes
+    BuildingMembershipEndpoints.cs member management and leave routes
+    BuildingInvitationStore.cs invitation and provisioning transactions
+    BuildingInvitationEndpoints.cs owner and invitee invitation routes
+    BuildingInvitationWorker.cs bounded expiry and account provisioning
+    AccountInvitationClient.cs dedicated Accounts invitation client
+    BuildingRuntimeRegistry.cs per-building simulators, stores and editors
+    BuildingControlOwnerLease.cs per-building PostgreSQL lease monitor
+    BuildingEditorStartupService.cs editor-store initialization
   Editor/
     BuildingEditorService.cs editor operations and activation
     BuildingEditor.http      manual HTTP examples (writes replace data)
-    EditorAccessPolicy.cs    local editor access checks
   Mqtt/
     ControllerCleanupProcessor.cs revision-fenced cleanup processing
     MqttCommandRouting.cs    command topic and ID validation
     MqttTelemetryPublisher.cs telemetry publishing and commands
   Security/
-    LocalMutationPolicy.cs   simulator mutation checks
-    SimulatorCapabilities.cs browser capability endpoint
+    SimulatorCapabilities.cs permission-based capability endpoint
+  Audit/
+    ControlAuditEvent.cs             actor and action metadata
+    ControlAuditEventQueue.cs        bounded event queue and drop count
+    ControlAuditRetentionWorker.cs   bounded 90-day retention
+    ControlAuditEventStore.cs        PostgreSQL audit persistence
   appsettings.json
   Properties/launchSettings.json
-  wwwroot/
-    index.html   semantic page structure and frontend bundle references
-    dist/        generated app.js and app.css bundles
-    vendor/      local Three.js and OrbitControls modules
+src/building-control/ui/
+  wwwroot/      site input; bundled and served separately by Devices.Gateway
   frontend/
     editor/              building editor component, types, validation and session state
     scene/               Three.js scene, access geometry, floor views and fixture helpers
@@ -220,29 +278,17 @@ src/Devices.BuildingControl.Web/
     simulator.css        simulator and editor responsive styles
 ```
 
-Shared contracts and IDs are in [Devices.Contracts](../../src/Devices.Contracts/).
+Shared contracts and IDs are in [Devices.Contracts](../../src/shared/Devices.Contracts/).
 
 ## Configuration
 
-`appsettings.json`:
+Building Control runtime requires `ConnectionStrings:Control`, `Security:Authority`, `Security:Audience`, `Accounts:BaseUrl`, `Auth0:Domain`, `Auth0:BuildingInvitationClientId` and `Auth0:BuildingInvitationClientSecret`; Compose supplies only the runtime database credential to `simulator-api`. The separate one-shot initializer requires `ConnectionStrings:ControlInitialization` and the `control_migrator` role. Instrumentation initialization similarly uses `ConnectionStrings:TelemetryInitialization` and `telemetry_migrator`; each API receives only its runtime role. `BuildingControl:MaxBuildings` defaults to 10 and is the hard runtime/catalog limit. Building creation also requires the trusted Accounts identity lookup configuration. Instrumentation additionally requires its Auth0 M2M client ID and secret for simulator discovery and polling, and `Telemetry:MaxBuildings` defaults to 10. MQTT status is exposed at `/api/buildings/{buildingId}/status` or gateway path `/api/building-control/buildings/{buildingId}/status`. Never commit connection strings or credentials. Direct-host API runs require a separately reachable PostgreSQL database with the current schemas initialized; see the [development environment guide](development-environment.md#direct-host-limitations).
 
-```json
-{
-  "Mqtt": {
-    "Host": "localhost",
-    "Port": 1883
-  },
-  "Urls": "http://localhost:5080"
-}
-```
-
-An unavailable broker does not block HTTP simulation. MQTT status is exposed through `/api/status`.
-
-The default design path above may be overridden with `BuildingDesign:SqlitePath` or `BuildingDesign__SqlitePath`. Compose sets it to `/data/building-design.db` in the `building-design-data` volume; the container listens on `0.0.0.0:8080`, its host port is loopback-only, and editor access is disabled.
+MQTT requires TLS and `Mqtt:CaCertificatePath`; the default port is 8883. `Mqtt:Host` must match the broker certificate. Missing or untrusted certificates and hostname failures appear as MQTT TLS unavailable without blocking HTTP control. See the [local TLS setup](development-environment.md#local-access-and-limitations).
 
 ## Running and testing
 
-From the repository root, build the local browser assets before running the simulator directly; the Dockerfile does this automatically:
+From the repository root, build the local browser assets before running the gateway directly; the Dockerfile does this automatically:
 
 ```powershell
 npm ci
@@ -252,18 +298,22 @@ npm run build
 `npm run build` starts with strict TypeScript typechecking. See the [frontend test commands](../README.md#frontend-build-and-tests) for Node-based browser tests.
 
 ```powershell
-dotnet run --project src\Devices.BuildingControl.Web\Devices.BuildingControl.Web.csproj --urls http://localhost:5080
-dotnet test tests\Devices.Simulator.Tests\Devices.Simulator.Tests.csproj
-node --import tsx --test tests\building-access.test.mjs tests\wiring-routes.test.mjs tests\floor-view.test.mjs tests\room-state.test.mjs tests\record-demo.test.mjs tests\localization-en.test.mjs tests\building-design-view.test.mjs tests\building-editor.test.mjs tests\building-editor-ui.test.mjs tests\simulator-react-model.test.mjs
+dotnet run --project src\building-control\api\Devices.BuildingControl.Web.csproj --urls http://localhost:5080
+dotnet test tests\building-control\api\Devices.Simulator.Tests\Devices.Simulator.Tests.csproj
+node --import tsx --test tests\building-control\ui\building-access.test.ts tests\building-control\ui\placeable-access.test.ts tests\building-control\ui\wiring-routes.test.ts tests\building-control\ui\floor-view.test.ts tests\building-control\ui\room-state.test.ts tests\shared\record-demo.test.mjs tests\building-control\ui\localization-en.test.ts tests\building-control\ui\building-design-view.test.ts tests\building-control\ui\building-editor.test.ts tests\building-control\ui\building-editor-ui.test.ts tests\building-control\ui\simulator-react-model.test.ts
 ```
 
 The simulator view-logic tests require Node.js.
 
-The simulator test suite includes a broker-backed integration test of simulator publication, instrumentation ingestion, snapshot reconciliation and retained-message cleanup. It uses an isolated, anonymous Mosquitto container bound to a dynamic loopback port and skips if Docker or a locally cached `eclipse-mosquitto:2` image is unavailable. To make the image available and run that test from the repository root:
+The direct `dotnet run` command starts the API only and requires `ConnectionStrings:Control` to be configured first; it does not serve the browser site. Direct-host editor API access is limited to loopback Development. Use the [Compose development environment](development-environment.md) to browse the site and API through the gateway.
+
+PostgreSQL-backed simulator tests require `DEVICES_TEST_CONTROL_CONNECTION` (`control_app`) and `DEVICES_TEST_CONTROL_INITIALIZATION_CONNECTION` (`control_migrator`), plus `DEVICES_TEST_TELEMETRY_CONNECTION` (`telemetry_app`) and `DEVICES_TEST_TELEMETRY_INITIALIZATION_CONNECTION` (`telemetry_migrator`) for tests that exercise telemetry. Use the same dedicated database named `devices_control_test_*`; test guards reject other database names. These are separate from the development `.env` and must never target a shared or existing development database.
+
+The simulator test suite includes broker-backed integration tests of TLS validation, simulator publication, instrumentation ingestion, snapshot reconciliation and retained-message cleanup. They use an isolated TLS-only anonymous Mosquitto container bound to a dynamic loopback port and skip if Docker or a locally cached `eclipse-mosquitto:2` image is unavailable. To make the image available and run those tests from the repository root:
 
 ```powershell
 docker pull eclipse-mosquitto:2
-dotnet test tests\Devices.Simulator.Tests\Devices.Simulator.Tests.csproj --filter "FullyQualifiedName~MqttEndToEndTests"
+dotnet test tests\building-control\api\Devices.Simulator.Tests\Devices.Simulator.Tests.csproj --filter "FullyQualifiedName~MqttEndToEndTests"
 ```
 
-The test invokes the simulator and instrumentation components in-process and applies the snapshot directly; it does not exercise HTTP polling, broker disconnects or process restarts. The anonymous broker is only for the isolated test, not deployment.
+The publication test invokes the simulator and instrumentation components in-process, applies the snapshot directly and verifies disconnected status; it does not exercise HTTP polling or process restarts. The anonymous broker is only for the isolated test, not deployment.

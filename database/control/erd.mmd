@@ -1,0 +1,124 @@
+%% Control schema version 2 (fresh current schema).
+%%{init: {'theme':'base','themeVariables':{'primaryColor':'#1E293B','primaryTextColor':'#F8FAFC','primaryBorderColor':'#60A5FA','lineColor':'#60A5FA','secondaryColor':'#1E293B','tertiaryColor':'#1E293B','textColor':'#F8FAFC','attributeBackgroundColorOdd':'#1E293B','attributeBackgroundColorEven':'#27364D'},'themeCSS':'.row-rect-odd path[stroke=none] { fill: #1E293B !important; } .row-rect-even path[stroke=none] { fill: #27364D !important; }'}}%%
+erDiagram
+    BUILDING ||--o{ BUILDING_DESIGN : owns
+    BUILDING ||--o{ BUILDING_MEMBER : has
+    BUILDING ||--o{ BUILDING_INVITATION : has
+    BUILDING_INVITATION ||--|| ACCOUNT_PROVISIONING_REQUEST : queues
+    BUILDING o|--|| BUILDING_DESIGN : "saved design"
+    BUILDING o|--|| BUILDING_DESIGN : "active design"
+    BUILDING ||--o{ RETIRED_DESIGN_ENTITY_ID : records
+    BUILDING ||--o{ CONTROLLER_MQTT_RETAINED_CLEANUP : queues
+
+    SCHEMA_VERSION {
+        uuid id PK "UUIDv7"
+        smallint singleton_key UK "Always 1"
+        integer version
+        timestamptz applied_at
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    BUILDING {
+        uuid id PK "UUIDv7"
+        text name
+        uuid saved_design_id FK "Composite FK with id"
+        uuid active_design_id FK "Composite FK with id"
+        bigint edit_revision
+        bigint details_revision "Positive; independent of edit_revision"
+        float8 latitude "Optional; SQL double precision"
+        float8 longitude "Optional; SQL double precision"
+        uuid created_by_user_id "Optional; no cross-schema FK"
+        integer runtime_lease_key UK "Generated identity"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    BUILDING_DESIGN {
+        uuid id PK "UUIDv7"
+        uuid building_id FK
+        jsonb design
+        bigint revision
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    BUILDING_MEMBER {
+        uuid id PK "UUIDv7"
+        uuid building_id FK "Unique with user_account_id"
+        uuid user_account_id "Accounts user; no cross-schema FK"
+        text role "viewer | operator | editor | owner"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    BUILDING_INVITATION {
+        uuid id PK "UUIDv7"
+        uuid building_id FK
+        text email "Normalized"
+        text role "viewer | operator | editor | owner"
+        uuid invited_by_user_id "Accounts user; no cross-schema FK"
+        text status "pending | accepted | declined | revoked | expired"
+        timestamptz expires_at
+        uuid accepted_by_user_id "Optional; no cross-schema FK"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    ACCOUNT_PROVISIONING_REQUEST {
+        uuid id PK "UUIDv7"
+        uuid building_invitation_id FK "Unique"
+        text status "pending | completed"
+        integer attempt_count
+        text last_error "Optional; sanitized code"
+        timestamptz next_attempt_at
+        timestamptz completed_at "Optional"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    RETIRED_DESIGN_ENTITY_ID {
+        uuid id PK "UUIDv7"
+        uuid building_id FK
+        text external_id "Unique with building_id"
+        text entity_type
+        timestamptz retired_at
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    CONTROLLER_MQTT_RETAINED_CLEANUP {
+        uuid id PK "UUIDv7"
+        uuid building_id FK
+        text controller_id "Unique with building_id"
+        bigint active_design_revision
+        smallint status "0-3"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    AUDIT_EVENT {
+        uuid id PK "UUIDv7"
+        timestamptz occurred_at
+        uuid actor_user_id "Optional; no cross-schema FK"
+        text actor_subject
+        text action
+        text target_type
+        text target_id "Optional"
+        text outcome
+        text correlation_id
+        text membership_old_role "Optional"
+        text membership_new_role "Optional"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+%% BUILDING_DESIGN has UNIQUE (id, building_id) and UNIQUE (building_id, revision).
+%% BUILDING_MEMBER has UNIQUE (building_id, user_account_id) and an index on user_account_id.
+%% Every building requires at least one owner at transaction commit.
+%% Membership writes require owner authorization rechecked under the building lock.
+%% Creator bootstrap, verified invitation acceptance, and MFA-aware self-leave are separate authorized operations.
+%% The shared membership/audit writer is not executable by application roles or PUBLIC.
+%% Only one pending invitation per building and normalized email; an accepted invitation requires membership at commit.
+%% BUILDING.saved_design_id/id and active_design_id/id reference BUILDING_DESIGN(id, building_id).
+%% RETIRED_DESIGN_ENTITY_ID and CONTROLLER_MQTT_RETAINED_CLEANUP use per-building composite uniqueness.

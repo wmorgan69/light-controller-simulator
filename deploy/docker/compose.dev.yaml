@@ -1,0 +1,158 @@
+services:
+  simulator-api:
+    build:
+      target: development
+    working_dir: /workspace
+    command: ["dotnet", "watch", "--project", "src/building-control/api", "run", "--no-launch-profile", "--urls", "http://0.0.0.0:8080"]
+    environment:
+      DOTNET_USE_POLLING_FILE_WATCHER: "1"
+      DOTNET_WATCH_RESTART_ON_RUDE_EDIT: "1"
+      DEV_VITE_WATCH: "1"
+    volumes:
+      - ./src:/workspace/src
+      - ./database:/workspace/database:ro
+      - simulator-dist:/workspace/src/building-control/ui/wwwroot/dist
+      - simulator-contracts-bin:/workspace/src/shared/Devices.Contracts/bin
+      - simulator-contracts-obj:/workspace/src/shared/Devices.Contracts/obj
+      - simulator-connector-bin:/workspace/src/shared/Devices.Connectors.Simulation/bin
+      - simulator-connector-obj:/workspace/src/shared/Devices.Connectors.Simulation/obj
+      - simulator-security-bin:/workspace/src/shared/Devices.Security/bin
+      - simulator-security-obj:/workspace/src/shared/Devices.Security/obj
+      - simulator-app-bin:/workspace/src/building-control/api/bin
+      - simulator-app-obj:/workspace/src/building-control/api/obj
+
+  instrumentation-api:
+    build:
+      target: development
+    working_dir: /workspace
+    command: ["dotnet", "watch", "--project", "src/instrumentation/api", "run", "--no-launch-profile", "--urls", "http://0.0.0.0:8080"]
+    environment:
+      DOTNET_USE_POLLING_FILE_WATCHER: "1"
+      DOTNET_WATCH_RESTART_ON_RUDE_EDIT: "1"
+      DEV_VITE_WATCH: "1"
+    volumes:
+      - ./src:/workspace/src
+      - ./database:/workspace/database:ro
+      - instrumentation-dist:/workspace/src/instrumentation/ui/wwwroot/dist
+      - instrumentation-contracts-bin:/workspace/src/shared/Devices.Contracts/bin
+      - instrumentation-contracts-obj:/workspace/src/shared/Devices.Contracts/obj
+      - instrumentation-security-bin:/workspace/src/shared/Devices.Security/bin
+      - instrumentation-security-obj:/workspace/src/shared/Devices.Security/obj
+      - instrumentation-app-bin:/workspace/src/instrumentation/api/bin
+      - instrumentation-app-obj:/workspace/src/instrumentation/api/obj
+
+  accounts-api:
+    build:
+      target: development
+    working_dir: /workspace
+    command: ["dotnet", "watch", "--project", "src/accounts/api", "run", "--no-launch-profile", "--urls", "http://0.0.0.0:8080"]
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      DOTNET_USE_POLLING_FILE_WATCHER: "1"
+      DOTNET_WATCH_RESTART_ON_RUDE_EDIT: "1"
+    volumes:
+      - ./src:/workspace/src
+      - ./database:/workspace/database:ro
+      - accounts-app-bin:/workspace/src/accounts/api/bin
+      - accounts-app-obj:/workspace/src/accounts/api/obj
+      - security-app-bin:/workspace/src/shared/Devices.Security/bin
+      - security-app-obj:/workspace/src/shared/Devices.Security/obj
+
+  gateway:
+    build:
+      target: development
+    working_dir: /workspace
+    command: ["dotnet", "watch", "--project", "src/gateway", "run", "--no-launch-profile", "--urls", "http://0.0.0.0:8080"]
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      DOTNET_USE_POLLING_FILE_WATCHER: "1"
+      DOTNET_WATCH_RESTART_ON_RUDE_EDIT: "1"
+      Sites__BuildingControl: /workspace/src/building-control/ui/wwwroot
+      Sites__Instrumentation: /workspace/src/instrumentation/ui/wwwroot
+    volumes:
+      - ./src:/workspace/src
+      - simulator-dist:/workspace/src/building-control/ui/wwwroot/dist:ro
+      - instrumentation-dist:/workspace/src/instrumentation/ui/wwwroot/dist:ro
+      - shell-dist:/workspace/src/gateway/wwwroot/dist:ro
+      - gateway-app-bin:/workspace/src/gateway/bin
+      - gateway-app-obj:/workspace/src/gateway/obj
+      - gateway-security-bin:/workspace/src/shared/Devices.Security/bin
+      - gateway-security-obj:/workspace/src/shared/Devices.Security/obj
+
+  simulator-frontend:
+    image: node:22-bookworm-slim
+    working_dir: /workspace
+    command: ["sh", "-c", "npm ci && npm exec vite -- build --watch --mode simulator"]
+    environment:
+      DEV_VITE_USE_POLLING: "1"
+    volumes:
+      - ./package.json:/workspace/package.json:ro
+      - ./package-lock.json:/workspace/package-lock.json:ro
+      - ./vite.config.js:/workspace/vite.config.js:ro
+      - ./tsconfig.json:/workspace/tsconfig.json:ro
+      - ./src/building-control/ui/frontend:/workspace/src/building-control/ui/frontend:ro
+      - ./src/shared/frontend:/workspace/src/shared/frontend:ro
+      - simulator-node-modules:/workspace/node_modules
+      - simulator-dist:/workspace/src/building-control/ui/wwwroot/dist
+
+  instrumentation-frontend:
+    image: node:22-bookworm-slim
+    working_dir: /workspace
+    command: ["sh", "-c", "npm ci && npm exec vite -- build --watch --mode instrumentation"]
+    environment:
+      DEV_VITE_USE_POLLING: "1"
+    volumes:
+      - ./package.json:/workspace/package.json:ro
+      - ./package-lock.json:/workspace/package-lock.json:ro
+      - ./vite.config.js:/workspace/vite.config.js:ro
+      - ./tsconfig.json:/workspace/tsconfig.json:ro
+      - ./src/instrumentation/ui/frontend:/workspace/src/instrumentation/ui/frontend:ro
+      - ./src/shared/frontend:/workspace/src/shared/frontend:ro
+      - instrumentation-node-modules:/workspace/node_modules
+      - instrumentation-dist:/workspace/src/instrumentation/ui/wwwroot/dist
+
+  shell-frontend:
+    image: node:22-bookworm-slim
+    working_dir: /workspace
+    command: ["sh", "-c", "npm ci && npm exec vite -- build --watch --mode shell"]
+    environment:
+      DEV_VITE_USE_POLLING: "1"
+    volumes:
+      - ./package.json:/workspace/package.json:ro
+      - ./package-lock.json:/workspace/package-lock.json:ro
+      - ./vite.config.js:/workspace/vite.config.js:ro
+      - ./tsconfig.json:/workspace/tsconfig.json:ro
+      - ./src/shell/ui/frontend:/workspace/src/shell/ui/frontend:ro
+      - ./src/shared/frontend:/workspace/src/shared/frontend:ro
+      - shell-node-modules:/workspace/node_modules
+      - shell-dist:/workspace/src/gateway/wwwroot/dist
+
+volumes:
+  simulator-node-modules:
+  instrumentation-node-modules:
+  shell-node-modules:
+  simulator-dist:
+  instrumentation-dist:
+  shell-dist:
+  simulator-contracts-bin:
+  simulator-contracts-obj:
+  simulator-connector-bin:
+  simulator-connector-obj:
+  simulator-security-bin:
+  simulator-security-obj:
+  simulator-app-bin:
+  simulator-app-obj:
+  instrumentation-contracts-bin:
+  instrumentation-contracts-obj:
+  instrumentation-security-bin:
+  instrumentation-security-obj:
+  instrumentation-app-bin:
+  instrumentation-app-obj:
+  accounts-app-bin:
+  accounts-app-obj:
+  security-app-bin:
+  security-app-obj:
+  gateway-app-bin:
+  gateway-app-obj:
+  gateway-security-bin:
+  gateway-security-obj:

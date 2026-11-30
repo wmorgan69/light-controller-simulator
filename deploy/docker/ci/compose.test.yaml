@@ -1,0 +1,77 @@
+services:
+  test-oidc:
+    image: node:22.23.5-alpine
+    working_dir: /test-oidc
+    command: ["node", "server.mts"]
+    environment:
+      TEST_OIDC_ISSUER: http://test-oidc:8080/
+      TEST_OIDC_AUTHORIZATION_URL: http://localhost:19090/authorize
+      TEST_OIDC_LOGOUT_URL: http://localhost:19090/logout
+      TEST_OIDC_CALLBACK_URI: http://localhost:${DEV_CONTROL_PORT:-5080}/auth/callback
+    ports:
+      - "127.0.0.1:19090:8080"
+    volumes:
+      - ./tests/test-oidc/server.mts:/test-oidc/server.mts:ro
+      - ./tests/test-oidc/logout-uri.mts:/test-oidc/logout-uri.mts:ro
+
+  accounts-api:
+    environment:
+      ASPNETCORE_ENVIRONMENT: Testing
+      Security__Authority: http://test-oidc:8080/
+      Security__Audience: https://devices-api.test
+      Security__RequireHttpsMetadata: "false"
+      Auth0__Domain: test-oidc:8080
+      Auth0__BaseUrl: http://test-oidc:8080/
+      Auth0__ClientId: ci-gateway
+      Auth0__ManagementClientId: ci-management
+      Auth0__ManagementClientSecret: ci-management-secret
+      Auth0__ManagementAudience: http://test-oidc:8080/api/v2/
+      Auth0__DatabaseConnection: Username-Password-Authentication
+      Auth0__AdminRoleId: rol-ci-admin
+      Auth0__SessionRevocationClientId: ci-revoker
+      Auth0__SessionRevocationClientSecret: ci-revoker-secret
+    depends_on:
+      test-oidc:
+        condition: service_started
+
+  simulator-api:
+    environment:
+      ASPNETCORE_ENVIRONMENT: Testing
+      Security__Authority: http://test-oidc:8080/
+      Security__Audience: https://devices-api.test
+      Security__RequireHttpsMetadata: "false"
+      Auth0__Domain: test-oidc:8080
+      Auth0__BaseUrl: http://test-oidc:8080/
+      Auth0__BuildingInvitationClientId: ci-building-invitation
+      Auth0__BuildingInvitationClientSecret: ci-building-invitation-secret
+    depends_on:
+      test-oidc:
+        condition: service_started
+
+  instrumentation-api:
+    environment:
+      ASPNETCORE_ENVIRONMENT: Testing
+      Security__Authority: http://test-oidc:8080/
+      Security__Audience: https://devices-api.test
+      Security__RequireHttpsMetadata: "false"
+      Auth0__Domain: test-oidc:8080
+      Auth0__BaseUrl: http://test-oidc:8080/
+      Auth0__InstrumentationClientId: ci-instrumentation
+      Auth0__InstrumentationClientSecret: ci-instrumentation-secret
+    depends_on:
+      test-oidc:
+        condition: service_started
+
+  gateway:
+    environment:
+      ASPNETCORE_ENVIRONMENT: Testing
+      Security__Authority: http://test-oidc:8080/
+      Security__Audience: https://devices-api.test
+      Security__RequireHttpsMetadata: "false"
+      Auth0__Domain: test-oidc:8080
+      Auth0__BaseUrl: http://test-oidc:8080/
+      Auth0__ClientId: ci-gateway
+      Auth0__ClientSecret: ci-gateway-secret
+    depends_on:
+      test-oidc:
+        condition: service_started
