@@ -9,6 +9,7 @@ Review the supplied UI change and its related markup, styles, and behavior. Do n
 Follow the [agent investigation and review handoff guidance](../../AGENTS.md#agent-investigation-and-review-handoffs).
 
 Start with changed UI and affected behavior, not all screens. Load only applicable scoped guidance. Reuse supplied revision-specific desktop/mobile evidence, with its viewport sizes, actions, states, and limitations; request missing or invalidated captures rather than repeating browser setup. On re-review, inspect the fix diff and affected states/findings, expanding when new risks invalidate earlier evidence.
+Report findings for the supplied batch together; reuse valid evidence and do not request separate reviews for individual fixes.
 
 Consult the [shared design language](../../docs/ux/design-language.md) and the relevant [Building Control](../../docs/ux/building-control/main/design-language.md) or [instrumentation](../../docs/ux/instrumentation/design-language.md) guide. Assess changed UI against shared targets while using the application guides as references for current behavior; do not assume legacy UI already meets those targets or require unrelated changes.
 

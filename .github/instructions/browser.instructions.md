@@ -1,5 +1,5 @@
 ---
-applyTo: "src/Devices.BuildingControl.Web/frontend/**,src/Devices.Instrumentation.Web/frontend/**,src/**/wwwroot/*.html,tests/*.test.mjs,tests/*.component.test.*,docs/assets/*.mjs,package.json,vite.config.js,vitest.config.js,tsconfig.json,eslint.config.js"
+applyTo: "src/building-control/ui/**,src/instrumentation/ui/**,src/shell/ui/**,src/shared/frontend/**,src/**/wwwroot/*.html,tests/**/*.test.mjs,tests/**/*.test.ts,tests/**/*.component.test.*,docs/assets/*.mjs,package.json,vite.config.js,vitest.config.js,tsconfig*.json,eslint.config.js"
 ---
 
 # Browser and localization rules
@@ -12,6 +12,6 @@ applyTo: "src/Devices.BuildingControl.Web/frontend/**,src/Devices.Instrumentatio
 - Verify live data and important state transitions at desktop and narrow-mobile widths, including horizontal overflow and relevant breakpoint boundaries.
 - Designate one browser-evidence owner. Share revision, viewport sizes, states/actions checked, captures, and limitations with the UX reviewer. Reuse applicable evidence; capture again when fixes invalidate it. Screenshots do not prove keyboard behavior, live transitions, or continuous motion.
 - Put interface text, accessibility labels, and status/errors in simulator `frontend/shared/localization.en.ts` or instrumentation `frontend/localization.en.ts`. Keep English HTML text/attribute fallbacks synchronized.
-- Shared room names belong in `src/Devices.Contracts/RoomNames.resx`. Do not translate IDs, protocol values, user descriptions, or unknown telemetry.
+- Shared room names belong in `src/shared/Devices.Contracts/RoomNames.resx`. Do not translate IDs, protocol values, user descriptions, or unknown telemetry.
 - Use placeholders and plural forms for dynamic text; preserve escaping of external values. Add focused interpolation, pluralization, fallback, and rendering tests where behavior changes.
 - English is the only supported language; do not add translations, negotiation, or language controls unless requested.

@@ -14,13 +14,13 @@
 
 ## Scope and units
 
-This is a reference for the current instrumentation UI, not a new token system or a specification of the illustrative mobile drawing. The authoritative values are in [base.css](../../../src/Devices.Instrumentation.Web/frontend/base.css); telemetry and state semantics are described in the [instrumentation guide](../../technical/building-instrumentation.md#dashboard-information-hierarchy).
+This is a reference for the current instrumentation UI, not a new token system or a specification of the illustrative mobile drawing. The authoritative values are in [base.css](../../../src/instrumentation/ui/frontend/base.css); telemetry and state semantics are described in the [instrumentation guide](../../technical/building-instrumentation.md#dashboard-information-hierarchy).
 
 Dimensions below are CSS values. `rem` depends on the browser's root font size; for example, `1rem` is 16px only when the root font size is 16px. Percentages depend on the containing element.
 
 ## Implementation
 
-The dashboard is a React application written in strict TypeScript and uses Material UI for its theme and Paper surfaces. The [entry point](../../../src/Devices.Instrumentation.Web/frontend/main.tsx) mounts [Dashboard.tsx](../../../src/Devices.Instrumentation.Web/frontend/Dashboard.tsx). The current layout and responsive styles are split between the [base stylesheet](../../../src/Devices.Instrumentation.Web/frontend/base.css) and [dashboard stylesheet](../../../src/Devices.Instrumentation.Web/frontend/styles.css); the Vite bundle includes both. These CSS values describe the current screen rather than a new MUI design-token system.
+The dashboard is a React application written in strict TypeScript and uses Material UI for its theme and Paper surfaces. The [entry point](../../../src/instrumentation/ui/frontend/main.tsx) mounts [Dashboard.tsx](../../../src/instrumentation/ui/frontend/Dashboard.tsx). The current layout and responsive styles are split between the [base stylesheet](../../../src/instrumentation/ui/frontend/base.css) and [dashboard stylesheet](../../../src/instrumentation/ui/frontend/styles.css); the Vite bundle includes both. These CSS values describe the current screen rather than a new MUI design-token system.
 
 ## Color and meaning
 

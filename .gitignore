@@ -2,8 +2,8 @@
 **/bin/
 **/obj/
 node_modules/
-src/Devices.BuildingControl.Web/wwwroot/dist/
-src/Devices.Instrumentation.Web/wwwroot/dist/
+**/wwwroot/dist/
+__pycache__/
 
 # Test and coverage output
 **/TestResults/
@@ -25,6 +25,10 @@ src/Devices.Instrumentation.Web/wwwroot/dist/
 *.temp
 *.bak
 *.tar
+.env
+.env.*
+!.env.example
+.secrets/
 
 # OS metadata
 .DS_Store

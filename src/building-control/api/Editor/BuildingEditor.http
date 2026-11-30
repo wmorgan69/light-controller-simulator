@@ -1,0 +1,153 @@
+# Direct API examples: start Building Control with its http launch profile.
+# The Compose gateway at http://localhost:5080 uses /api/building-control/*,
+# requires a signed-in browser session, and strips client-supplied Authorization.
+# Gateway mutations additionally require same-origin Origin and X-CSRF: 1.
+@baseUrl = http://localhost:5146
+@accessToken = replace-with-user-access-token
+@machineAccessToken = replace-with-machine-access-token
+# Copy a buildingId from the building list response.
+@buildingId = 0195b7d0-96d1-7b11-9d8a-7744b0d1c516
+@invitationId = 0195b7d0-96d1-7b11-9d8a-7744b0d1c517
+@memberId = 0195b7d0-96d1-7b11-9d8a-7744b0d1c518
+# Copy detailsRevision from the building list or detail response before editing.
+@detailsRevision = 1
+# Copy editRevision from the editor response. Update revision after each write.
+@revision = 1
+
+### List buildings available to this user, including role and optional coordinates
+GET {{baseUrl}}/api/buildings
+Authorization: Bearer {{accessToken}}
+
+### Read current building details and their revision
+GET {{baseUrl}}/api/buildings/{{buildingId}}
+Authorization: Bearer {{accessToken}}
+
+### Editor or owner with MFA: update building details (both coordinates may be null)
+PUT {{baseUrl}}/api/buildings/{{buildingId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{ "name": "North building", "latitude": 0, "longitude": 0, "detailsRevision": "{{detailsRevision}}" }
+
+### Fence an update with an unknown outcome and return current details (editor or owner with MFA)
+# Use the detailsRevision from that update; retry reconciliation if its outcome is unknown.
+POST {{baseUrl}}/api/buildings/{{buildingId}}/details/reconcile
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{ "detailsRevision": "{{detailsRevision}}" }
+
+### Read this user's local role for the building
+GET {{baseUrl}}/api/buildings/{{buildingId}}/access
+Authorization: Bearer {{accessToken}}
+
+### Owner: list members (MFA required)
+GET {{baseUrl}}/api/buildings/{{buildingId}}/members?offset=0&limit=50
+Authorization: Bearer {{accessToken}}
+
+### Owner: change a member's role
+PUT {{baseUrl}}/api/buildings/{{buildingId}}/members/{{memberId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{ "role": "operator" }
+
+### Owner: remove a member
+DELETE {{baseUrl}}/api/buildings/{{buildingId}}/members/{{memberId}}
+Authorization: Bearer {{accessToken}}
+
+### Leave this building (the last owner cannot leave)
+DELETE {{baseUrl}}/api/buildings/{{buildingId}}/membership
+Authorization: Bearer {{accessToken}}
+
+### Owner: list pending invitations
+GET {{baseUrl}}/api/buildings/{{buildingId}}/invitations?offset=0&limit=50
+Authorization: Bearer {{accessToken}}
+
+### Owner: invite a user; a 202 does not disclose whether the account exists
+POST {{baseUrl}}/api/buildings/{{buildingId}}/invitations
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{ "email": "invitee@example.test", "role": "viewer" }
+
+### Owner: revoke a pending invitation
+DELETE {{baseUrl}}/api/buildings/{{buildingId}}/invitations/{{invitationId}}
+Authorization: Bearer {{accessToken}}
+
+### List invitations matching the signed-in user's verified email
+GET {{baseUrl}}/api/invitations?offset=0&limit=50
+Authorization: Bearer {{accessToken}}
+
+### Accept an invitation using the invitee's access token
+POST {{baseUrl}}/api/invitations/{{invitationId}}/accept
+Authorization: Bearer {{accessToken}}
+
+### Decline an invitation using the invitee's access token
+POST {{baseUrl}}/api/invitations/{{invitationId}}/decline
+Authorization: Bearer {{accessToken}}
+
+### Read capabilities derived from the user's building role
+GET {{baseUrl}}/api/buildings/{{buildingId}}/capabilities
+Authorization: Bearer {{accessToken}}
+
+### Current active building and controller membership
+GET {{baseUrl}}/api/buildings/{{buildingId}}/building-view
+Authorization: Bearer {{accessToken}}
+
+### Authoritative instrumentation snapshot
+GET {{baseUrl}}/api/buildings/{{buildingId}}/controller-snapshot
+Authorization: Bearer {{machineAccessToken}}
+
+### Activation and cleanup status
+GET {{baseUrl}}/api/buildings/{{buildingId}}/building-design-status
+Authorization: Bearer {{accessToken}}
+
+### Read saved design (editor/owner membership and amr:mfa required)
+GET {{baseUrl}}/api/buildings/{{buildingId}}/building-editor
+Authorization: Bearer {{accessToken}}
+
+### Read the original four-floor design template without changing the saved building
+GET {{baseUrl}}/api/buildings/{{buildingId}}/building-editor/default-design
+Authorization: Bearer {{accessToken}}
+
+### Save and activate the design; this replaces the running building
+# Set @revision to the editRevision from the editor response.
+POST {{baseUrl}}/api/buildings/{{buildingId}}/building-editor/save
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "expectedRevision": {{revision}},
+  "design": {
+    "revision": 1,
+    "width": 20,
+    "depth": 20,
+    "floors": [{
+      "id": "floor-demo",
+      "number": 1,
+      "controllerId": "controller-demo",
+      "controllerX": 0,
+      "controllerZ": 0,
+      "rooms": []
+    }]
+  }
+}
+
+### Reconcile a save with an unknown outcome (use that save's original expectedRevision)
+# This invalidates any still-pending save with that revision, without changing or activating the design.
+POST {{baseUrl}}/api/buildings/{{buildingId}}/building-editor/reconcile
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "expectedRevision": {{revision}}
+}
+
+### Retry a pending activation
+POST {{baseUrl}}/api/buildings/{{buildingId}}/building-editor/retry
+Authorization: Bearer {{accessToken}}
+
+### Request asynchronous MQTT cleanup retry
+POST {{baseUrl}}/api/buildings/{{buildingId}}/building-editor/retry-cleanup
+Authorization: Bearer {{accessToken}}

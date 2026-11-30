@@ -22,13 +22,27 @@ The [editor specification](../plans/building-editor-spec.md) describes the desig
 From the repository root in PowerShell:
 
 ```powershell
+Remove-Item Env:\ConnectionStrings__ControlInitialization -ErrorAction SilentlyContinue
 $env:ASPNETCORE_ENVIRONMENT = 'Development'
-dotnet run --no-launch-profile --project src\Devices.BuildingControl.Web\Devices.BuildingControl.Web.csproj --urls http://localhost:5080
+dotnet run --no-launch-profile --project src\building-control\api\Devices.BuildingControl.Web.csproj --urls http://localhost:5146
 ```
 
-Open `http://localhost:5080/`, then choose **Building menu** and **Edit building**. Use a direct loopback connection: the editor is available only in Development, with loopback client and server addresses and listeners, a matching loopback host, scheme and port, and no forwarding headers. Editor mutations require a same-origin `Origin`. The editor has no authentication; local users and processes share access. Compose disables simulator HTTP mutations and does not expose editor access.
+The API runtime requires the `ConnectionStrings:Control` PostgreSQL connection and valid `Security:Authority` and `Security:Audience` settings; it starts the API only and does not serve the editor UI. The control schema must be at version 2 before the API starts; runtime startup validates version 2 and does not apply schema changes. In Compose, a one-shot initializer handles this. For direct-host use, provision the schema and run the initializer with the separate `control_migrator` connection before starting the API. For a fresh schema, the initializer applies [`001_initial.sql`](../../database/control/001_initial.sql) (version 2). Existing version-1 databases are not upgraded automatically. Run the initializer in a dedicated PowerShell process; remove the initialization connection from the environment before starting the API, which receives only the runtime `control_app` connection:
 
-The browser checks `GET /api/capabilities`; `editorAllowed` must be `true`. Otherwise the menu's edit item is disabled and its access status explains the restriction. Do not expose the simulator through a proxy or a non-loopback listener.
+```powershell
+try {
+    $env:ConnectionStrings__ControlInitialization = 'Host=localhost;Database=devices;Username=control_migrator;Password=<development-secret>'
+    dotnet run --no-launch-profile --project src\building-control\api\Devices.BuildingControl.Web.csproj -- --initialize-control
+    if ($LASTEXITCODE -ne 0) { throw "Control schema initialization failed with exit code $LASTEXITCODE." }
+}
+finally {
+    Remove-Item Env:\ConnectionStrings__ControlInitialization -ErrorAction SilentlyContinue
+}
+```
+
+The API process receives only the runtime `control_app` connection and validates schema version 2 read-only at startup. The initializer creates a fresh version-2 schema; it does not migrate or reset data. Unsupported, older, missing, unversioned or partial schemas fail closed without modifying existing data. Editor endpoints require building membership with at least the editor role and an access token containing `amr: mfa`. To use the editor UI, open `http://localhost:5080/building-control/` through the Compose gateway and sign in with an authorized account and MFA. The browser sends editor requests through the gateway at `/api/building-control/*`; the gateway removes client-supplied authorization and forwarding headers and attaches the session's access token. See the [development environment guide](development-environment.md#local-access-and-limitations).
+
+The browser checks the selected building's `/api/building-control/buildings/{buildingId}/capabilities`; `editorAllowed` must be `true`. Otherwise the menu's edit item is disabled and its access status explains the restriction. In Compose, NGINX adds `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY` to both websites; these headers prevent framing but do not replace authentication. Do not expose the gateway through a non-loopback listener or another proxy.
 
 ## Editing and saving
 
@@ -64,8 +78,11 @@ flowchart TB
     Edit -->|save| Validate("Validate local design")
     Validate -->|invalid| Edit
     Validate -->|valid| Save("Save with expected revision")
-    Save -->|conflict| Recovery("Export local edits if needed")
-    Recovery --> Reload("Discard edits and load saved design")
+    Save -->|conflict or outcome unknown| Recovery("Export local edits if needed")
+    Recovery -->|unknown: confirm discard| Fence("Fence the attempted revision")
+    Fence -->|failure: retain draft| Recovery
+    Fence -->|success| Reload
+    Recovery -->|known conflict: confirm discard| Reload("Discard edits and load saved design")
     Reload --> Edit
     Save -->|saved| Activate("Attempt activation")
     Activate -->|success| Active("Running design updated")
@@ -86,38 +103,26 @@ The simulator exposes these editor endpoints using camelCase JSON:
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/building-editor` | Read saved and active designs, edit revision, activation and cleanup status |
-| `GET` | `/api/building-editor/default-design` | Read the original four-floor template without changing saved or running state |
-| `POST` | `/api/building-editor/save` | Save `{ "expectedRevision": n, "design": {...} }` and attempt activation |
-| `POST` | `/api/building-editor/retry` | Retry activation |
-| `POST` | `/api/building-editor/retry-cleanup` | Request asynchronous controller cleanup retry |
+| `GET` | `/api/buildings/{buildingId}/building-editor` | Read saved and active designs, edit revision, activation and cleanup status |
+| `GET` | `/api/buildings/{buildingId}/building-editor/default-design` | Read the original four-floor template without changing saved or running state |
+| `POST` | `/api/buildings/{buildingId}/building-editor/save` | Save `{ "expectedRevision": n, "design": {...} }` and attempt activation |
+| `POST` | `/api/buildings/{buildingId}/building-editor/reconcile` | Fence `{ "expectedRevision": n }` for an uncertain save and return current editor state |
+| `POST` | `/api/buildings/{buildingId}/building-editor/retry` | Retry activation |
+| `POST` | `/api/buildings/{buildingId}/building-editor/retry-cleanup` | Request asynchronous controller cleanup retry |
 
-Use the returned `editRevision` as the next save's `expectedRevision`. A stale revision returns `409`, invalid designs return `400`, and disallowed editor requests return `403`. On conflict, the browser keeps local changes for export and requires explicit reconciliation before saving.
+Use the returned `editRevision` as the next save's `expectedRevision`. A stale revision returns `409`, invalid designs return `400`, and disallowed editor requests return `403`. On conflict, the browser keeps local changes for export and requires explicit recovery before saving.
 
-`GET /api/building-design-status` is not editor-restricted; it reports saved and running revisions, activation status and cleanup counts. `GET /api/building-view` returns the active design and current controllers. The [HTTP examples](../../src/Devices.BuildingControl.Web/Editor/BuildingEditor.http) include save and retry requests. **The save example replaces the building**; use an isolated database.
+For an unknown save outcome, send the save's original `expectedRevision` to `reconcile`, not a plain GET. The transaction locks the same building row as save. If save wins, reconciliation returns its resulting state; if reconciliation wins, it advances `editRevision` without changing the saved or active design, so the old save cannot commit. If the revision has already advanced, reconciliation is idempotent and returns current state; a future or nonpositive revision returns `409`. A failed or interrupted reconciliation is not proof of an outcome and must be retried. Reconciliation records an audit event in the same transaction. An edit revision can exceed the saved design revision and subsequent design revisions can have gaps.
+
+All editor endpoints in the table require editor or owner membership and verified MFA; design status and building-view reads require viewer membership. Every route is scoped to the UUID `buildingId`; an unknown building or missing membership returns `404`. These are API-local paths; browser calls use the `/api/building-control/` gateway prefix. The [HTTP examples](../../src/building-control/api/Editor/BuildingEditor.http) include building selection, save, reconciliation and retry requests. **The save example replaces the selected building's design**; use an isolated database and an authorized token.
 
 ## Persistence and activation
 
-`BuildingDesign:SqlitePath` defaults to `building-design.db` relative to the simulator content root. The database stores saved and active designs, edit revision, retired IDs and cleanup work. Schema version 4 migrates versions 1–3, retaining saved and active designs and revision; migration from versions 1–2 discards stored drafts. Unknown schema versions and nonempty unversioned databases are rejected. For backup instructions, see [simulator persistence and backup](building-control.md#persistence-and-backup).
+`BuildingDesignStore.cs` persists saved and active designs, edit revision, retired IDs and cleanup work in PostgreSQL's `control` schema. The application connects to the shared `devices` database as `control_app`; Instrumentation uses the separate `telemetry` schema and `telemetry_app`. PostgreSQL 18 or later supplies UUIDv7 primary-key defaults. Stable editor entity and controller IDs remain separate from database keys.
 
-[BuildingDesignStore.cs](../../src/Devices.BuildingControl.Web/Building/BuildingDesignStore.cs) initializes a fresh database with this version 4 schema:
+The current control schema is version 2. A fresh schema applies [`001_initial.sql`](../../database/control/001_initial.sql), including `details_revision`. The current telemetry schema remains version 1 and fresh-only. Separate control and telemetry initialization roles own their schemas; runtime application roles cannot alter schemas or update version markers. Runtime Building Control validates version 2 only. Older or unversioned schemas fail without modifying their data; no control-schema upgrade is provided. Existing SQLite databases are neither imported nor deleted; this PostgreSQL-only setup does not migrate from SQLite. See the [telemetry schema](../../database/telemetry/erd.mmd), [persistence guide](building-control.md#persistence-and-backup), and the [development environment guide](development-environment.md#postgresql-and-fresh-data).
 
-```sql
-CREATE TABLE building_design (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    saved TEXT NOT NULL, active TEXT NOT NULL,
-    edit_revision INTEGER NOT NULL
-);
-CREATE TABLE retired_design_id (id TEXT PRIMARY KEY);
-CREATE TABLE controller_cleanup (
-    controller_id TEXT PRIMARY KEY,
-    active_revision INTEGER NOT NULL,
-    status INTEGER NOT NULL
-);
-PRAGMA user_version = 4;
-```
-
-`building_design` is a single-row table whose `saved` and `active` columns hold the camelCase design JSON; each design carries its own `revision`, and `edit_revision` is the optimistic-concurrency revision compared on save. `retired_design_id` lists stable IDs that can never be reused. `controller_cleanup` tracks removed-controller MQTT cleanup, fenced by `active_revision`; `status` values are `0` pending, `1` completed, `2` cancelled and `3` failed. The separate instrumentation telemetry schema is in the [instrumentation guide](building-instrumentation.md#persistence).
+The [current control schema](../plans/building-editor-spec.md#current-control-schema) uses immutable design version rows and same-building saved and active pointers, and includes append-only audit events with bounded 90-day retention. Building Control runs a separate editor/runtime per building up to the configured `BuildingControl:MaxBuildings` (default 10); see its [ERD](../../database/control/erd.mmd). Incompatible schemas are rejected without changing their data.
 
 Save and activation are separate. Activation preserves compatible live state for retained device IDs and queues removed-controller MQTT cleanup only after activation succeeds. On startup, the last active design is restored and a different saved revision is retried. Cleanup is durable and asynchronous; its status represents broker publication, not acknowledgement by every subscriber. See the [runtime and persistence flow](../plans/building-editor-spec.md#persistence-and-runtime-integration).
 
@@ -136,7 +141,7 @@ config:
 ---
 flowchart TB
     Editor("Browser editor") -->|save| API("Building Control editor API")
-    API -->|store saved design| DB("Design SQLite")
+    API -->|store saved design| DB("PostgreSQL control schema")
     API -->|attempt activation| Connector("Simulated device connector")
     DB -->|startup: read designs| Restore("Connector restores active design")
     Restore --> Compare("Compare saved and active revisions")
@@ -155,21 +160,23 @@ flowchart TB
 
 ## Failure and recovery
 
-- **Save fails:** local edits remain in the open browser. Correct validation errors or retry; export before leaving if needed.
+- **Save fails:** local edits remain in the open browser. Correct validation errors; export before leaving if needed. If the outcome is uncertain, editing and saving stop until the user explicitly reconciles and discards local changes; export first if needed. Failure to reconcile retains the draft and uncertain state.
+- **Exit or reload with an outstanding save:** before sending a save, the browser records its expected revision in a per-building origin-local registry. A Web Lock serializes registry changes, save dispatch and recovery across same-origin tabs; Web Locks, secure-context cryptography and persistent local storage are required. The registry key hashes the building ID; it contains random marker IDs and revisions, not drafts. Hashes are deterministic, not confidentiality or account isolation: later users or scripts sharing the origin can inspect the registry and test known building IDs. Reopening fences outstanding revisions before loading. Do not clear storage before recovery; clearing browser data or switching origins/devices removes this safeguard.
+- **First open after the registry upgrade:** the editor fences the current revision once before initializing the new registry, covering saves recorded by the earlier per-marker format. This can conflict with another open editor. Close or reload older tabs before using the upgraded editor: older code does not participate in the cross-tab lock. Old raw-ID markers for other buildings remain until their building is opened and fenced; markers missed by best-effort cleanup can remain longer. Concurrent editors can also encounter a revision conflict if opening fences an outstanding save.
 - **Revision conflict:** editing stops. Export local work, or explicitly discard it and load the current saved design.
 - **Activation pending or failed:** the saved design may differ from the running design. Retry activation or restart the simulator to retry.
 - **Cleanup pending or failed:** the publisher retries while MQTT is connected. The editor also offers a retry action.
-- **Access unavailable:** viewing remains available, but editor controls are disabled. Check the Development and loopback requirements above.
+- **Access unavailable:** viewing remains available, but editor controls are disabled. Check building membership and MFA; the site offers an explicit MFA step-up when required.
 
 ## Implementation and tests
 
-The editor interface is the React component [BuildingEditor.tsx](../../src/Devices.BuildingControl.Web/frontend/editor/BuildingEditor.tsx), with editor-specific types in [BuildingEditor.types.ts](../../src/Devices.BuildingControl.Web/frontend/editor/BuildingEditor.types.ts). Its TypeScript helpers [building-editor.ts](../../src/Devices.BuildingControl.Web/frontend/editor/building-editor.ts) and [building-editor-state.ts](../../src/Devices.BuildingControl.Web/frontend/editor/building-editor-state.ts) handle validation and session state. The server uses [BuildingEditorService.cs](../../src/Devices.BuildingControl.Web/Editor/BuildingEditorService.cs), [BuildingDesignStore.cs](../../src/Devices.BuildingControl.Web/Building/BuildingDesignStore.cs), and [BuildingDesign.cs](../../src/Devices.Contracts/BuildingDesign.cs). Access policy is enforced by [EditorAccessPolicy.cs](../../src/Devices.BuildingControl.Web/Editor/EditorAccessPolicy.cs).
+The editor interface is the React component [BuildingEditor.tsx](../../src/building-control/ui/frontend/editor/BuildingEditor.tsx), with editor-specific types in [BuildingEditor.types.ts](../../src/building-control/ui/frontend/editor/BuildingEditor.types.ts). Its TypeScript helpers [building-editor.ts](../../src/building-control/ui/frontend/editor/building-editor.ts) and [building-editor-state.ts](../../src/building-control/ui/frontend/editor/building-editor-state.ts) handle validation and session state. The server uses [BuildingEditorService.cs](../../src/building-control/api/Editor/BuildingEditorService.cs), [BuildingDesignStore.cs](../../src/building-control/api/Building/BuildingDesignStore.cs), and [BuildingDesign.cs](../../src/shared/Devices.Contracts/BuildingDesign.cs); `Devices.Security` enforces JWT permissions.
 
 From the repository root:
 
 ```powershell
-dotnet test tests\Devices.Simulator.Tests\Devices.Simulator.Tests.csproj --filter "FullyQualifiedName~BuildingDesignTests|FullyQualifiedName~BuildingEditorServiceTests|FullyQualifiedName~EditorAccessPolicyTests"
-node --import tsx --test tests\building-editor.test.mjs tests\building-editor-ui.test.mjs tests\localization-en.test.mjs
+dotnet test tests\building-control\api\Devices.Simulator.Tests\Devices.Simulator.Tests.csproj --filter "FullyQualifiedName~BuildingDesignTests|FullyQualifiedName~BuildingEditorServiceTests|FullyQualifiedName~BuildingEditorApiTests|FullyQualifiedName~SimulatorCapabilitiesTests|FullyQualifiedName~ControlAudit"
+node --import tsx --test tests\building-control\ui\building-editor.test.ts tests\building-control\ui\building-editor-ui.test.ts tests\building-control\ui\localization-en.test.ts
 npm run test:components
 ```
 

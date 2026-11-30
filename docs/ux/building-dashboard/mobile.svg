@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="1100" viewBox="0 0 390 1100" role="img" aria-labelledby="title desc">
+  <title id="title">Proposed building dashboard, mobile</title>
+  <desc id="desc">A narrow, scrollable building dashboard with an invitation, a map toggle, and a selected building with stacked actions. Fictional data.</desc>
+  <rect width="390" height="1100" fill="#f5f7fb"/>
+  <g font-family="Segoe UI, sans-serif" fill="#17243a">
+    <rect width="390" height="60" fill="#ffffff"/>
+    <rect x="16" y="13" width="34" height="34" rx="9" fill="#dff3ef"/>
+    <text x="27" y="36" font-size="18" font-weight="700" fill="#087568">L</text>
+    <text x="62" y="37" font-size="16" font-weight="700">Buildings</text>
+    <text x="310" y="37" font-size="15" fill="#174b92">Sign out</text>
+    <text x="16" y="99" font-size="26" font-weight="700">Your buildings</text>
+    <text x="16" y="125" font-size="16" fill="#536176">Choose a building to get started.</text>
+    <rect x="16" y="143" width="358" height="46" rx="9" fill="#1d4ed8"/>
+    <text x="132" y="173" font-size="16" font-weight="600" fill="#ffffff">+ Add building</text>
+    <rect x="16" y="204" width="358" height="86" rx="10" fill="#eaf3ff" stroke="#a8c8f4"/>
+    <text x="32" y="232" font-size="16">1 pending building invitation</text>
+    <text x="32" y="264" font-size="16" font-weight="600" fill="#174b92">Review invitations →</text>
+    <rect x="16" y="305" width="358" height="46" rx="8" fill="#ffffff" stroke="#64748b"/>
+    <text x="151" y="335" font-size="16" font-weight="600">Show map</text>
+    <text x="16" y="390" font-size="20" font-weight="700">Buildings</text>
+    <text x="326" y="389" font-size="14" fill="#536176">3 total</text>
+    <rect x="16" y="406" width="358" height="46" rx="8" fill="#ffffff" stroke="#9baabc"/>
+    <text x="32" y="435" font-size="16" fill="#536176">Search buildings</text>
+    <rect x="16" y="468" width="358" height="368" rx="10" fill="#f2f7ff" stroke="#2d63c8" stroke-width="2"/>
+    <text x="32" y="500" font-size="18" font-weight="700">North Campus</text>
+    <text x="32" y="526" font-size="15" fill="#536176">Owner · Selected</text>
+    <rect x="32" y="542" width="326" height="48" rx="8" fill="#1d4ed8"/>
+    <text x="128" y="572" font-size="16" font-weight="600" fill="#ffffff">Building Control</text>
+    <rect x="32" y="602" width="326" height="48" rx="8" fill="#ffffff" stroke="#64748b"/>
+    <text x="128" y="632" font-size="16" font-weight="600">Instrumentation</text>
+    <rect x="32" y="662" width="326" height="48" rx="8" fill="#ffffff" stroke="#64748b"/>
+    <text x="151" y="692" font-size="16" font-weight="600">Edit design</text>
+    <rect x="32" y="722" width="326" height="48" rx="8" fill="#ffffff" stroke="#64748b"/>
+    <text x="151" y="752" font-size="16" font-weight="600">Edit details</text>
+    <text x="32" y="804" font-size="14" fill="#536176">Actions depend on your role.</text>
+    <rect x="16" y="850" width="358" height="82" rx="10" fill="#ffffff" stroke="#e1e7ef"/>
+    <text x="32" y="880" font-size="17" font-weight="700">Riverside Office</text>
+    <text x="32" y="905" font-size="15" fill="#536176">Viewer</text>
+    <rect x="16" y="946" width="358" height="82" rx="10" fill="#ffffff" stroke="#e1e7ef"/>
+    <text x="32" y="976" font-size="17" font-weight="700">West Annex</text>
+    <text x="32" y="1001" font-size="15" fill="#536176">Operator · Location not set</text>
+    <text x="16" y="1065" font-size="14" fill="#536176">Illustrative concept · not live data</text>
+  </g>
+</svg>

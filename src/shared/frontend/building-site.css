@@ -1,0 +1,51 @@
+.building-site-context {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem 1.25rem;
+  padding: .5rem 1rem;
+  border-bottom: 1px solid #d5deea;
+  font: 500 1rem/1.4 "Segoe UI", sans-serif;
+}
+.building-site-context--control {
+  color: #e9eef7;
+  background: #172033;
+  border-color: #334155;
+}
+.building-site-context--instrumentation {
+  color: #17243a;
+  background: #fff;
+}
+.building-site-context a { color: inherit; text-decoration: none; }
+.building-site-name { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.building-site-context a:hover { text-decoration: underline; }
+.building-site-context a:focus-visible,
+.building-selection-state :focus-visible {
+  outline: 3px solid #285da7;
+  outline-offset: 3px;
+}
+.building-site-context--control a:focus-visible,
+.building-selection-state--control :focus-visible { outline-color: #93c5fd; }
+.building-site-context nav { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
+.building-site-context nav a { border-bottom: 2px solid transparent; padding: .25rem 0; }
+.building-site-context nav a[aria-current="page"] {
+  border-color: currentColor;
+  font-weight: 700;
+}
+.building-selection-state {
+  max-width: 42rem;
+  margin: 3rem auto;
+  padding: 1.5rem;
+  font: 1rem/1.5 "Segoe UI", sans-serif;
+}
+.building-selection-state button,
+.building-selection-state a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-right: .75rem;
+}
+@media (max-width: 420px) {
+  .building-site-context { align-items: flex-start; flex-direction: column; }
+}

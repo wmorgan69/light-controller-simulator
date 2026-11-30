@@ -1,0 +1,141 @@
+# Multi-building and dashboard specification
+
+**Status: multi-building runtime, membership authorization, invitations and the map dashboard are implemented and under validation/review.** Real Auth0 sign-in, the real tile-provider/network path, the current full Compose smoke test, and browser/UX validation remain unverified. A fresh catalog starts empty, and building lists and actions use membership roles. Initializers do not reset existing data; incompatible schemas fail closed. Identity, building roles, membership and invitations are specified in [accounts and sign-in](accounts-and-sign-in-spec.md#building-access-phases-7-8). The accompanying designs are static UX concepts, not screenshots of the implementation.
+
+## Table of contents
+
+- [Scope and dependencies](#scope-and-dependencies)
+- [Multi-building prerequisite](#multi-building-prerequisite)
+- [Runtime, leases and deployment limit](#runtime-leases-and-deployment-limit)
+- [Fresh schema initialization](#fresh-schema-initialization)
+- [Building API and discovery contract](#building-api-and-discovery-contract)
+- [Building creation and identity](#building-creation-and-identity)
+- [Shell and site selection](#shell-and-site-selection)
+- [Building dashboard and map](#building-dashboard-and-map)
+- [Validation and acceptance](#validation-and-acceptance)
+- [Implementation notes](#implementation-notes)
+
+## Scope and dependencies
+
+The [accounts delivery sequence](accounts-and-sign-in-spec.md#delivery-sequence) implements multiple buildings, membership authorization, building invitations and the building-aware dashboard. The shell presents a membership-filtered, searchable building list with optional map imagery, building actions, membership management and invitations.
+
+Building Control owns buildings and their locations. Accounts owns users; the [building access contract](accounts-and-sign-in-spec.md#building-authorization-in-the-apis) governs the caller's membership, role, MFA and response behavior. With membership enabled, a fresh catalog starts empty and each creator becomes an owner transactionally.
+
+## Multi-building prerequisite
+
+The current [`control`](../../database/control/001_initial.sql) and [`telemetry`](../../database/telemetry/001_initial.sql) initial schemas support multiple buildings directly. They include paired optional WGS84 coordinates, building-scoped routes and telemetry keys, per-building simulator/runtime state, and the same-building constraints needed for designs, retired IDs, cleanup work, and controller snapshots. Building IDs are UUIDv7 values. The control and telemetry ERDs document the current schema.
+
+- Building name and optional coordinate pair are separate from the design. Both coordinates are null or both present; latitude is in `[-90, 90]` and longitude in `[-180, 180]`. `(0, 0)` is valid.
+- Controller IDs are unique only within a building. Telemetry rows and runtime state use `(building_id, controller_id)`, while MQTT topics include the building ID and preserve separate application credentials and topic ACLs.
+- Simulator, current controller-retained-message cleanup, retired-ID, lease and Instrumentation revision tracking are scoped per building. The current controller cleanup queue handles removals from active designs.
+- Users with `buildings:create` may create buildings using the trusted Accounts identity lookup; creator identity never comes from request data. Each creator becomes an owner under the Accounts specification.
+- Instrumentation has a machine-only discovery endpoint returning building IDs only, protected by its `simulator:read` M2M permission. It never returns names, locations, roles or membership data. The poller discovers and isolates per-building snapshots even when MQTT is unavailable; failures remain visible in transport status.
+
+### Runtime, leases and deployment limit
+
+- `BuildingControl:MaxBuildings` is a positive deployment setting, defaults to `10`, and counts every persisted building. The configured value is the hard per-process runtime bound. Building Control fails startup if existing rows exceed it; it does not silently omit buildings. Creation serializes the limit check and insert in PostgreSQL and returns `409` (`urn:devices:problem:building-limit-reached`) without creating a row when the limit is reached.
+- The runtime registry contains at most one independent simulator, design store/editor, controller map, design revision and cleanup worker state per building. A saved design has at most 10 floors, bounding the initial default of 10 buildings to at most 100 active controllers. Dynamic runtime registration occurs only after the building and its initial design commit.
+- Building Control holds one non-pooled PostgreSQL advisory-lock connection per building. A database-generated, unique integer lease key is allocated per building and combined with the database OID for the advisory lock; no lossy hash of the building UUID is used. Each lease is probed at a bounded interval. A duplicate owner or loss of any lease is fail-stop for the Building Control process. The deployment runs one Building Control process for the catalog; multi-replica sharding/failover is not part of this phase.
+- The registry and MQTT work queues are bounded by the configured building maximum, the 10-floor design bound and a fixed queue capacity. Instrumentation discovers IDs periodically and polls snapshots with bounded concurrency, so a failed or slow building cannot create unbounded work. Buildings are not deletable in phase 6, so registry size cannot silently grow and later shrink around the configured limit.
+
+```mermaid
+flowchart LR
+  Catalog[("Building catalog<br/>PostgreSQL")] --> Registry["Building Control<br/>bounded runtime registry"]
+  Registry --> Lease["One advisory lease<br/>per building"]
+  Registry --> Simulator["Isolated simulator,<br/>design and cleanup state"]
+  Simulator --> Topics["Building-scoped MQTT"]
+  Topics --> Store["Instrumentation<br/>per-building stores"]
+  Discovery["M2M ID-only discovery"] --> Poller["Bounded snapshot poller"]
+  Poller --> Simulator
+  Store --> Browser["Building-scoped APIs"]
+  Selector["Shell building selector"] --> Sites["Site links with buildingId"]
+```
+
+### Fresh schema initialization
+
+Multi-building, audit, location and scoped-key structures are defined in the current `001_initial.sql` scripts.
+
+- Compose runs separate one-shot control and telemetry initializers with their respective schema-owner credentials. A fresh control schema initializes at version 2; telemetry initializes at version 1. The control catalog starts empty; a new building receives its initial design and owner membership in one transaction.
+- Each runtime API receives only its least-privilege app role. Startup verifies the expected schema version and required objects; it does not apply DDL, change version markers, backfill old rows, reset data, or fall back to SQLite.
+- The control initializer does not upgrade existing schemas. A non-empty unversioned schema, unsupported marker, missing table, older version-1 schema or incomplete seed fails explicitly and leaves existing data unchanged.
+- MQTT topics use `buildings/{buildingId}/controllers/{controllerId}/telemetry` and `buildings/{buildingId}/controllers/{controllerId}/commands`; acknowledgements use `/commands/{commandId}/ack`. Subscribers accept only the current scoped shape. Unscoped HTTP routes and MQTT topics are not supported. The retained-message cleanup queue handles active-design controller removals.
+- Before any intentional local data reset, back up PostgreSQL and broker data and explicitly select the intended isolated volume/project. Normal startup never drops user data.
+
+### Building API and discovery contract
+
+The public browser prefixes remain `/api/building-control/*` and `/api/instrumentation/*`; the gateway removes those prefixes and forwards the listed API-local routes. Every building-scoped route requires a valid UUID `buildingId`, and a nonexistent ID returns `404`.
+
+Building Control replaces its unscoped routes as follows:
+
+| Phase-6 API-local route | Permission | Purpose |
+|---|---|---|
+| `GET /api/buildings` | Authenticated user with a trusted account ID | Membership-filtered IDs, names, locations, roles and `detailsRevision` values for the shell; rejects machine tokens. |
+| `GET /api/buildings/{buildingId}` | Viewer | Authorized building name, optional coordinates and `detailsRevision`. |
+| `POST /api/buildings` | `buildings:create` | Creates a building with its initial design; the creator comes from the authenticated identity lookup, never request JSON. Returns the created details and `detailsRevision`. |
+| `PUT /api/buildings/{buildingId}` | Editor + MFA | Updates the building name and optional coordinate pair using the current `detailsRevision`; a stale revision returns `409` (`urn:devices:problem:building-details-conflict`). |
+| `POST /api/buildings/{buildingId}/details/reconcile` | Editor + MFA | Fences a pending update with the supplied revision and returns current details for review. |
+| `GET /api/buildings/discovery` | Machine `simulator:read` | Instrumentation discovery; returns building IDs only. |
+| `GET /api/buildings/{buildingId}/controller-snapshot` | Machine `simulator:read` | Revisioned machine-poll snapshot. This is the only machine-readable building-scoped API route. |
+| `GET /api/buildings/{buildingId}/controllers`, `/controllers/{controllerId}`, `/building-view`, `/building-design-status`, `/capabilities`, `/status` | Viewer | Existing user-facing controller, view, capability and status reads, isolated to one building. |
+| `GET /api/buildings/{buildingId}/building-editor`, `/building-editor/default-design` | Editor + MFA | Existing editor reads, isolated to one building. |
+| `POST /api/buildings/{buildingId}/building-editor/save`, `/reconcile`, `/retry`, `/retry-cleanup` | Editor + MFA | Revision-checked editor actions and uncertain-save reconciliation. |
+| `POST /api/buildings/{buildingId}/rooms/{roomId}/sensor/trigger`, `/sensor/reset` | Operator | Existing room mutations, isolated to one building. |
+| `POST /api/buildings/{buildingId}/devices/{deviceId}/faults`, `DELETE /devices/{deviceId}/faults/{faultId}`, `POST /scenarios/reset`, `/scenarios/occupancy` | Operator | Existing fault and scenario mutations, isolated to one building. |
+
+Instrumentation replaces `/api/telemetry`, `/api/telemetry/{controllerId}`, `/api/events` and `/api/status` with `GET /api/buildings/{buildingId}/telemetry`, `/telemetry/{controllerId}`, `/events` and `/status`, all requiring at least the viewer building role. The authenticated poller uses only `GET /api/buildings/discovery` and the explicitly enumerated Building Control `GET /api/buildings/{buildingId}/controller-snapshot`. Machine tokens are denied every other user-facing, mutation and editor endpoint. The old unscoped API routes return `404`; there is no fallback to `/api/controllers`.
+
+### Building creation and identity
+
+- `POST /api/buildings` accepts only a nonblank name and an optional complete WGS84 coordinate pair. It rejects partial, non-finite or out-of-range values. The caller needs the global `buildings:create` permission and becomes an owner of the created building.
+- Before writing, Building Control calls the trusted internal Accounts API `GET /api/accounts/me`, forwarding the already validated user bearer token, and uses the returned local `userId` as `created_by_user_id`. `Accounts:BaseUrl` requires HTTPS except in Development or Testing, and redirects are not followed. The caller cannot supply this value. Machine tokens, missing/inactive identities, Accounts failures and invalid responses fail closed before any building is persisted.
+- The building, owner membership, a UUIDv7 saved/active design, the initial edit revision and a building-targeted audit event are inserted in one transaction. The per-deployment limit is checked under the same catalog serialization lock. The new runtime and lease are registered only after commit, independently of request cancellation; a runtime registration failure is surfaced and the host fails closed rather than returning a usable-looking building. Registration enqueues initial retained controller telemetry without waiting for MQTT.
+- `GET /api/buildings` exposes ID, name, optional coordinates, details revision and role only for buildings where the signed-in user is a member. It rejects M2M tokens. The machine-only discovery route is separate and returns IDs only.
+- A fresh catalog has no seeded building. Phase-6 development data is not automatically migrated or backfilled; an operator requiring that data must plan a separate, reviewed migration.
+
+### Shell and site selection
+
+- The signed-in shell loads the membership-filtered building list using the authenticated API and shows one labeled, keyboard-operable selector. It defaults to the first building in stable name/UUID order to preserve the existing one-building flow; a valid `buildingId` URL query takes precedence. Selecting another building updates the query string so back/forward navigation and reload preserve the choice.
+- Catalog and selected-building detail loads use bounded timeouts and offer retry. Creation remains disabled until the catalog has loaded. If a creation result is uncertain, the shell requires a catalog refresh and asks the user to check the list before trying again, rather than automatically repeating the creation request.
+- Before sending a details save, the shell records its revision in browser storage so an unresolved attempt remains visible after a reload and in other tabs of the same browser. If the outcome is unresolved, saving is disabled for that building until an editor or owner checks its current details. The check atomically fences each pending revision on the server before returning current values; any late write with a fenced revision is rejected. Checking replaces an open draft with the returned values and revision for review; a failed check leaves saving disabled. On conflict, the draft remains visible and the user must check and review the current details before retrying. Browser storage and secure-context cryptography must be available; clearing site data removes pending recovery markers.
+- Building Control and Instrumentation links are available for authorized building members and carry the selected UUID as `?buildingId=...`. Both sites use that ID for every building-scoped API request and display the selected building name with a link back to the shell; server-side membership checks remain authoritative. They do not silently substitute another building when the ID is absent, malformed or no longer in the list; they show a clear selection/recovery state.
+- The shell includes membership and invitation controls; building roles and the existing global permissions govern available actions. The map is optional, and the details form edits a building's name and optional coordinates separately from its existing design editor.
+
+```mermaid
+flowchart LR
+  read["Read details and revision"] --> draft["Edit draft"]
+  draft --> pending["Record pending revision in browser storage"]
+  pending --> save["Save with draft revision"]
+  save --> compare{"Revision still current?"}
+  compare -->|Yes| commit["Commit and advance revision"]
+  compare -->|No| conflict["Keep draft; require check"]
+  save -->|Outcome unknown| check["Fence revision and check details"]
+  conflict --> check
+  check --> draft
+  classDef default fill:#1E293B,stroke:#60A5FA,color:#F8FAFC;
+```
+
+## Building dashboard and map
+
+The shell displays buildings the user can access in a searchable list and a map panel. See the [static desktop and mobile UX concepts](../ux/building-dashboard/ux.md); they illustrate layout intent and are not screenshots.
+
+- The list is available alongside the map at desktop and narrow viewport sizes; the map panel can be expanded or hidden. Selecting a list item or marker selects the same building and exposes its Building Control and Instrumentation links. Search filters list entries and markers; if the selection stops matching, its selection and actions are cleared. Clearing search restores the entries without automatically selecting one. Buildings without coordinates stay in the list and have no marker. The list remains the keyboard-operable path to every building action.
+- **Add building** is shown only to callers with `buildings:create`. Editors and owners can open the existing design editor or use the separate **Edit details** form for the name and optional coordinates. The design link presents an explicit **Open building editor** action in Building Control after access is verified; following the link alone does not open or reconcile the editor. Creation can omit coordinates, and the form accepts both coordinates or neither, within WGS84 bounds. The device's location is not requested. APIs enforce authorization; detail edits and editor/owner actions require MFA step-up, and the user explicitly retries after verification.
+- The building-list API requires a validated user `user_account_id`, rejects machine tokens, and returns only the caller's authorized buildings: ID, name, optional coordinate pair, details revision and role. The map uses this authorized response for markers. Building-detail changes are audited persisted mutations.
+- Building list, detail, create, update and reconciliation responses carry `detailsRevision` as a positive decimal string. A details update must send the revision used to prepare the draft; stale updates return `409` with type `urn:devices:problem:building-details-conflict`. To recover, the client explicitly submits the original revision to the reconciliation endpoint, which advances it if still current before returning details. The client must require review and an explicit retry rather than replaying an update against a newer revision.
+- CesiumJS is implemented as a 2D-first map. Its tile URL, provider hostname and linked attribution are supplied by map configuration. Before imagery is requested, the user sees the provider hostname and a notice that tile requests may expose the IP address and approximate viewed area, plus browser information, referrer and access time. Building names, IDs and exact marker coordinates are not sent to the provider. The user must explicitly choose **Load map imagery** or **Continue with list only**. For OpenStreetMap tiles, the notice links to the Foundation privacy policy; for another configured provider, it links to that provider and asks the user to review its data policy.
+- Linked provider attribution is visible whenever map configuration is available, including before imagery is loaded. Follow the [OpenStreetMap tile usage policy](https://operations.osmfoundation.org/policies/tiles/) when that provider is configured: preserve normal browser Referer and caching behavior, and do not bulk-download, prefetch or offer offline downloads. The service is best-effort and may block access without notice; the configured tile URL can be changed without a software update. See the [copyright and license](https://www.openstreetmap.org/copyright).
+- If map configuration, tiles, WebGL or the provider are unavailable, the dashboard explains the failure and offers a retry; when imagery fails, the user can continue list-only. The searchable list, selection and navigation remain usable. The provider's actual network availability, data use and retention still require verification before deployment.
+- The [OpenStreetMap Foundation privacy policy](https://osmfoundation.org/wiki/Privacy_Policy) describes collection of IP address, browser/device information, referring page and access time for service operation and aggregate analysis; service providers such as CDNs may also process data. The policy does not state a tile-log retention period; verify current retention before deployment rather than assuming one.
+- The implementation shows loading, no buildings, no search matches, missing locations and errors. Pending invitations remain available on the dashboard, with their own retryable load failure. The selected building also exposes member management according to the user's role. Do not display illustrative status or telemetry as live data.
+
+## Validation and acceptance
+
+- Test two buildings with the same controller ID and verify revisions, retired IDs and cleanup in one building cannot affect the other. Test fresh initialization, unsupported and unversioned schema failures without data changes, idempotent current initialization, and building creation's trusted creator lookup and deployment limit.
+- Test machine discovery and polling of newly created buildings with MQTT unavailable, the discovery endpoint's ID-only response, no legacy-route fallback, and its authorization boundaries.
+- Phase 7/8 implementation is present: fresh initialization has no buildings, creation commits its creator's owner membership, and invitation and membership controls are integrated with the dashboard.
+- Browser/UX validation remains pending. Verify authorized list and marker data, machine-token denial, role-gated actions, coordinate pairs and bounds including `(0, 0)`, selection synchronization when filtering out a selection and clearing search, consent before third-party imagery, attribution, map failure with a usable list, keyboard navigation, and desktop and narrow-mobile layouts. Real Auth0 and tile-provider/network behavior also remain unverified.
+- Acceptance remains that the dashboard provides a list and optional map of authorized buildings, supports both site links, and stays usable without map data; buildings without coordinates remain visible in the list. Invitation behavior is described in the [accounts specification](accounts-and-sign-in-spec.md#building-invitations).
+
+## Implementation notes
+
+- CesiumJS is used for the map. Reassess tile hosting if measured usage or availability exceeds the configured provider's policy or operational suitability; browser/UX and real-provider validation are still pending.

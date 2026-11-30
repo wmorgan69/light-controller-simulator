@@ -13,7 +13,9 @@
     "types": ["vite/client"]
   },
   "include": [
-    "src/Devices.BuildingControl.Web/frontend",
-    "src/Devices.Instrumentation.Web/frontend"
+    "src/building-control/ui/frontend",
+    "src/instrumentation/ui/frontend",
+    "src/shell/ui/frontend",
+    "src/shared/frontend"
   ]
 }
