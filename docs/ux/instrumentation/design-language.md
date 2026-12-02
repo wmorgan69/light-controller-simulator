@@ -57,9 +57,10 @@ Body text uses `"DM Sans", "Segoe UI", sans-serif`; headings use `Manrope, "Sego
 
 | Viewport | Layout |
 |---|---|
-| Above `1050px` | Main width `min(1380px, calc(100% - 3rem))`; four summary columns; two controller columns; dashboard has a flexible primary column and `330px` events column. |
+| All widths | Main dashboard uses the same centered `84rem` maximum workspace as Building Control and the shell dashboard. Horizontal gutters are `1.5rem`, reduced to `1rem` at or below `760px`; the top bar content aligns to the same gutters. |
+| Above `1050px` | Four summary columns; two controller columns; dashboard has a flexible primary column and `330px` events column. |
 | At or below `1050px` | Events column becomes `290px`; controllers stack into one column. |
-| At or below `760px` | Main width `min(100% - 2rem, 600px)`; two summary columns; dashboard and controllers stack; events lose sticky positioning. |
+| At or below `760px` | Two summary columns; dashboard and controllers stack; events lose sticky positioning. |
 | At or below `420px` | Parent brand text is hidden; activity heading stacks; room information takes a full row so names and fixture markers can wrap. |
 
 The page has no fixed minimum width; its layout accommodates a `320px` viewport even when a vertical scrollbar reduces the available content width. The top bar is `66px` high, or `58px` at or below `760px`. The desktop dashboard gap is `1.25rem`; the mobile single-column gap is `1.1rem`.

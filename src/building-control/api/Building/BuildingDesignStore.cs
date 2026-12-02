@@ -9,7 +9,7 @@ public sealed record BuildingDesignWriteResult(BuildingDesignStoreStatus Status,
 
 public sealed class BuildingDesignStore
 {
-    private const int SchemaVersion = 2;
+    private const int SchemaVersion = 3;
     private const string InitializationResourceName = "Devices.BuildingControl.Web.database.control.001_initial.sql";
     private readonly string connectionString;
     private readonly Guid buildingId;
@@ -425,7 +425,8 @@ public sealed class BuildingDesignStore
                  {
                      "schema_version", "building_design", "retired_design_entity_id",
                      "controller_mqtt_retained_cleanup", "audit_event", "building_member",
-                     "building_invitation", "account_provisioning_request"
+                     "building_invitation", "account_provisioning_request", "building_invitation_attempt",
+                     "building_membership_attempt"
                  })
             EnsureTableExists(connection, transaction, table);
 
@@ -456,6 +457,10 @@ public sealed class BuildingDesignStore
         var script = ReadInitializationScript();
         if (!HasInvitationConstraints(connection, transaction))
             throw new InvalidOperationException("The control schema has incompatible invitation or outbox constraints.");
+        if (!HasInvitationAttemptConstraints(connection, transaction))
+            throw new InvalidOperationException("The control schema has incompatible invitation attempt constraints.");
+        if (!HasMembershipAttemptConstraints(connection, transaction))
+            throw new InvalidOperationException("The control schema has incompatible membership attempt constraints.");
 
         foreach (var (function, signature, securityDefiner, returnType) in new[]
                  {
@@ -470,6 +475,8 @@ public sealed class BuildingDesignStore
                      ("create_building_invitation", "control.create_building_invitation(uuid,uuid,text,text,text,text)", true, "text"),
                      ("respond_building_invitation", "control.respond_building_invitation(uuid,uuid,text,text,text,text)", true, "text"),
                      ("revoke_building_invitation", "control.revoke_building_invitation(uuid,uuid,uuid,text,text)", true, "text"),
+                     ("execute_building_invitation_attempt", "control.execute_building_invitation_attempt(uuid,uuid,uuid,text,uuid,text,text,text,text)", true, "text"),
+                     ("execute_building_membership_attempt", "control.execute_building_membership_attempt(uuid,uuid,uuid,text,uuid,text,boolean,text,text)", true, "text"),
                      ("expire_building_invitations", "control.expire_building_invitations(integer)", true, "integer"),
                      ("lock_provisioning_request", "control.lock_provisioning_request()", true, "record"),
                      ("finish_provisioning_request", "control.finish_provisioning_request(uuid,boolean,boolean)", true, "void")
@@ -508,6 +515,113 @@ public sealed class BuildingDesignStore
                 throw new InvalidOperationException($"The control schema has an incompatible control function '{function}'.");
         }
     }
+
+    private static bool HasMembershipAttemptConstraints(NpgsqlConnection connection, NpgsqlTransaction transaction) =>
+        ScalarBool(connection, transaction, """
+            SELECT
+                (SELECT count(*) = 9 FROM pg_attribute a
+                    JOIN (VALUES ('id', 'uuid'), ('attempt_id', 'uuid'), ('building_id', 'uuid'),
+                        ('actor_user_id', 'uuid'), ('operation', 'text'), ('requires_mfa', 'boolean'), ('status', 'text'),
+                        ('created_at', 'timestamptz'), ('updated_at', 'timestamptz')) r(col, typ)
+                        ON a.attname = r.col
+                    WHERE a.attrelid = 'control.building_membership_attempt'::regclass
+                        AND a.atttypid = to_regtype(r.typ) AND a.attnotnull AND a.attnum > 0 AND NOT a.attisdropped)
+                AND (SELECT count(*) = 3 FROM pg_attribute a JOIN pg_attrdef d
+                    ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+                    WHERE a.attrelid = 'control.building_membership_attempt'::regclass
+                        AND ((a.attname = 'id' AND pg_get_expr(d.adbin, d.adrelid) = 'uuidv7()')
+                            OR (a.attname IN ('created_at', 'updated_at') AND pg_get_expr(d.adbin, d.adrelid) = 'clock_timestamp()')))
+                AND (SELECT count(*) = 7 FROM pg_constraint c
+                    WHERE c.conrelid = 'control.building_membership_attempt'::regclass AND c.convalidated
+                      AND pg_get_constraintdef(c.oid) IN ('PRIMARY KEY (id)', 'UNIQUE (attempt_id)',
+                        'FOREIGN KEY (building_id) REFERENCES control.building(id)',
+                        $$CHECK ((attempt_id <> '00000000-0000-0000-0000-000000000000'::uuid))$$,
+                        $$CHECK ((actor_user_id <> '00000000-0000-0000-0000-000000000000'::uuid))$$,
+                        $$CHECK ((operation = ANY (ARRAY['role'::text, 'remove'::text, 'leave'::text, 'owner_fence'::text])))$$,
+                        $$CHECK ((status = ANY (ARRAY['completed'::text, 'fenced'::text])))$$))
+                AND EXISTS (SELECT 1 FROM pg_trigger t
+                    WHERE t.tgrelid = 'control.building_membership_attempt'::regclass
+                      AND t.tgname = 'building_membership_attempt_updated_at' AND NOT t.tgisinternal
+                      AND t.tgenabled IN ('O', 'A') AND t.tgtype = 19
+                      AND t.tgfoid = to_regprocedure('control.set_updated_at()')
+                      AND t.tgqual IS NULL AND t.tgnargs = 0 AND NOT t.tgdeferrable AND t.tgconstraint = 0)
+                AND (SELECT count(*) = 2 FROM pg_index i
+                    JOIN (VALUES
+                        ('building_membership_attempt_building_created_idx', 'building_id'),
+                        ('building_membership_attempt_actor_created_idx', 'actor_user_id')
+                    ) r(name, first_col) ON i.indexrelid = to_regclass('control.' || r.name)
+                    WHERE i.indrelid = 'control.building_membership_attempt'::regclass
+                      AND i.indisvalid AND i.indisready AND i.indnkeyatts = 2 AND i.indpred IS NULL
+                      AND pg_get_indexdef(i.indexrelid, 1, true) = r.first_col
+                      AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at')
+                AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE c.oid = 'control.building_membership_attempt'::regclass AND c.relowner = n.nspowner)
+                AND NOT has_table_privilege('control_app', 'control.building_membership_attempt',
+                    'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                AND NOT has_any_column_privilege('control_app', 'control.building_membership_attempt', 'SELECT,INSERT,UPDATE,REFERENCES')
+                AND NOT EXISTS (SELECT 1 FROM pg_class c,
+                    LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a
+                    WHERE c.oid = 'control.building_membership_attempt'::regclass AND a.grantee = 0)
+                AND COALESCE(has_function_privilege('control_app',
+                    to_regprocedure('control.execute_building_membership_attempt(uuid,uuid,uuid,text,uuid,text,boolean,text,text)'), 'EXECUTE'), false)
+                AND NOT EXISTS (SELECT 1 FROM pg_proc p,
+                    LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+                    WHERE p.oid = to_regprocedure('control.execute_building_membership_attempt(uuid,uuid,uuid,text,uuid,text,boolean,text,text)')
+                      AND a.grantee = 0 AND a.privilege_type = 'EXECUTE')
+            """);
+
+    private static bool HasInvitationAttemptConstraints(NpgsqlConnection connection, NpgsqlTransaction transaction) =>
+        ScalarBool(connection, transaction, """
+            SELECT
+                (SELECT count(*) = 7 FROM pg_attribute a
+                    JOIN (VALUES ('id', 'uuid'), ('attempt_id', 'uuid'), ('building_id', 'uuid'),
+                        ('actor_user_id', 'uuid'), ('status', 'text'),
+                        ('created_at', 'timestamptz'), ('updated_at', 'timestamptz')) r(col, typ)
+                        ON a.attname = r.col
+                    WHERE a.attrelid = 'control.building_invitation_attempt'::regclass
+                        AND a.atttypid = to_regtype(r.typ) AND a.attnotnull AND a.attnum > 0 AND NOT a.attisdropped)
+                AND (SELECT count(*) = 3 FROM pg_attribute a JOIN pg_attrdef d
+                    ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+                    WHERE a.attrelid = 'control.building_invitation_attempt'::regclass
+                        AND ((a.attname = 'id' AND pg_get_expr(d.adbin, d.adrelid) = 'uuidv7()')
+                            OR (a.attname IN ('created_at', 'updated_at') AND pg_get_expr(d.adbin, d.adrelid) = 'clock_timestamp()')))
+                AND (SELECT count(*) = 6 FROM pg_constraint c
+                    WHERE c.conrelid = 'control.building_invitation_attempt'::regclass AND c.convalidated
+                      AND pg_get_constraintdef(c.oid) IN ('PRIMARY KEY (id)', 'UNIQUE (attempt_id)',
+                        'FOREIGN KEY (building_id) REFERENCES control.building(id)',
+                        $$CHECK ((attempt_id <> '00000000-0000-0000-0000-000000000000'::uuid))$$,
+                        $$CHECK ((actor_user_id <> '00000000-0000-0000-0000-000000000000'::uuid))$$,
+                        $$CHECK ((status = ANY (ARRAY['completed'::text, 'fenced'::text])))$$))
+                AND EXISTS (SELECT 1 FROM pg_trigger t
+                    WHERE t.tgrelid = 'control.building_invitation_attempt'::regclass
+                      AND t.tgname = 'building_invitation_attempt_updated_at' AND NOT t.tgisinternal
+                      AND t.tgenabled IN ('O', 'A') AND t.tgtype = 19
+                      AND t.tgfoid = to_regprocedure('control.set_updated_at()')
+                      AND t.tgqual IS NULL AND t.tgnargs = 0 AND NOT t.tgdeferrable AND t.tgconstraint = 0)
+                AND (SELECT count(*) = 2 FROM pg_index i
+                    JOIN (VALUES
+                        ('building_invitation_attempt_building_created_idx', 'building_id'),
+                        ('building_invitation_attempt_actor_created_idx', 'actor_user_id')
+                    ) r(name, first_col) ON i.indexrelid = to_regclass('control.' || r.name)
+                    WHERE i.indrelid = 'control.building_invitation_attempt'::regclass
+                      AND i.indisvalid AND i.indisready AND i.indnkeyatts = 2 AND i.indpred IS NULL
+                      AND pg_get_indexdef(i.indexrelid, 1, true) = r.first_col
+                      AND pg_get_indexdef(i.indexrelid, 2, true) = 'created_at')
+                AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE c.oid = 'control.building_invitation_attempt'::regclass AND c.relowner = n.nspowner)
+                AND NOT has_table_privilege('control_app', 'control.building_invitation_attempt',
+                    'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                AND NOT has_any_column_privilege('control_app', 'control.building_invitation_attempt', 'SELECT,INSERT,UPDATE,REFERENCES')
+                AND NOT EXISTS (SELECT 1 FROM pg_class c,
+                    LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a
+                    WHERE c.oid = 'control.building_invitation_attempt'::regclass AND a.grantee = 0)
+                AND COALESCE(has_function_privilege('control_app',
+                    to_regprocedure('control.execute_building_invitation_attempt(uuid,uuid,uuid,text,uuid,text,text,text,text)'), 'EXECUTE'), false)
+                AND NOT EXISTS (SELECT 1 FROM pg_proc p,
+                    LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+                    WHERE p.oid = to_regprocedure('control.execute_building_invitation_attempt(uuid,uuid,uuid,text,uuid,text,text,text,text)')
+                      AND a.grantee = 0 AND a.privilege_type = 'EXECUTE')
+            """);
 
     private static bool HasInvitationConstraints(NpgsqlConnection connection, NpgsqlTransaction transaction) =>
         ScalarBool(connection, transaction, """
@@ -661,10 +775,12 @@ public sealed class BuildingDesignStore
             throw new InvalidOperationException($"The control schema is missing required table '{table}'.");
     }
 
-    private static string ReadInitializationScript()
+    private static string ReadInitializationScript() => ReadSchemaScript(InitializationResourceName);
+
+    private static string ReadSchemaScript(string resourceName)
     {
-        using var stream = typeof(BuildingDesignStore).Assembly.GetManifestResourceStream(InitializationResourceName)
-            ?? throw new InvalidOperationException($"Required database initialization resource '{InitializationResourceName}' was not found.");
+        using var stream = typeof(BuildingDesignStore).Assembly.GetManifestResourceStream(resourceName)
+            ?? throw new InvalidOperationException($"Required database schema resource '{resourceName}' was not found.");
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
     }

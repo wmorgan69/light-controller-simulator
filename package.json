@@ -18,6 +18,7 @@
     "build:shell": "vite build --mode shell"
   },
   "dependencies": {
+    "@emotion/cache": "11.14.0",
     "@emotion/react": "11.14.0",
     "@emotion/styled": "11.14.1",
     "@mui/icons-material": "9.6.0",
@@ -52,7 +53,7 @@
   },
   "overrides": {
     "eslint-plugin-jsx-a11y-x": {
-      "minimatch": "11.0.1"
+      "minimatch": "11.0.10"
     }
   }
 }

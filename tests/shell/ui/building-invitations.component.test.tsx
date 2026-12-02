@@ -1,6 +1,9 @@
-import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { webcrypto } from 'node:crypto';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { BuildingInvitations } from '../../../src/shell/ui/frontend/building-invitations';
+import { installNavigation } from '../../../src/shared/frontend/navigation';
+import { PendingBuildingAttempts } from '../../../src/shell/ui/frontend/pending-building-attempts';
 
 const buildingId = '0195b7d0-96d1-7b11-9d8a-7744b0d1c516';
 const invitationId = '0195b7d0-96d1-7b11-9d8a-7744b0d1c517';
@@ -12,10 +15,273 @@ const response = (status: number, body: unknown = {}) => ({
   status, ok: status >= 200 && status < 300, json: async () => body
 });
 
+beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
+
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   window.history.replaceState({}, '', '/');
+});
+
+it('keeps an uncertain owner attempt fenced after a list refresh and a failed check', async () => {
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === `${ownerBase}?offset=0&limit=51`) return response(200, []);
+    if (url === ownerBase && init?.method === 'POST') return response(503);
+    if (url.includes('/attempts/')) return response(503);
+    return response(500);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<BuildingInvitations buildingId={buildingId} />);
+  const email = await screen.findByLabelText('Email address');
+  expect(screen.getByRole('heading', { name: 'Invite to building' })).toBeTruthy();
+  expect(screen.getByText(/Access is granted when they accept\./)).toBeTruthy();
+  fireEvent.change(email, { target: { value: 'new@example.test' } });
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+  await screen.findByText(/invitation update needs to be checked/i);
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh invitations' }));
+  await screen.findByText('No pending invitations.');
+  expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Check invitation update' }));
+  await screen.findByText(/invitation recovery is unavailable/i);
+  expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(fetcher.mock.calls.filter(([url, init]) => url === ownerBase && init?.method === 'POST')).toHaveLength(1);
+  const retry = screen.getByRole('button', { name: 'Try again' });
+  retry.focus();
+  fireEvent.click(retry);
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Pending building invitations' }));
+});
+
+it('does not send an invitation if the recovery marker cannot be stored', async () => {
+  const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => response(200, []));
+  vi.stubGlobal('fetch', fetcher);
+  render(<BuildingInvitations buildingId={buildingId} />);
+  const email = await screen.findByLabelText('Email address');
+  fireEvent.change(email, { target: { value: 'new@example.test' } });
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(false));
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage unavailable'); });
+  fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+  await screen.findByText(/invitation recovery is unavailable/i);
+  expect(fetcher.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0);
+});
+
+it('reports a definitive invitation result if another tab already removed the marker', async () => {
+  let finish!: (value: ReturnType<typeof response>) => void;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === ownerBase && init?.method === 'POST')
+      return new Promise<ReturnType<typeof response>>(resolve => { finish = resolve; });
+    return response(200, []);
+  }));
+  render(<BuildingInvitations buildingId={buildingId} />);
+  fireEvent.change(await screen.findByLabelText('Email address'), { target: { value: 'new@example.test' } });
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  const store = await PendingBuildingAttempts.forBuilding(buildingId, 'invitation');
+  store.remove(store.list()[0]);
+  await act(async () => { finish(response(202)); });
+  await screen.findByText(/invitation requested/i);
+  expect(screen.queryByText(/invitation update could not be confirmed/i)).toBeNull();
+});
+
+it.each(['completed', 'fenced'])('recognizes a terminal %s response from a racing invitation', async status => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) =>
+    url === ownerBase && init?.method === 'POST' ? response(409, { status }) : response(200, [])));
+  render(<BuildingInvitations buildingId={buildingId} />);
+  fireEvent.change(await screen.findByLabelText('Email address'), { target: { value: 'new@example.test' } });
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+  await screen.findByText(/invitation update was checked/i);
+  expect(window.localStorage.length).toBe(0);
+});
+
+it.each(['existing', 'queued'])('refreshes invitations after a %s marker disappears in another tab', async timing => {
+  const store = await PendingBuildingAttempts.forBuilding(buildingId, 'invitation');
+  store.add();
+  const key = Object.keys(window.localStorage)[0];
+  const oldValue = window.localStorage.getItem(key);
+  if (timing === 'queued') store.remove(store.list()[0]);
+  let release!: (value: ReturnType<typeof response>) => void;
+  let lists = 0;
+  vi.stubGlobal('fetch', vi.fn(async () => {
+    lists++;
+    return lists === 1 ? response(200, []) : new Promise<ReturnType<typeof response>>(resolve => { release = resolve; });
+  }));
+  render(<BuildingInvitations buildingId={buildingId} />);
+  const email = await screen.findByLabelText('Email address');
+  await waitFor(() => expect((email as HTMLInputElement).disabled).toBe(timing === 'existing'));
+  if (timing === 'existing') window.localStorage.removeItem(key);
+  else fireEvent(window, new StorageEvent('storage', { key, newValue: oldValue }));
+  fireEvent(window, new StorageEvent('storage', { key, oldValue }));
+  await waitFor(() => expect(release).toBeTypeOf('function'));
+  expect((email as HTMLInputElement).disabled).toBe(true);
+  await act(async () => { release(response(200, [])); });
+  await waitFor(() => expect((screen.getByLabelText('Email address') as HTMLInputElement).disabled).toBe(false));
+});
+
+it('refreshes after a removal arrives before invitation marker storage initializes', async () => {
+  const createStore = PendingBuildingAttempts.forBuilding.bind(PendingBuildingAttempts);
+  let releaseStore!: () => void;
+  vi.spyOn(PendingBuildingAttempts, 'forBuilding').mockImplementation((id, kind, account) => kind === 'invitation'
+    ? new Promise(resolve => { releaseStore = () => { void createStore(id, kind, account).then(resolve); }; })
+    : createStore(id, kind, account));
+  let releaseList!: (value: ReturnType<typeof response>) => void;
+  let reads = 0;
+  vi.stubGlobal('fetch', vi.fn(async () => ++reads === 1 ? response(200, []) :
+    new Promise<ReturnType<typeof response>>(resolve => { releaseList = resolve; })));
+  render(<BuildingInvitations buildingId={buildingId} />);
+  const email = await screen.findByLabelText('Email address');
+  await waitFor(() => expect(releaseStore).toBeTypeOf('function'));
+  expect((email as HTMLInputElement).disabled).toBe(true);
+  fireEvent(window, new StorageEvent('storage', { key: 'devices:building-invitation-attempt-v1:other', oldValue: '1' }));
+  await waitFor(() => expect(releaseList).toBeTypeOf('function'));
+  await act(async () => { releaseStore(); });
+  expect((email as HTMLInputElement).disabled).toBe(true);
+  await act(async () => { releaseList(response(200, [])); });
+  await waitFor(() => expect((email as HTMLInputElement).disabled).toBe(false));
+});
+
+it('reports a cross-owner attempt conflict without claiming reconciliation', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) =>
+    url === ownerBase && init?.method === 'POST'
+      ? response(409, { type: 'https://tools.ietf.org/html/rfc9110#section-15.5.10', title: 'Invitation attempt conflict' })
+      : response(200, [])));
+  render(<BuildingInvitations buildingId={buildingId} />);
+  fireEvent.change(await screen.findByLabelText('Email address'), { target: { value: 'new@example.test' } });
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+  await screen.findByText(/request conflicted and was not applied/i);
+  expect(window.localStorage.length).toBe(1);
+  expect(screen.queryByText(/invitation update was checked/i)).toBeNull();
+});
+
+it('retains the marker when reconciliation requires MFA and retries only on request', async () => {
+  let mfa = true;
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === `${ownerBase}?offset=0&limit=51`) return response(200, []);
+    if (url === ownerBase && init?.method === 'POST') return response(503);
+    if (url.includes('/attempts/')) return mfa
+      ? response(403, { type: 'urn:devices:problem:mfa-required' }) : response(200, { status: 'fenced' });
+    return response(500);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<BuildingInvitations buildingId={buildingId} />);
+  const email = await screen.findByLabelText('Email address');
+  fireEvent.change(email, { target: { value: 'new@example.test' } });
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+  await screen.findByText(/invitation update needs to be checked/i);
+  fireEvent.click(screen.getByRole('button', { name: 'Check invitation update' }));
+  await screen.findByRole('link', { name: 'Verify with multi-factor authentication' });
+  expect(screen.getByText(/invitation update needs to be checked/i)).toBeTruthy();
+  mfa = false;
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh invitations' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Check invitation update' }));
+  await screen.findByText(/invitation update was checked/i);
+  expect(fetcher.mock.calls.filter(([url, init]) => url === ownerBase && init?.method === 'POST')).toHaveLength(1);
+});
+
+it('distinguishes recovery capacity limits from invitation limits', async () => {
+  const fetcher = vi.fn(async (_url: string, init?: RequestInit) => init?.method === 'POST'
+    ? response(429, { type: 'urn:devices:problem:invitation-attempt-limit' }) : response(200, []));
+  vi.stubGlobal('fetch', fetcher);
+  render(<BuildingInvitations buildingId={buildingId} />);
+  const email = await screen.findByLabelText('Email address');
+  fireEvent.change(email, { target: { value: 'new@example.test' } });
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+  await screen.findByText(/invitation recovery capacity was reached/i);
+  expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByText(/invitation update needs to be checked/i)).toBeNull();
+  const retry = screen.getByRole('button', { name: 'Try again' });
+  retry.focus();
+  fireEvent.click(retry);
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Pending building invitations' }));
+});
+
+it('retains an unknown attempt when reconciliation reaches capacity', async () => {
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === ownerBase && init?.method === 'POST') return response(503);
+    if (url.includes('/attempts/')) return response(429, { type: 'urn:devices:problem:invitation-attempt-limit' });
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<BuildingInvitations buildingId={buildingId} />);
+  fireEvent.change(await screen.findByLabelText('Email address'), { target: { value: 'new@example.test' } });
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Check invitation update' }));
+  await screen.findByText(/invitation recovery capacity was reached/i);
+  expect(screen.getByText(/invitation update needs to be checked/i)).toBeTruthy();
+  expect(window.localStorage.length).toBe(1);
+  expect(fetcher.mock.calls.filter(([url, init]) => url === ownerBase && init?.method === 'POST')).toHaveLength(1);
+});
+
+it('does not steal focus if the user moves during an invitation check', async () => {
+  let finish!: (value: ReturnType<typeof response>) => void;
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === `${ownerBase}?offset=0&limit=51`) return response(200, []);
+    if (url === ownerBase && init?.method === 'POST') return response(503);
+    if (url.includes('/attempts/')) return new Promise<ReturnType<typeof response>>(resolve => { finish = resolve; });
+    return response(500);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<><button type="button">Other control</button><BuildingInvitations buildingId={buildingId} /></>);
+  fireEvent.change(await screen.findByLabelText('Email address'), { target: { value: 'new@example.test' } });
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+  const check = await screen.findByRole('button', { name: 'Check invitation update' });
+  check.focus();
+  fireEvent.click(check);
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  expect(check.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(check);
+  expect(fetcher.mock.calls.filter(([url]) => url.includes('/attempts/'))).toHaveLength(1);
+  const other = screen.getByRole('button', { name: 'Other control' });
+  other.focus();
+  finish(response(200, { status: 'fenced' }));
+  await screen.findByText(/invitation update was checked/i);
+  expect(document.activeElement).toBe(other);
+});
+
+it('preserves an uncertain owner attempt across navigation until explicitly reconciled', async () => {
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === `${ownerBase}?offset=0&limit=51`) return response(200, []);
+    if (url === ownerBase && init?.method === 'POST') {
+      expect(new Headers(init.headers).get('X-Invitation-Attempt')).toMatch(/^[a-f0-9-]{36}$/);
+      throw new Error('network');
+    }
+    if (url.includes('/attempts/') && url.endsWith('/reconcile')) return response(200, { status: 'fenced' });
+    return response(500);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const uninstall = installNavigation();
+  try {
+    const first = render(<><a href="/instrumentation/">Instrumentation</a><BuildingInvitations buildingId={buildingId} /></>);
+    const email = await screen.findByLabelText('Email address');
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(true));
+    fireEvent.change(email, { target: { value: 'new@example.test' } });
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.submit(screen.getByRole('form', { name: 'Invite to building' }));
+    await screen.findByText(/invitation update could not be confirmed/i);
+    expect(JSON.stringify(window.localStorage)).not.toContain('new@example.test');
+    fireEvent.click(screen.getByRole('link', { name: 'Instrumentation' }));
+    expect(window.location.pathname).toBe('/instrumentation/');
+    first.unmount();
+    render(<BuildingInvitations buildingId={buildingId} />);
+    await screen.findByText(/invitation update needs to be checked/i);
+    expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(true);
+    const check = screen.getByRole('button', { name: 'Check invitation update' });
+    check.focus();
+    fireEvent.click(check);
+    const checked = await screen.findByText(/invitation update was checked/i);
+    await waitFor(() => expect(document.activeElement).toBe(checked));
+    expect(fetcher.mock.calls.filter(([url, init]) => url === ownerBase && init?.method === 'POST')).toHaveLength(1);
+    expect(fetcher.mock.calls.filter(([url]) => url.includes('/attempts/'))).toHaveLength(1);
+  } finally { uninstall(); }
 });
 
 it('lists invitations without a building membership and accepts only after confirmation', async () => {

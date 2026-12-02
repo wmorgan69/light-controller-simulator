@@ -2,7 +2,12 @@ using Npgsql;
 using NpgsqlTypes;
 using Devices.Security;
 
-public enum BuildingMembershipChangeStatus { Changed, Unchanged, BuildingNotFound, MemberNotFound, LastOwner, NotAuthorized, MfaRequired }
+public enum BuildingMembershipChangeStatus
+{
+    Changed, Unchanged, BuildingNotFound, MemberNotFound, LastOwner, NotAuthorized, MfaRequired,
+    AttemptCompleted, AttemptFenced, AttemptConflict, AttemptRateLimited
+}
+public enum BuildingMembershipReconcileStatus { Completed, Fenced, BuildingNotFound, NotAuthorized, MfaRequired, AttemptConflict, AttemptRateLimited }
 
 public sealed record BuildingMember(Guid UserAccountId, string Role);
 
@@ -26,9 +31,13 @@ public sealed class BuildingMembershipStore(string connectionString)
         Change(buildingId, userAccountId, role, auditEvent);
 
     public BuildingMembershipChangeStatus SetExistingRole(
-        Guid buildingId, Guid userAccountId, BuildingRole role, ControlAuditEvent auditEvent)
+        Guid buildingId, Guid userAccountId, BuildingRole role, ControlAuditEvent auditEvent, Guid? attemptId = null, bool mfa = true)
     {
         ArgumentNullException.ThrowIfNull(auditEvent);
+        if (buildingId == Guid.Empty || userAccountId == Guid.Empty || !Enum.IsDefined(role))
+            throw new ArgumentException("A building, account, and valid role are required.");
+        if (attemptId is { } attempt)
+            return ParseChangeStatus(ExecuteAttempt(buildingId, attempt, "role", userAccountId, role, mfa, auditEvent));
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
         using (var building = Command(connection, transaction,
@@ -63,12 +72,20 @@ public sealed class BuildingMembershipStore(string connectionString)
     }
 
     public BuildingMembershipChangeStatus Remove(
-        Guid buildingId, Guid userAccountId, ControlAuditEvent auditEvent) =>
-        Change(buildingId, userAccountId, null, auditEvent);
+        Guid buildingId, Guid userAccountId, ControlAuditEvent auditEvent, Guid? attemptId = null, bool mfa = true)
+    {
+        if (buildingId == Guid.Empty || userAccountId == Guid.Empty)
+            throw new ArgumentException("Building and account IDs are required.");
+        return attemptId is { } attempt
+            ? ParseChangeStatus(ExecuteAttempt(buildingId, attempt, "remove", userAccountId, null, mfa, auditEvent))
+            : Change(buildingId, userAccountId, null, auditEvent);
+    }
 
     public BuildingMembershipChangeStatus Leave(
-        Guid buildingId, bool mfa, ControlAuditEvent auditEvent)
+        Guid buildingId, bool mfa, ControlAuditEvent auditEvent, Guid? attemptId = null)
     {
+        if (attemptId is { } attempt)
+            return ParseChangeStatus(ExecuteAttempt(buildingId, attempt, "leave", null, null, mfa, auditEvent));
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
         using var command = Command(connection, transaction, """
@@ -78,6 +95,46 @@ public sealed class BuildingMembershipStore(string connectionString)
         command.Parameters.AddWithValue("mfa", mfa);
         AddAudit(command, auditEvent);
         var result = ReadStatus(command);
+        transaction.Commit();
+        return result;
+    }
+
+    public BuildingMembershipReconcileStatus ReconcileAttempt(
+        Guid buildingId, Guid attemptId, bool asOwner, bool mfa, ControlAuditEvent auditEvent) =>
+        ExecuteAttempt(buildingId, attemptId, asOwner ? "reconcile_owner" : "reconcile_leave",
+            null, null, mfa, auditEvent) switch
+        {
+            "completed" => BuildingMembershipReconcileStatus.Completed,
+            "fenced" => BuildingMembershipReconcileStatus.Fenced,
+            "building_not_found" => BuildingMembershipReconcileStatus.BuildingNotFound,
+            "not_authorized" => BuildingMembershipReconcileStatus.NotAuthorized,
+            "mfa_required" => BuildingMembershipReconcileStatus.MfaRequired,
+            "attempt_conflict" => BuildingMembershipReconcileStatus.AttemptConflict,
+            "attempt_rate_limited" => BuildingMembershipReconcileStatus.AttemptRateLimited,
+            _ => throw new InvalidDataException("Invalid membership reconciliation result.")
+        };
+
+    private string ExecuteAttempt(Guid buildingId, Guid attemptId, string operation, Guid? userId,
+        BuildingRole? role, bool mfa, ControlAuditEvent auditEvent)
+    {
+        ArgumentNullException.ThrowIfNull(auditEvent);
+        if (buildingId == Guid.Empty || attemptId == Guid.Empty || auditEvent.ActorUserId is not Guid actor || actor == Guid.Empty ||
+            string.IsNullOrWhiteSpace(auditEvent.ActorSubject) || string.IsNullOrWhiteSpace(auditEvent.CorrelationId))
+            throw new ArgumentException("Building, attempt, and audit actor are required.");
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        using var command = Command(connection, transaction, """
+            SELECT control.execute_building_membership_attempt(
+                @building, @actor, @attempt, @operation, @user, @role, @mfa, @subject, @correlation)
+            """);
+        command.Parameters.AddWithValue("building", buildingId);
+        command.Parameters.AddWithValue("attempt", attemptId);
+        command.Parameters.AddWithValue("operation", operation);
+        command.Parameters.AddWithValue("user", NpgsqlDbType.Uuid, (object?)userId ?? DBNull.Value);
+        command.Parameters.AddWithValue("role", NpgsqlDbType.Text, (object?)role?.ToString().ToLowerInvariant() ?? DBNull.Value);
+        command.Parameters.AddWithValue("mfa", mfa);
+        AddAudit(command, auditEvent);
+        var result = command.ExecuteScalar() as string ?? throw new InvalidDataException("Missing membership attempt result.");
         transaction.Commit();
         return result;
     }
@@ -157,7 +214,10 @@ public sealed class BuildingMembershipStore(string connectionString)
     }
 
     private static BuildingMembershipChangeStatus ReadStatus(NpgsqlCommand command) =>
-        (command.ExecuteScalar() as string) switch
+        ParseChangeStatus(command.ExecuteScalar() as string);
+
+    private static BuildingMembershipChangeStatus ParseChangeStatus(string? result) =>
+        result switch
         {
             "changed" => BuildingMembershipChangeStatus.Changed,
             "unchanged" => BuildingMembershipChangeStatus.Unchanged,
@@ -166,6 +226,10 @@ public sealed class BuildingMembershipStore(string connectionString)
             "last_owner" => BuildingMembershipChangeStatus.LastOwner,
             "not_authorized" => BuildingMembershipChangeStatus.NotAuthorized,
             "mfa_required" => BuildingMembershipChangeStatus.MfaRequired,
+            "attempt_completed" => BuildingMembershipChangeStatus.AttemptCompleted,
+            "attempt_fenced" => BuildingMembershipChangeStatus.AttemptFenced,
+            "attempt_conflict" => BuildingMembershipChangeStatus.AttemptConflict,
+            "attempt_rate_limited" => BuildingMembershipChangeStatus.AttemptRateLimited,
             _ => throw new InvalidDataException("The membership operation returned an invalid status.")
         };
 
@@ -186,9 +250,11 @@ public sealed class BuildingMembershipStore(string connectionString)
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT b.id, b.name, b.latitude, b.longitude, m.role, b.details_revision
+            SELECT b.id, b.name, b.latitude, b.longitude, m.role, b.details_revision,
+                jsonb_array_length(d.design -> 'floors')
             FROM control.building_member AS m
             JOIN control.building AS b ON b.id = m.building_id
+            JOIN control.building_design AS d ON d.id = b.active_design_id AND d.building_id = b.id
             WHERE m.user_account_id = @user
             ORDER BY lower(b.name), b.id
             """;
@@ -204,7 +270,8 @@ public sealed class BuildingMembershipStore(string connectionString)
                 reader.IsDBNull(2) ? null : reader.GetDouble(2),
                 reader.IsDBNull(3) ? null : reader.GetDouble(3),
                 role.ToString().ToLowerInvariant(),
-                reader.GetInt64(5).ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                reader.GetInt64(5).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                reader.GetInt32(6)));
         }
 
         return buildings;

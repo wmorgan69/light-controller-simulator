@@ -35,14 +35,17 @@ public sealed class SimulatorCapabilitiesTests
     }
 
     [Theory]
-    [InlineData(BuildingRole.Viewer, false, false, false)]
-    [InlineData(BuildingRole.Operator, true, false, false)]
-    [InlineData(BuildingRole.Editor, true, false, false)]
-    [InlineData(BuildingRole.Editor, true, true, false)]
-    [InlineData(BuildingRole.Owner, true, true, true)]
+    [InlineData(BuildingRole.Viewer, false, false, false, false, false)]
+    [InlineData(BuildingRole.Operator, true, false, false, false, false)]
+    [InlineData(BuildingRole.Editor, true, false, true, true, false)]
+    [InlineData(BuildingRole.Editor, true, true, false, true, false)]
+    [InlineData(BuildingRole.Owner, true, false, true, true, false)]
+    [InlineData(BuildingRole.Owner, true, true, false, true, true)]
     public async Task CapabilitiesReflectTheLocalBuildingRole(
         BuildingRole role,
         bool expectedMutations,
+        bool mfa,
+        bool expectedEditorMfaRequired,
         bool expectedEditor,
         bool expectedOwner)
     {
@@ -50,7 +53,7 @@ public sealed class SimulatorCapabilitiesTests
         await using (app)
         {
             await app.StartAsync();
-            using var client = CreateClient(app, authenticated: true, mfa: expectedEditor);
+            using var client = CreateClient(app, authenticated: true, mfa);
 
             using var response = await client.GetAsync($"/api/buildings/{BuildingId}/capabilities");
             response.EnsureSuccessStatusCode();
@@ -59,12 +62,13 @@ public sealed class SimulatorCapabilitiesTests
             Assert.Equal(role.ToString().ToLowerInvariant(), json.RootElement.GetProperty("role").GetString());
             Assert.Equal(expectedMutations, json.RootElement.GetProperty("mutationsAllowed").GetBoolean());
             Assert.Equal(expectedEditor, json.RootElement.GetProperty("editorAllowed").GetBoolean());
+            Assert.Equal(expectedEditorMfaRequired, json.RootElement.GetProperty("editorMfaRequired").GetBoolean());
             Assert.Equal(expectedOwner, json.RootElement.GetProperty("ownerAllowed").GetBoolean());
         }
     }
 
     [Fact]
-    public async Task EditorCapabilityRequiresMfaEvenForAnEditorMember()
+    public async Task EditorCapabilitySeparatesDraftAccessFromMfaRequiredForWrites()
     {
         var (app, _) = CreateApp(BuildingRole.Editor);
         await using (app)
@@ -75,7 +79,27 @@ public sealed class SimulatorCapabilitiesTests
             using var response = await client.GetAsync($"/api/buildings/{BuildingId}/capabilities");
             response.EnsureSuccessStatusCode();
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            Assert.False(json.RootElement.GetProperty("editorAllowed").GetBoolean());
+            Assert.True(json.RootElement.GetProperty("editorAllowed").GetBoolean());
+            Assert.True(json.RootElement.GetProperty("editorMfaRequired").GetBoolean());
+        }
+    }
+
+    [Theory]
+    [InlineData(BuildingRole.Editor)]
+    [InlineData(BuildingRole.Owner)]
+    public async Task CompletedLoginMfaProofEnablesEditingWithoutAnotherChallenge(BuildingRole role)
+    {
+        var (app, _) = CreateApp(role);
+        await using (app)
+        {
+            await app.StartAsync();
+            using var client = CreateClient(app, authenticated: true);
+            client.DefaultRequestHeaders.Add("X-Test-Mfa-Authenticated", "true");
+            using var response = await client.GetAsync($"/api/buildings/{BuildingId}/capabilities");
+            response.EnsureSuccessStatusCode();
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.True(json.RootElement.GetProperty("editorAllowed").GetBoolean());
+            Assert.Equal(role == BuildingRole.Owner, json.RootElement.GetProperty("ownerAllowed").GetBoolean());
         }
     }
 
@@ -144,6 +168,8 @@ public sealed class SimulatorCapabilitiesTests
             };
             if (Request.Headers["X-Test-Mfa"] == "true")
                 claims.Add(new("amr", "mfa"));
+            if (Request.Headers["X-Test-Mfa-Authenticated"] == "true")
+                claims.Add(new(PermissionAuthorization.MfaAuthenticatedClaim, "true"));
             var identity = new ClaimsIdentity(claims, Scheme.Name);
             return Task.FromResult(AuthenticateResult.Success(
                 new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name)));

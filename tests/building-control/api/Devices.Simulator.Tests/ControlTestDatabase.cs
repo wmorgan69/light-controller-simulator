@@ -76,6 +76,10 @@ internal static class ControlTestDatabase
             command.CommandText = """
                 DROP TABLE IF EXISTS control.audit_event;
                 DROP FUNCTION IF EXISTS control.delete_expired_audit_events(integer);
+                DROP FUNCTION IF EXISTS control.execute_building_invitation_attempt(uuid, uuid, uuid, text, uuid, text, text, text, text);
+                DROP TABLE IF EXISTS control.building_invitation_attempt;
+                DROP FUNCTION IF EXISTS control.execute_building_membership_attempt(uuid, uuid, uuid, text, uuid, text, boolean, text, text);
+                DROP TABLE IF EXISTS control.building_membership_attempt;
                 DROP TABLE IF EXISTS control.account_provisioning_request;
                 DROP TABLE IF EXISTS control.building_invitation;
                 DROP FUNCTION IF EXISTS control.create_building_invitation(uuid, uuid, text, text, text, text);

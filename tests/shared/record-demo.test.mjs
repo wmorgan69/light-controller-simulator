@@ -1,8 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { activateRoomControl, captureBuildingLightingDemo, recordingCamera, rotateFullTurn, selectBaselineRoom, selectFloor2OfficeA, showDashboardUpdate, showFloorLayouts, showOccupancyScenario, showSiteAddress } from '../../docs/assets/record-demo.mjs';
+import { activateRoomControl, captureBuildingLightingDemo, recordingApiPath, recordingCamera, rotateFullTurn, selectBaselineRoom, selectFloor2OfficeA, showDashboardUpdate, showFloorLayouts, showOccupancyScenario, showScenarioChapter, showSiteAddress } from '../../docs/assets/record-demo.mjs';
 import { fieldOfViewForAspect, selectedFloorCamera } from '../../src/building-control/ui/frontend/scene/floor-view.ts';
+
+const siteUrls = {
+  simulatorUrl: 'http://localhost:5082/building-control/?buildingId=0195b7d0-96d1-7b11-9d8a-7744b0d1c516',
+  instrumentationUrl: 'http://localhost:5082/instrumentation/?buildingId=0195b7d0-96d1-7b11-9d8a-7744b0d1c516'
+};
 
 test('recording camera uses the simulator floor preset at desktop and mobile widths', async () => {
   for (const width of [320, 1280]) {
@@ -146,11 +151,13 @@ test('holds the verified dashboard update for five seconds', async () => {
 test('shows the occupancy scenario and holds the resulting lights before the dashboard', async () => {
   const steps = [];
   const button = {
+    waitFor: async () => steps.push('ready'),
     scrollIntoViewIfNeeded: async () => steps.push('visible'),
     hover: async () => steps.push('hover')
   };
   const counts = { occupied: 5, faults: 0 };
   const page = {
+    evaluate: async () => steps.push('paint'),
     getByRole: (role, { name }) => name === 'All floors'
       ? { click: async () => steps.push('all floors') }
       : button,
@@ -172,8 +179,42 @@ test('shows the occupancy scenario and holds the resulting lights before the das
     }
   );
   assert.equal(result, counts);
-  assert.deepEqual(steps, ['all floors', 'Occupancy demo', 'visible', 'hover', 1500,
+  assert.deepEqual(steps, ['all floors', 'ready', 'visible', 'paint', 500, 'Occupancy demo', 'hover', 1500,
     '/api/scenarios/occupancy', 'verified', 6000]);
+});
+
+test('upcoming scenario chapters wait for the control page to paint, not the preceding instrumentation hold', async () => {
+  const steps = [];
+  const control = {
+    waitFor: async options => {
+      assert.deepEqual(options, { state: 'visible' });
+      steps.push('control ready');
+    },
+    scrollIntoViewIfNeeded: async () => steps.push('control in view')
+  };
+  const page = {
+    evaluate: async () => steps.push('control painted'),
+    waitForTimeout: async duration => steps.push(['hold', duration]),
+    screencast: { showChapter: async title => steps.push(title) }
+  };
+  await showScenarioChapter(page, 'Sensor fault', control);
+  assert.deepEqual(steps, ['control ready', 'control in view', 'control painted',
+    ['hold', 500], 'Sensor fault']);
+  control.waitFor = async () => { throw new Error('Control page not ready'); };
+  await assert.rejects(showScenarioChapter(page, 'Occupancy', control), /not ready/);
+  assert.equal(steps.at(-1), 'Sensor fault');
+});
+
+test('recording requests target only the building selected in the site URL', () => {
+  const id = '0195b7d0-96d1-7b11-9d8a-7744b0d1c516';
+  assert.equal(recordingApiPath(`http://localhost:5082/building-control/?buildingId=${id}`,
+    '/api/controllers'), `/api/building-control/buildings/${id}/controllers`);
+  assert.throws(() => recordingApiPath('http://localhost:5082/building-control/', '/api/controllers'),
+    /valid buildingId/);
+  assert.throws(() => recordingApiPath('http://localhost:5082/?buildingId=bad', '/api/controllers'),
+    /valid buildingId/);
+  assert.throws(() => recordingApiPath(`http://localhost:5082/?buildingId=${id}`, '/auth/logout'),
+    /simulator API path/);
 });
 
 test('rejects incomplete screencast support before changing simulator state', async () => {
@@ -186,6 +227,20 @@ test('rejects incomplete screencast support before changing simulator state', as
     await assert.rejects(captureBuildingLightingDemo(page, 'output'), /screencast support/);
     assert.equal(visited, false);
   }
+});
+
+test('rejects missing or mismatched recording targets before visiting either site', async () => {
+  const page = {
+    screencast: Object.fromEntries(['start', 'stop', 'showChapter'].map(method => [method, () => {}])),
+    goto: async () => assert.fail('Invalid targets must not change simulator state.')
+  };
+  await assert.rejects(captureBuildingLightingDemo(page, 'output'), /site URLs are required/);
+  await assert.rejects(captureBuildingLightingDemo(page, 'output', {
+    ...siteUrls, instrumentationUrl: siteUrls.instrumentationUrl.replace('c516', 'c517')
+  }), /same building on the same origin/);
+  await assert.rejects(captureBuildingLightingDemo(page, 'output', {
+    ...siteUrls, instrumentationUrl: siteUrls.instrumentationUrl.replace('5082', '5083')
+  }), /same building on the same origin/);
 });
 
 test('a full rotation drags horizontally by the canvas height', async () => {
@@ -233,13 +288,14 @@ test('captures the overview and waits for current dashboard light counts', async
   let lightReads = 0;
   const screenshotViews = [];
   const page = {
+    url: () => 'http://localhost:5082/building-control/?buildingId=0195b7d0-96d1-7b11-9d8a-7744b0d1c516',
     screencast: Object.fromEntries(
       ['start', 'stop', 'showActions', 'showChapter'].map(method => [method, async () => {}])
     ),
-    evaluate: async fn => {
+    evaluate: async (fn, argument) => {
       const source = fn.toString();
       if (source.includes('visibilityState')) return 'visible';
-      if (source.includes('/api/controllers')) {
+      if (argument?.apiPath?.endsWith('/controllers')) {
         return [{ faults: [], rooms: [{ presence: occupied, lightStrips: Array(6).fill({ isOn: occupied }) }] }];
       }
     },
@@ -278,7 +334,7 @@ test('captures the overview and waits for current dashboard light counts', async
       if (path.endsWith('lighting-instrumentation.png')) throw new Error('stop after screenshots');
     }
   };
-  await assert.rejects(captureBuildingLightingDemo(page, 'output'), /stop after screenshots/);
+  await assert.rejects(captureBuildingLightingDemo(page, 'output', siteUrls), /stop after screenshots/);
   assert.equal(screenshotViews[0].selectedFloor, 'All floors');
   assert.match(screenshotViews[0].path, /(?:^|[\\/])building-control\.png$/);
   assert.ok(screenshotViews[1].lightReads >= 2);
@@ -288,6 +344,7 @@ test('restores the baseline if initial reset fails', async () => {
   const requests = [];
   let stateReads = 0;
   const page = {
+    url: () => 'http://localhost:5082/building-control/?buildingId=0195b7d0-96d1-7b11-9d8a-7744b0d1c516',
     screencast: Object.fromEntries(
       ['start', 'stop', 'showActions', 'showChapter'].map(method => [method, async () => {}])
     ),
@@ -314,6 +371,117 @@ test('restores the baseline if initial reset fails', async () => {
       isVisible: async () => true
     })
   };
-  await assert.rejects(captureBuildingLightingDemo(page, 'output'), /Resetting the building failed: HTTP 500/);
+  await assert.rejects(captureBuildingLightingDemo(page, 'output', siteUrls), /Resetting the building failed: HTTP 500/);
   assert.deepEqual(requests, [500, 200, 200]);
+});
+
+test('records scoped scenarios in order, then stops recording before restoring the baseline', async context => {
+  let time = 0;
+  context.mock.method(globalThis.performance, 'now', () => { time += 250; return time; });
+  let currentUrl = siteUrls.simulatorUrl;
+  let baseline = false;
+  let presence = false;
+  let fault = false;
+  let occupancy = false;
+  const steps = [];
+  const pendingResponses = [];
+  const api = '/api/building-control/buildings/0195b7d0-96d1-7b11-9d8a-7744b0d1c516';
+  const counts = () => ({
+    occupied: occupancy ? 5 : Number(baseline) + Number(presence && !fault),
+    faults: Number(fault),
+    lights: occupancy ? 20 : Number(baseline) * 6 + Number(presence)
+  });
+  const mutate = (name, path) => {
+    steps.push(name);
+    if (name === 'reset') { baseline = false; presence = false; fault = false; occupancy = false; }
+    if (name === 'baseline') baseline = true;
+    if (name === 'presence') presence = true;
+    if (name === 'fault') fault = true;
+    if (name === 'occupancy') { occupancy = true; fault = false; }
+    const response = {
+      ok: () => true,
+      request: () => ({ method: () => 'POST' }),
+      url: () => `http://localhost:5082${api}${path}`
+    };
+    for (const waiting of pendingResponses.splice(0)) {
+      assert.ok(waiting.matches(response), 'the orchestrator must await the selected building API');
+      waiting.resolve(response);
+    }
+  };
+  const control = name => ({
+    click: async () => {
+      if (name === 'Reset building') mutate('reset', '/scenarios/reset');
+      if (name === 'Trigger selected room sensor') mutate('baseline', '/rooms/floor-1-main/sensor/trigger');
+      if (name === 'Presence') mutate('presence', '/rooms/floor-2-office-a/presence');
+      if (name === 'Sensor fault') mutate('fault', '/rooms/floor-2-office-a/fault');
+      if (name === 'Occupancy demo') mutate('occupancy', '/scenarios/occupancy');
+    },
+    isVisible: async () => true,
+    getAttribute: async () => 'true',
+    waitFor: async () => {},
+    scrollIntoViewIfNeeded: async () => {},
+    hover: async () => {},
+    and: () => ({ waitFor: async () => assert.ok(name === 'Presence' ? presence : fault) }),
+    getByRole: (role, options) => control(options.name),
+    locator: () => ({ click: async () => {} })
+  });
+  const canvas = {
+    scrollIntoViewIfNeeded: async () => {},
+    boundingBox: async () => ({ x: 100, y: 50, width: 900, height: 560 }),
+    evaluate: async () => ({ viewportWidth: 1280, canvasWidth: 900, canvasHeight: 560 }),
+    click: async () => {}
+  };
+  const page = {
+    url: () => currentUrl,
+    goto: async url => { currentUrl = url; },
+    waitForTimeout: async () => {},
+    waitForResponse: matches => new Promise(resolve => pendingResponses.push({ matches, resolve })),
+    evaluate: async (action, argument) => {
+      const source = action.toString();
+      if (source.includes('visibilityState')) return 'visible';
+      if (source.includes('innerWidth')) return { width: 1280, height: 900 };
+      if (argument?.apiPath) {
+        assert.equal(argument.apiPath, `${api}/controllers`);
+        const actual = counts();
+        return [{
+          faults: Array(actual.faults).fill({}),
+          rooms: Array.from({ length: Math.max(1, actual.occupied) }, (_, index) => ({
+            presence: index < actual.occupied,
+            lightStrips: index === 0 ? Array(actual.lights).fill({ isOn: true, isFaulted: false }) : []
+          }))
+        }];
+      }
+    },
+    getByRole: (role, options) => control(options?.name),
+    getByText: () => control('text'),
+    locator: selector => selector === 'canvas.simulator-canvas' ? canvas : ({
+      ...control(selector),
+      filter: ({ hasText }) => ({
+        locator: () => ({
+          textContent: async () => String(counts()[{
+            'Occupied rooms': 'occupied', 'Active faults': 'faults', 'Lights on': 'lights'
+          }[hasText]])
+        })
+      })
+    }),
+    screenshot: async () => {},
+    mouse: Object.fromEntries(['move', 'down', 'up', 'wheel'].map(method => [method, async () => {}])),
+    screencast: {
+      start: async () => steps.push('start'),
+      stop: async () => steps.push('stop'),
+      showChapter: async title => {
+        assert.equal(currentUrl, siteUrls.simulatorUrl, 'next-scenario chapters must not appear on instrumentation');
+        steps.push(title);
+      }
+    }
+  };
+  await captureBuildingLightingDemo(page, 'output', siteUrls);
+  assert.deepEqual(steps, [
+    'reset', 'baseline', 'start',
+    'Presence updates instrumentation', 'presence',
+    'Sensor fault updates instrumentation', 'fault',
+    'Occupancy demo', 'occupancy', 'stop', 'reset', 'baseline'
+  ]);
+  assert.deepEqual(counts(), { occupied: 1, faults: 0, lights: 6 });
+  assert.equal(pendingResponses.length, 0);
 });

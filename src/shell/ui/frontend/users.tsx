@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { FormEvent } from 'react';
 import { boundedFetch, boundedRequest, loginHref, useAccountActive } from '../../../shared/frontend/account.js';
 import { text } from '../../../shared/frontend/localization.en.js';
+import { useNavigationGuard } from '../../../shared/frontend/navigation.js';
 
 interface User {
   userId: string;
@@ -36,7 +37,10 @@ function notifyAuthentication(response: Response): void {
   if (response.status === 401) window.dispatchEvent(new Event('devices:authentication-required'));
 }
 
-export function Users(): React.JSX.Element {
+export function Users({ embedded = false }: { embedded?: boolean }): React.JSX.Element {
+  const Container = embedded ? 'section' : 'main';
+  const Heading = embedded ? 'h2' : 'h1';
+  const ListHeading = embedded ? 'h3' : 'h2';
   const accountActive = useAccountActive();
   const [offset, setOffset] = useState(0);
   const [state, setState] = useState<ListState>({ kind: 'loading' });
@@ -45,6 +49,7 @@ export function Users(): React.JSX.Element {
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState('');
   const [confirm, setConfirm] = useState<User | null>(null);
+  useNavigationGuard(pending ? 'pending' : name.trim() || email.trim() ? 'dirty' : 'clean');
   const version = useRef(0);
   const controller = useRef<AbortController | null>(null);
   const confirmationButton = useRef<HTMLButtonElement | null>(null);
@@ -243,14 +248,15 @@ export function Users(): React.JSX.Element {
     }
   };
 
-  return <main className="shell-main">
-    <h1>{text.usersTitle}</h1><p>{text.usersIntro}</p>
+  return <Container className={embedded ? undefined : 'shell-main'}>
+    <Heading>{text.usersTitle}</Heading><p>{text.usersIntro}</p>
     {state.kind === 'forbidden' ? <section role="alert"><p>{text.listForbidden}</p>
       {(message === text.invitationForbidden || message === text.actionForbidden) && <p>{message}</p>}
       <a ref={stepUpLink} className="shell-button" href={loginHref('/users', true)} target="_blank" rel="noopener noreferrer"
         title={text.opensNewTab}>{text.stepUp}</a></section> : <>
       {(state.kind === 'ready' || state.kind === 'error') && <section className="shell-panel" aria-labelledby="invite-title">
         <h2 id="invite-title">{text.invite}</h2>
+        <p>{text.inviteApplicationIntro}</p>
         <form onSubmit={event => void invite(event)}>
           <label>{text.name}<input required maxLength={200} value={name} onChange={event => setName(event.target.value)} /></label>
           <label>{text.email}<input required type="email" maxLength={320} value={email} onChange={event => setEmail(event.target.value)} /></label>
@@ -259,7 +265,8 @@ export function Users(): React.JSX.Element {
       </section>}
       {pending && focusOutcome.current && <p ref={pendingStatus} role="status" tabIndex={-1}>{text.updatingAccount}</p>}
       {message && <p ref={outcomeStatus} role="status" tabIndex={-1}>{message}</p>}
-      <section className="shell-panel" aria-labelledby="users-title"><h2 id="users-title">{text.usersTitle}</h2>
+      <section className="shell-panel" aria-labelledby="users-title">
+        <ListHeading id="users-title">{embedded ? text.peopleUsers : text.usersTitle}</ListHeading>
         {state.kind === 'loading' && <p role="status">{text.listLoading}</p>}
         {state.kind === 'error' && <div role="alert"><p>{text.listError}</p><button type="button" onClick={() => load(offset, true)}>{text.retry}</button></div>}
         {state.kind === 'ready' && <>
@@ -288,5 +295,5 @@ export function Users(): React.JSX.Element {
         </>}
       </section>
     </>}
-  </main>;
+  </Container>;
 }

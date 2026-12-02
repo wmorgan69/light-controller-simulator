@@ -1,9 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
 import { ThemeProvider, createTheme, useTheme } from '@mui/material/styles';
+import { Button, Menu, MenuItem } from '@mui/material';
 import type { Theme } from '@mui/material/styles';
-import { selectedBuildingId, subscribeToBuildingSelectionChanges, withBuildingSelection } from './building-selection.js';
+import { subscribeToBuildingSelectionChanges } from './building-selection.js';
 import { text } from './localization.en.js';
+import { isNavigationInstalled, navigationEvent } from './navigation.js';
+import {
+  committedSessionRecheck, pauseBoundSessionForSignOut, readBoundAccount, revalidateBoundSession, suspendBoundSession
+} from './session-binding.js';
 import './account.css';
 
 export interface Account {
@@ -22,12 +27,17 @@ type AccountState =
 interface ProtectedContext {
   active: boolean;
   container: () => HTMLElement | null;
+  focusFallback?: (scope: HTMLElement, target: HTMLElement) => boolean;
 }
 
 const protectedContext = createContext<ProtectedContext | null>(null);
 
 export function useAccountActive(): boolean {
   return useContext(protectedContext)?.active ?? true;
+}
+
+export function useProtectedFocusFallback(): ProtectedContext['focusFallback'] {
+  return useContext(protectedContext)?.focusFallback;
 }
 
 function protectedTheme(theme: Theme, context: ProtectedContext): Theme {
@@ -48,17 +58,20 @@ export function useAccountTheme(theme: Theme): Theme {
   return useMemo(() => context ? protectedTheme(theme, context) : theme, [theme, context]);
 }
 
-export function ProtectedContent({ active, children, rootRef }: {
+export function ProtectedContent({ active, children, rootRef, focusFallback }: {
   active: boolean; children: ReactNode; rootRef: RefObject<HTMLDivElement | null>;
+  focusFallback?: ProtectedContext['focusFallback'];
 }): React.JSX.Element {
   const outerTheme = useTheme();
+  const inheritedFallback = useContext(protectedContext)?.focusFallback;
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const setContainer = useCallback((element: HTMLDivElement | null) => {
     rootRef.current = element;
     setRoot(element);
   }, [rootRef]);
   const container = useCallback(() => root, [root]);
-  const context = useMemo(() => ({ active, container }), [active, container]);
+  const context = useMemo(() => ({ active, container, focusFallback: focusFallback ?? inheritedFallback }),
+    [active, container, focusFallback, inheritedFallback]);
   const theme = useMemo(() => protectedTheme(outerTheme, context), [outerTheme, context]);
   return <div ref={setContainer} className="protected-content" data-protected-content
     hidden={!active} inert={!active} aria-hidden={!active}>
@@ -79,9 +92,7 @@ function isAccount(value: unknown): value is Account {
 
 export async function readAccount(signal: AbortSignal): Promise<AccountState> {
   try {
-    const response = await fetch('/api/accounts/me', {
-      credentials: 'same-origin', cache: 'no-store', signal
-    });
+    const response = await readBoundAccount(signal, isAccount);
     if (response.status === 401) return { kind: 'signed-out' };
     if (response.status === 403) return { kind: 'forbidden' };
     if (!response.ok) return { kind: 'error' };
@@ -144,31 +155,71 @@ export async function signOut(): Promise<string> {
   return url.toString();
 }
 
-export function AccountBoundary({ permission, children }: {
+function buildingsHref(): string {
+  const search = new URLSearchParams(window.location.search);
+  const buildingId = search.get('buildingId');
+  if (buildingId !== null) return `/?${new URLSearchParams({ buildingId })}`;
+  return search.get('buildingSelection') === 'none' ? '/?buildingSelection=none' : '/';
+}
+
+export function AccountBoundary({ permission, publicContent, signedOutContent, children }: {
   permission?: string;
+  publicContent?: ReactNode;
+  signedOutContent?: (signInHref: string) => ReactNode;
   children: (account: Account) => ReactNode;
 }): React.JSX.Element {
   const [state, setState] = useState<AccountState>({ kind: 'loading' });
   const [failure, setFailure] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [retainedAccount, setRetainedAccount] = useState<Account | null>(null);
-  const [buildingId, setBuildingId] = useState(selectedBuildingId);
+  const [homeHref, setHomeHref] = useState(buildingsHref);
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const version = useRef(0);
   const controller = useRef<AbortController | null>(null);
   const queued = useRef(false);
+  const committedRecheck = useRef<{ signal?: AbortSignal | null } | null>(null);
   const signOutPending = useRef(false);
   const protectedRoot = useRef<HTMLDivElement | null>(null);
   const homeLink = useRef<HTMLAnchorElement | null>(null);
-  const suspendedFocus = useRef<HTMLElement | null>(null);
+  const suspendedFocus = useRef<{ element: HTMLElement; userId: string | null } | null>(null);
+  const pendingFallback = useRef<{ previous: NonNullable<typeof suspendedFocus.current>; scope: HTMLElement } | null>(null);
+  const visibleUser = useRef<string | null>(null);
 
-  useEffect(() => subscribeToBuildingSelectionChanges(() => setBuildingId(selectedBuildingId())), []);
+  const focusFallback = useCallback((scope: HTMLElement, target: HTMLElement) => {
+    const previous = suspendedFocus.current;
+    if (!previous || document.activeElement !== homeLink.current || !target.isConnected) {
+      pendingFallback.current = null;
+      return true;
+    }
+    if (!scope.contains(previous.element) &&
+        (pendingFallback.current?.previous !== previous || pendingFallback.current.scope !== scope)) return true;
+    pendingFallback.current = { previous, scope };
+    if (target.closest('[hidden], [inert]')) return false;
+    suspendedFocus.current = null;
+    pendingFallback.current = null;
+    target.focus();
+    return true;
+  }, []);
+
+  useEffect(() => subscribeToBuildingSelectionChanges(() => setHomeHref(buildingsHref())), []);
+
+  useEffect(() => {
+    const abandon = (event: FocusEvent): void => {
+      if (suspendedFocus.current && event.target !== homeLink.current) {
+        suspendedFocus.current = null;
+        pendingFallback.current = null;
+      }
+    };
+    document.addEventListener('focusin', abandon);
+    return () => document.removeEventListener('focusin', abandon);
+  }, []);
 
   const suspend = useCallback(() => {
     const root = protectedRoot.current;
     if (!root || root.hidden) return;
     const containedFocus = root.contains(document.activeElement);
     if (containedFocus && document.activeElement instanceof HTMLElement)
-      suspendedFocus.current = document.activeElement;
+      suspendedFocus.current = { element: document.activeElement, userId: visibleUser.current };
     root.inert = true;
     root.hidden = true;
     if (containedFocus) homeLink.current?.focus();
@@ -181,6 +232,8 @@ export function AccountBoundary({ permission, children }: {
       return;
     }
     const current = ++version.current;
+    committedRecheck.current = null;
+    revalidateBoundSession();
     const next = new AbortController();
     controller.current = next;
     suspend();
@@ -189,6 +242,7 @@ export function AccountBoundary({ permission, children }: {
       next.abort();
       if (current === version.current) {
         controller.current = null;
+        committedRecheck.current = null;
         if (queued.current) { queued.current = false; refresh(); }
         else setState({ kind: 'error' });
       }
@@ -198,8 +252,12 @@ export function AccountBoundary({ permission, children }: {
       window.clearTimeout(timeout);
       if (current === version.current && !next.signal.aborted) {
         controller.current = null;
-        if (queued.current) { queued.current = false; refresh(); }
-        else {
+        const recheck = committedRecheck.current;
+        committedRecheck.current = null;
+        if (queued.current || (result.kind === 'signed-out' && recheck && !recheck.signal?.aborted)) {
+          queued.current = false;
+          refresh();
+        } else {
           setState(result);
           if (result.kind === 'ready') setFailure(null);
         }
@@ -213,16 +271,39 @@ export function AccountBoundary({ permission, children }: {
     refresh();
     const onVisible = () => { if (!document.hidden) refresh(); };
     const onFocus = () => refresh();
-    const onRequired = () => refresh();
+    const onRequired = () => {
+      if (signOutPending.current) queued.current = true;
+      else refresh();
+    };
+    const onCommittedRecheck = (event: Event) => {
+      const signal = (event as CustomEvent<AbortSignal | null | undefined>).detail;
+      if (signOutPending.current || signal?.aborted) return;
+      // A successful in-flight bootstrap already rebinds; retry only if it observed the pre-cookie 401.
+      if (controller.current && !controller.current.signal.aborted)
+        committedRecheck.current = { signal };
+      else refresh();
+    };
+    let path = window.location.pathname;
+    const onNavigation = () => {
+      if (path !== window.location.pathname) {
+        path = window.location.pathname;
+        refresh();
+      }
+    };
     window.addEventListener('focus', onFocus);
     window.addEventListener('devices:authentication-required', onRequired);
+    window.addEventListener(committedSessionRecheck, onCommittedRecheck);
+    window.addEventListener(navigationEvent, onNavigation);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       requestVersion.current++;
       queued.current = false;
+      committedRecheck.current = null;
       requestController.current?.abort();
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('devices:authentication-required', onRequired);
+      window.removeEventListener(committedSessionRecheck, onCommittedRecheck);
+      window.removeEventListener(navigationEvent, onNavigation);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [refresh]);
@@ -249,10 +330,12 @@ export function AccountBoundary({ permission, children }: {
     queued.current = false;
     controller.current?.abort();
     suspend();
+    pauseBoundSessionForSignOut();
     setSigningOut(true);
     setFailure(null);
     try {
       const url = await signOut();
+      suspendBoundSession();
       popup.location.replace(url);
       setState({ kind: 'signed-out' });
       setFailure(text.signOutOtherTab);
@@ -273,55 +356,88 @@ export function AccountBoundary({ permission, children }: {
     } finally {
       signOutPending.current = false;
       setSigningOut(false);
+      if (queued.current) { queued.current = false; refresh(); }
     }
   };
 
   const returnPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-  const homeHref = buildingId ? withBuildingSelection('/', buildingId) : '/';
   const account = state.kind === 'ready' ? state.account : null;
   const authorized = !!account && (!permission || account.permissions.includes(permission));
   const retained = account && retainedAccount && account.userId !== retainedAccount.userId
     ? (authorized ? account : null)
     : retainedAccount ?? (authorized ? account : null);
   const visible = !signingOut && authorized && !!retained;
+  visibleUser.current = visible && account ? account.userId : retained?.userId ?? null;
   useEffect(() => {
     if (!visible && protectedRoot.current?.contains(document.activeElement))
       homeLink.current?.focus();
-    if (visible && suspendedFocus.current) {
+    if (!visible || !suspendedFocus.current || !protectedRoot.current) return;
+    const root = protectedRoot.current;
+    const restore = (): void => {
       const previous = suspendedFocus.current;
+      if (!previous) return;
+      if (previous.userId !== account?.userId || document.activeElement !== homeLink.current) {
+        suspendedFocus.current = null;
+        pendingFallback.current = null;
+        return;
+      }
+      if (!previous.element.isConnected || !root.contains(previous.element)) {
+        if (pendingFallback.current?.previous === previous) return;
+        suspendedFocus.current = null;
+        return;
+      }
+      if (previous.element.closest('[hidden], [inert]')) return;
       suspendedFocus.current = null;
-      if (previous.isConnected && protectedRoot.current?.contains(previous)) previous.focus();
-    }
-  }, [visible]);
+      pendingFallback.current = null;
+      previous.element.focus();
+    };
+    restore();
+    if (!suspendedFocus.current) return;
+    const observer = new MutationObserver(restore);
+    observer.observe(root, { attributes: true, attributeFilter: ['hidden', 'inert'], childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [visible, account?.userId]);
   const newTab = !!retained;
   const linkProps = newTab
     ? { target: '_blank', rel: 'noopener noreferrer', 'aria-describedby': 'account-new-tab-note' }
     : {};
+  const siteLinkProps = isNavigationInstalled() ? {} : linkProps;
   return <>
     <header className="shared-account-header">
-      <a ref={homeLink} href={homeHref} {...linkProps}>{text.home}</a>
+      <a ref={homeLink} href={homeHref} {...siteLinkProps}>{text.title}</a>
+      <a href={homeHref} {...siteLinkProps}>{text.home}</a>
       {newTab && <span id="account-new-tab-note" className="account-sr-only">{text.opensNewTab}</span>}
       <nav aria-label={text.accountNavigation}>
-        {account && <><span>{account.name}</span>
-          {account.permissions.includes('accounts:admin') && <a href="/users" {...linkProps}>{text.manageUsers}</a>}
-          <button type="button" disabled={signingOut} onClick={() => void doSignOut()}>{text.signOut}</button>
+        {account && <>
+          <Button aria-label={text.accountMenu} aria-haspopup="menu" aria-expanded={Boolean(menuAnchor)}
+            onClick={event => setMenuAnchor(event.currentTarget)}><span className="account-name">{account.name}</span>
+            <span aria-hidden="true">▾</span></Button>
+          <Menu anchorEl={menuAnchor} open={Boolean(menuAnchor)} onClose={() => setMenuAnchor(null)}>
+            <MenuItem component="a" href={`/people${homeHref.slice(1)}`} {...siteLinkProps}
+              onClick={() => setMenuAnchor(null)}>{text.peopleAccess}</MenuItem>
+            <MenuItem disabled={signingOut} onClick={() => { setMenuAnchor(null); void doSignOut(); }}>{text.signOut}</MenuItem>
+          </Menu>
         </>}
         {state.kind === 'signed-out' && <a href={loginHref(returnPath)} {...linkProps}>{text.signIn}</a>}
       </nav>
     </header>
     {failure && <p className="account-notice" role="alert">{failure}</p>}
-    {signingOut && <main className="account-state" role="status">{text.signingOut}</main>}
-    {!signingOut && state.kind === 'loading' && <main className="account-state" role="status">{text.loading}</main>}
-    {!signingOut && state.kind === 'signed-out' && <main className="account-state"><h1>{text.title}</h1>
+    {!publicContent && signingOut && <main className="account-state" role="status">{text.signingOut}</main>}
+    {!publicContent && !signingOut && state.kind === 'loading' && <main className="account-state" role="status">{text.loading}</main>}
+    {!publicContent && !signingOut && state.kind === 'signed-out' && signedOutContent && !newTab
+      ? signedOutContent(loginHref(returnPath))
+      : !publicContent && !signingOut && state.kind === 'signed-out' && <main className="account-state"><h1>{text.title}</h1>
       <p>{text.signedOut}</p><a className="shared-button" href={loginHref(returnPath)} {...linkProps}>{text.signIn}</a>
       {newTab && <p>{text.reauthOtherTab}</p>}</main>}
-    {!signingOut && (state.kind === 'forbidden' || (account && permission && !account.permissions.includes(permission))) &&
+    {!publicContent && !signingOut && (state.kind === 'forbidden' || (account && permission && !account.permissions.includes(permission))) &&
       <main className="account-state" role="alert"><p>{text.forbidden}</p>
         <button type="button" onClick={() => refresh()}>{text.retry}</button>
         <a className="shared-button" href={loginHref(returnPath)} {...linkProps}>{text.signIn}</a></main>}
-    {!signingOut && state.kind === 'error' && <main className="account-state" role="alert"><p>{text.accountError}</p>
+    {!publicContent && !signingOut && state.kind === 'error' && <main className="account-state" role="alert"><p>{text.accountError}</p>
       <button type="button" onClick={() => refresh()}>{text.retry}</button></main>}
-    {retained && <ProtectedContent key={retained.userId} rootRef={protectedRoot} active={visible}>
+    {publicContent}
+    {!publicContent && retained && <ProtectedContent key={retained.userId} rootRef={protectedRoot} active={visible}
+      focusFallback={focusFallback}>
       {children(visible && account ? account : retained)}
     </ProtectedContent>}
   </>;

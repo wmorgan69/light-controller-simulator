@@ -1,0 +1,421 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: auth0-egress
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - simulator-api
+          - instrumentation-api
+          - accounts-api
+          - gateway
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-access
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                  - simulator-api
+                  - instrumentation-api
+                  - accounts-api
+                  - gateway
+                  - control-schema-initializer
+                  - telemetry-schema-initializer
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mqtt-access
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mqtt
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: simulator-api
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: instrumentation-api
+      ports:
+        - protocol: TCP
+          port: 8883
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: control-ingress
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: simulator-api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: instrumentation-api
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: instrumentation-ingress
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: instrumentation-api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: accounts-ingress
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: accounts-api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: simulator-api
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway-ingress
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: nginx
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: accounts-api
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: nginx-ingress
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: nginx
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: TCP
+          port: 5080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: simulator-egress
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: simulator-api
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: mqtt
+      ports:
+        - protocol: TCP
+          port: 8883
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: accounts-api
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: instrumentation-egress
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: instrumentation-api
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: mqtt
+      ports:
+        - protocol: TCP
+          port: 8883
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: simulator-api
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: accounts-egress
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: accounts-api
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway-egress
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - to:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                  - simulator-api
+                  - instrumentation-api
+                  - accounts-api
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: nginx-egress
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: nginx
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gateway
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: schema-jobs-egress
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - control-schema-initializer
+          - telemetry-schema-initializer
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgres
+      ports:
+        - protocol: TCP
+          port: 5432

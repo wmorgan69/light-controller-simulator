@@ -3,6 +3,9 @@
   box-shadow: 0 5px 20px rgba(32, 48, 77, .035);
 }
 .MuiPaper-root.controller-card:hover { box-shadow: 0 9px 24px rgba(32, 48, 77, .08); }
+.page-heading-title { margin-bottom: .35rem; font-size: clamp(1.65rem, 3vw, 2rem); letter-spacing: -.045em; }
+.page-heading-meta { display: flex; flex-direction: column; align-items: flex-end; gap: .5rem; }
+.page-heading-meta .connection-status { justify-content: flex-end; text-align: right; }
 .connection-status { min-width: 0; color: #536176; }
 .status-dot, .live-pulse { flex: 0 0 8px; }
 .summary-label, .summary-note, .page-intro, .updated-label, .eyebrow,
@@ -58,4 +61,8 @@
   .connection-status { font-size: .875rem; white-space: normal; justify-content: flex-end; text-align: right; }
   .status-pill { font-size: .875rem; }
   .room-presence { font-size: .875rem; }
+}
+@media (max-width: 760px) {
+  .page-heading-meta { align-items: flex-start; }
+  .page-heading-meta .connection-status { justify-content: flex-start; text-align: left; }
 }

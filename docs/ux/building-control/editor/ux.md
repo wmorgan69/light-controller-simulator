@@ -21,7 +21,9 @@ The local editor is implemented; this guide distinguishes current behavior from 
 
 ## Entry and navigation
 
-Choose **Building menu**, then **Edit building** to open the editor. A dashboard **Edit design** link instead presents an **Open building editor** confirmation in Building Control; following the link alone does not open the editor or reconcile recovery. At narrow widths the menu trigger is an overflow button named **Open building menu**. In Compose, open Building Control through the gateway and select a building where your account has editor or owner membership. Editor access also requires MFA; if needed, follow the explicit step-up sign-in link and retry the action manually. While access is being checked, unavailable or view-only, the edit action is disabled and the access explanation is displayed beside the trigger and in the menu; viewing, floor and scenario controls remain available. Opening loads the saved design; loading failure is shown with retry and return controls. Multiple editors can work concurrently.
+Choose **Edit design** on the selected dashboard building to open the floor-plan editor directly. There is no intermediate **Open building editor** confirmation. The separate **Building Control** action opens the live viewer, without an editor header action or a proactive MFA warning. In Compose, both destinations use the gateway and selected building; editor or owner authorization is required to load and change a design locally.
+
+Loading an authorized read-only saved design does not require MFA, reconcile pending saves or advance a revision. Loading failure has retry and return controls. An explicit save, activation, cleanup retry or recovery mutation still requires server-authorized MFA. Valid login MFA is reused; missing proof initiates hosted verification from the protected interaction, preserves the same-account draft, automatically refreshes access and returns for review and another explicit action. Verification never replays a mutation. Multiple editors can work concurrently.
 
 Building dimensions and floor selection, an SVG floor plan and icon tool selector, and an item list and properties forms share the current in-memory design. The plan is illustrative and does not change the live building. The simulator header shows a brief building status, with saved and running revisions, activation and cleanup counts in expandable details, including when the editor is closed.
 
@@ -60,13 +62,18 @@ config:
     textColor: '#F8FAFC'
 ---
 flowchart TD
-    Entry("Open editor") --> Load("Load saved design")
+    Entry("Dashboard Edit design") --> Load("Read saved design without mutation")
     Load -->|success| Edit("Edit in browser memory")
     Load -->|failure| Retry("Show error and retry")
     Retry --> Load
     Edit -->|save| Validate("Validate design")
     Validate -->|invalid| Edit
-    Validate -->|valid| Saved("Persist saved design")
+    Validate -->|valid| Assurance("Check role and MFA proof")
+    Assurance -->|valid proof| Saved("Persist saved design")
+    Assurance -->|missing proof| Verify("Hosted Auth0 verification")
+    Verify -->|same-account success| Review("Refresh access; preserve draft")
+    Review -->|review and Save again| Validate
+    Verify -->|cancel or failure| Edit
     Saved --> Activate("Attempt activation")
     Activate -->|success| Active("Running design updated")
     Activate -->|failure| Failed("Saved; activation failed")
@@ -78,13 +85,13 @@ flowchart TD
 
 Save reports validation or persistence errors and keeps the editor open. A successful save updates the persisted design but may still report failed activation; the UI identifies saved and running revisions in expandable details and offers activation retry. Restart restores the active design and retries a different saved revision. There is no periodic activation retry. Pending or failed cleanup is highlighted in the brief status; expandable details show pending, failed, completed or cancelled counts in the editor, and pending, failed and completed counts in the header. Failed cleanup is retried in the background when MQTT is connected, with an editor retry control.
 
-**Exit editor** confirms before discarding unsaved changes, including unapplied form values. If a save's outcome is uncertain, the confirmation warns that it may have completed. Other actions that replace unapplied form changes request their own confirmation. Unsaved changes do not survive exit or reload. The editor keeps only the attempted revision in browser storage and fences it before reopening; storage limitations are described in [failure and recovery](../../../technical/building-editor.md#failure-and-recovery).
+**Exit editor** confirms before discarding unsaved changes, including unapplied form values. If a save's outcome is uncertain, the confirmation warns that it may have completed. Other actions that replace unapplied form changes request their own confirmation. Unsaved changes do not survive exit or reload. The editor keeps only the attempted revision in browser storage; opening a read-only snapshot does not fence it. Uncertain-save recovery remains a separate explicit, MFA-protected operation before another save; storage limitations are described in [failure and recovery](../../../technical/building-editor.md#failure-and-recovery).
 
 ## Feedback and accessibility
 
-The menu supports keyboard navigation and Escape dismissal, returning focus to its trigger. Activating the edit item closes the menu and moves focus to the editor heading after the menu closes; exiting returns focus to the trigger even if access has since changed. The editor uses labelled controls, headings, an item list, forms and text status in addition to the visual plan. The selected item is highlighted in both the list and plan, and its name appears in the properties heading. It reports loading, persistence errors, conflicts and activation/cleanup state. If saving succeeds but refreshing the live simulator fails, the editor explicitly distinguishes the saved design from the stale live view. A revision conflict or uncertain save disables edits; local JSON export remains available, and the user can explicitly discard local changes and load the saved design. For an uncertain save this action first fences the outstanding save; a failure leaves the draft and uncertain state intact. If pending form values cannot form a valid design, export produces a clearly marked recovery JSON file containing the unchanged design and raw form values rather than a valid design export.
+Activating **Edit design** moves focus to the editor heading. Exiting restores the live workspace and moves focus to its building heading, rather than a removed viewer edit button. The editor uses labelled controls, headings, an item list, forms and text status in addition to the visual plan. The selected item is highlighted in both the list and plan, and its name appears in the properties heading. It reports loading, persistence errors, conflicts and activation/cleanup state. If saving succeeds but refreshing the live simulator fails, the editor explicitly distinguishes the saved design from the stale live view. A revision conflict or uncertain save disables edits; local JSON export remains available, and the user can explicitly discard local changes and load the saved design. For an uncertain save this action first fences the outstanding save; a failure leaves the draft and uncertain state intact. If pending form values cannot form a valid design, export produces a clearly marked recovery JSON file containing the unchanged design and raw form values rather than a valid design export.
 
-The editor panel is a React and strict TypeScript component using Material UI controls and the simulator's shared dark theme. The SVG plan and item-list/form paths are composed in `frontend/editor/BuildingEditor.tsx`; validation and session history remain in the existing browser helper modules. The complete app is bundled locally with Vite before publish.
+The editor panel is a React and strict TypeScript component using Material UI controls and the simulator's shared light workspace theme. The SVG plan and item-list/form paths are composed in `frontend/editor/BuildingEditor.tsx`; validation and session history remain in the existing browser helper modules. The complete app is bundled locally with Vite before publish.
 
 The plan is not the only selection and placement path: item-list buttons and forms support non-pointer editing. Selection and validation feedback, focus management, live announcements, keyboard operation and the parity of all editing paths require continued verification. Follow the [shared design language](../../design-language.md) and [simulator design language](../main/design-language.md).
 

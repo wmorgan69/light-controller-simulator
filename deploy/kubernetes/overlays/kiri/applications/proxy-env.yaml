@@ -1,0 +1,71 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: simulator-api
+spec:
+  template:
+    metadata:
+      annotations:
+        devices.kubernetes.io/auth0-domain: AUTH0_DOMAIN_PLACEHOLDER
+    spec:
+      containers:
+        - name: simulator-api
+          env:
+            - name: HTTPS_PROXY
+              value: http://auth0-proxy:3128
+            - name: NO_PROXY
+              value: localhost,127.0.0.1,::1,simulator-api,instrumentation-api,accounts-api,gateway,postgres,mqtt,auth0-proxy,.svc,.svc.cluster.local
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: instrumentation-api
+spec:
+  template:
+    metadata:
+      annotations:
+        devices.kubernetes.io/auth0-domain: AUTH0_DOMAIN_PLACEHOLDER
+    spec:
+      containers:
+        - name: instrumentation-api
+          env:
+            - name: HTTPS_PROXY
+              value: http://auth0-proxy:3128
+            - name: NO_PROXY
+              value: localhost,127.0.0.1,::1,simulator-api,instrumentation-api,accounts-api,gateway,postgres,mqtt,auth0-proxy,.svc,.svc.cluster.local
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: accounts-api
+spec:
+  template:
+    metadata:
+      annotations:
+        devices.kubernetes.io/auth0-domain: AUTH0_DOMAIN_PLACEHOLDER
+    spec:
+      containers:
+        - name: accounts-api
+          env:
+            - name: HTTPS_PROXY
+              value: http://auth0-proxy:3128
+            - name: NO_PROXY
+              value: localhost,127.0.0.1,::1,simulator-api,instrumentation-api,accounts-api,gateway,postgres,mqtt,auth0-proxy,.svc,.svc.cluster.local
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+spec:
+  template:
+    metadata:
+      annotations:
+        devices.kubernetes.io/auth0-domain: AUTH0_DOMAIN_PLACEHOLDER
+    spec:
+      containers:
+        - name: gateway
+          env:
+            - name: HTTPS_PROXY
+              value: http://auth0-proxy:3128
+            - name: NO_PROXY
+              value: localhost,127.0.0.1,::1,simulator-api,instrumentation-api,accounts-api,gateway,postgres,mqtt,auth0-proxy,.svc,.svc.cluster.local

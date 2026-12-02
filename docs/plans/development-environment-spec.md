@@ -1,6 +1,6 @@
 # Development environment specification
 
-**Status: implementation in progress.** This document retains the agreed requirements and original baseline; consult the [development environment guide](../technical/development-environment.md) for implemented behavior and remaining validation.
+**Status: implementation in progress.** This document retains the original requirements and baseline; the later [accounts and sign-in specification](accounts-and-sign-in-spec.md) supersedes its separate-port and unauthenticated local-access proposals. Consult the [development environment guide](../technical/development-environment.md) for implemented behavior and remaining validation.
 
 ## Table of contents
 
@@ -18,7 +18,7 @@
 
 ## Purpose and scope
 
-Provide a local Windows development environment closer to the intended production deployment while preserving the ability to use both websites, simulator controls and the building editor. The agreed direction is:
+The original goal was to provide a local Windows development environment closer to the intended production deployment while preserving the ability to use both websites, simulator controls and the building editor. Its original direction was:
 
 - Docker Compose using [Kiri](https://github.com/libracoder/kiri) on Windows.
 - PostgreSQL community edition instead of SQLite, with one database and separate `control` and `telemetry` schemas.
@@ -35,13 +35,13 @@ The following describes the system before this specification was implemented, no
 
 The earlier root Compose configuration built both websites from the [Dockerfile](../../Dockerfile), bound them to `127.0.0.1:5080` and `127.0.0.1:5081`, and used separate SQLite volumes. Instrumentation polled Building Control over the Compose network; MQTT was optional and a broker was not included. The [current Compose configuration](../../deploy/docker/compose.yaml) differs from this baseline.
 
-Compose currently disables simulator HTTP mutations. The editor requires a direct loopback Development connection and rejects forwarding headers, so it cannot work through NGINX or the existing Compose setup. Instrumentation APIs are unauthenticated. Current restrictions must not simply be disabled to meet this proposal; see [local access and security](#local-access-and-security).
+At that baseline, Compose disabled simulator HTTP mutations. The editor required a direct loopback Development connection and rejected forwarding headers, so it could not work through NGINX or that Compose setup. Instrumentation APIs were unauthenticated.
 
 Building designs and telemetry are persisted in different SQLite stores using SQLite-specific code. Simulator presence, faults and light states are held in memory and do not survive a simulator restart. Moving the databases alone will not make the applications safe for multiple replicas.
 
 ## Proposed architecture
 
-The following describes the intended architecture. Current operating instructions and limitations are in the [development environment guide](../technical/development-environment.md). Initially run one instance of each service:
+The following describes the original proposed architecture, including two browser ports. The later accounts and gateway design uses one browser origin instead. Current operating instructions and limitations are in the [development environment guide](../technical/development-environment.md).
 
 ```mermaid
 ---
@@ -82,8 +82,8 @@ flowchart LR
 - The `control` schema owns buildings and their configuration, including saved and active designs and related operational records. The `telemetry` schema owns instrumentation state and events. Each application identity receives only the schema and object permissions it needs; test that it cannot access the other application's data without an explicitly justified grant.
 - User accounts, their data model and authorization are not part of this initial environment. The [accounts and sign-in specification](accounts-and-sign-in-spec.md#data-and-database) proposes a separate `accounts` schema for users, replacing the earlier idea of storing them in `control`.
 - Use UUIDv7 primary keys with PostgreSQL's `uuid` type for all application-owned tables in both stores, including singleton and relationship tables. Specify a UUIDv7 generator compatible with the selected PostgreSQL version for every insert path, including seeds and scripts; the `uuid` type alone does not generate IDs. Preserve existing external IDs and protocol values separately; enforce their required uniqueness and singleton constraints independently of the primary key. Use matching foreign-key types where relationships are stored.
-- Provide versioned PostgreSQL schemas, a defined initialization owner and a controlled startup/deployment sequence. An application must not silently use an incompatible or incomplete schema. Fail visibly on initialization, configuration or database errors; do not silently fall back to SQLite. Schema upgrades are a future requirement.
-- The [current control schema](building-editor-spec.md#current-control-schema) is version 2: [`001_initial.sql`](../../database/control/001_initial.sql) includes `details_revision` for fresh databases. Telemetry remains fresh-only version 1. Older or unversioned schemas fail without modifying data; control-schema upgrades are not provided. This work does not add a UI or API.
+- Provide versioned PostgreSQL schemas, a defined initialization owner and a controlled startup/deployment sequence. An application must not silently use an incompatible or incomplete schema. Fail visibly on initialization, configuration or database errors; do not silently fall back to SQLite.
+- The [current control schema](building-editor-spec.md#current-control-schema) is version 3: fresh databases apply [`001_initial.sql`](../../database/control/001_initial.sql). Telemetry remains fresh-only version 1. Older or unversioned schemas fail without modifying data; no upgrade is provided.
 - Create a repository `database/` folder for database scripts and entity relationship diagrams (ERDs), organized by application. Keep the diagrams and scripts synchronized with each store's schema; document how to apply the scripts from the repository root.
 - Seed a fresh design once without overwriting existing PostgreSQL data on restart. Preserve transactional updates and concurrency guarantees, including stale editor saves, retired IDs, activation and cleanup fencing, and atomic instrumentation membership/snapshot updates.
 - Start with an empty PostgreSQL database and existing seed behavior; do not import, alter or delete existing SQLite files or volumes. Document their location and how to keep them for recovery. The [production proposal](../infrastructure/production-iot-architecture.md#data-and-scaling-prerequisites) still calls for data import and verification before a production migration.
@@ -94,7 +94,7 @@ The implementation migrates host-based workflows and tests to PostgreSQL; SQLite
 
 ## Local access and security
 
-The current applications have no user accounts or authentication, and the simulator's direct-loopback checks are not a reverse-proxy authorization scheme. This proposal must explicitly design and test a local-only trust boundary before enabling mutations or the editor:
+The original baseline had no user accounts or authentication, and the simulator's direct-loopback checks were not a reverse-proxy authorization scheme. The following original local-only requirements are retained for context; the later accounts design adds authentication and supersedes the unauthenticated-access assumptions:
 
 - Bind NGINX's host ports to loopback only; do not create a public tunnel or publish application, database or broker ports by default. Document that local users and processes may still reach published ports and that Docker networking alone is not user authentication.
 - Protect editor and mutation endpoints against cross-origin browser requests, DNS rebinding and spoofed `Host`, `Origin` and forwarding headers. Preserve or strengthen existing direct-host protections. Specify behavior for requests without an `Origin` rather than assuming they are trusted.
@@ -124,7 +124,7 @@ Document prerequisites, setup, startup, shutdown, reload behavior, logs, ports, 
 
 ## Acceptance criteria
 
-Implementation is complete only when the following have been demonstrated, not merely configured:
+These are the original acceptance criteria, retained as historical requirements. Separate browser ports and unauthenticated access were superseded by the accounts and gateway design; use the current guide for today's validation and limitations.
 
 1. On Windows with Kiri, both workflows start from a documented clean setup. Both sites load through loopback-bound NGINX ports, including assets and API calls; the application, database and broker ports are not host-published.
 2. Simulator controls and the editor work through the proxy, including save, activation, stale-revision conflict and retry behavior. Untrusted direct, cross-origin, spoofed-host and spoofed-forwarding requests are rejected as specified; non-development access remains restricted.
@@ -137,6 +137,8 @@ Implementation is complete only when the following have been demonstrated, not m
 
 ## Delivery sequence
 
+The original sequence was:
+
 1. Resolve the access-boundary, broker and workflow decisions below; validate Kiri's required capabilities before depending on them.
 2. Design PostgreSQL schemas and migration/test strategy for both stores, then implement and test the persistence changes.
 3. Implement and test the local proxy, access policy, broker security and service configuration without weakening existing deployment defaults.
@@ -147,7 +149,7 @@ Implementation may be split into smaller changes as long as each remains secure 
 
 ## Open decisions
 
-- Decide on production identity, authorization, TLS and protection from untrusted local processes. Browser access has no login; service credentials are development-only.
+- Decide on production identity, authorization, TLS and protection from untrusted local processes. Browser access now uses Auth0 sign-in; service credentials are development-only.
 - Complete the acceptance checks above, including both live-development watchers, dependency recovery and meaningful readiness reporting.
 - Decide whether any simulator runtime state should become durable in a later phase; this specification does not require that change.
 

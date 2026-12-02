@@ -3,7 +3,9 @@ import type { FormEvent } from 'react';
 import { boundedRequest, loginHref, useAccountActive } from '../../../shared/frontend/account.js';
 import { isBuildingId } from '../../../shared/frontend/building-selection.js';
 import { text } from '../../../shared/frontend/localization.en.js';
+import { useNavigationGuard } from '../../../shared/frontend/navigation.js';
 import { isRole, roleLabels, roles } from './building-roles.js';
+import { buildingAttemptsChanged, PendingBuildingAttempts } from './pending-building-attempts.js';
 import type { Role } from './building-roles.js';
 
 interface Invitation {
@@ -29,12 +31,16 @@ function isInvitation(value: unknown): value is Invitation {
 async function problemType(response: Response): Promise<unknown> {
   try {
     const body: unknown = await response.json();
-    return body && typeof body === 'object' && 'type' in body ? body.type : null;
+    if (!body || typeof body !== 'object') return null;
+    if ('title' in body && body.title === 'Invitation attempt conflict') return 'urn:devices:problem:invitation-attempt-conflict';
+    if ('type' in body) return body.type;
+    return 'status' in body && (body.status === 'completed' || body.status === 'fenced')
+      ? `urn:devices:problem:invitation-attempt-${body.status}` : null;
   } catch { return null; }
 }
 
-export function BuildingInvitations({ buildingId, emailVerified, onAccepted }: {
-  buildingId?: string; emailVerified?: boolean; onAccepted?: () => void;
+export function BuildingInvitations({ buildingId, emailVerified, onAccepted, onOwnerAccessLost }: {
+  buildingId?: string; emailVerified?: boolean; onAccepted?: () => void; onOwnerAccessLost?: () => void;
 }): React.JSX.Element {
   const active = useAccountActive();
   const owner = buildingId !== undefined;
@@ -49,15 +55,80 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted }: {
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<Role>('viewer');
   const [action, setAction] = useState<Action | null>(null);
+  const [attemptStore, setAttemptStore] = useState<PendingBuildingAttempts | null>(null);
+  const [attempts, setAttempts] = useState<string[]>([]);
+  const [attemptError, setAttemptError] = useState(false);
+  const [attemptLimit, setAttemptLimit] = useState(false);
+  const [checkingAttempts, setCheckingAttempts] = useState(false);
+  const [attemptReload, setAttemptReload] = useState(0);
+  useNavigationGuard(pending || checkingAttempts || (!owner && uncertain) ? 'pending' : owner && email.trim() ? 'dirty' : 'clean',
+    owner ? 'building-more' : undefined);
   const generation = useRef(0);
   const pendingRef = useRef(false);
+  const checkingAttemptsRef = useRef(false);
+  const externalRefresh = useRef(false);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const originRef = useRef<HTMLElement | null>(null);
   const outcomeRef = useRef<HTMLParagraphElement>(null);
   const pendingStatusRef = useRef<HTMLParagraphElement>(null);
   const stepUpRef = useRef<HTMLAnchorElement>(null);
+  const checkAttemptsRef = useRef<HTMLButtonElement>(null);
+  const attemptErrorRef = useRef<HTMLDivElement>(null);
+  const attemptLimitRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const focusOutcome = useRef(false);
   const confirmationDescriptionId = useId();
+
+  useEffect(() => {
+    if (!buildingId || !active) {
+      setAttemptStore(null);
+      return;
+    }
+    let current = true;
+    let store: PendingBuildingAttempts | null = null;
+    const update = (event?: Event) => {
+      if (!current) return;
+      try {
+        const earlyRemoval = !store && event instanceof StorageEvent &&
+          (event.key === null || (event.oldValue !== null && event.newValue === null));
+        if (earlyRemoval) {
+          if (pendingRef.current || checkingAttemptsRef.current) externalRefresh.current = true;
+          else {
+            setState({ kind: 'loading' });
+            setReload(value => value + 1);
+          }
+        }
+        if (!store) return;
+        const values = store.list();
+        if (event && store.isRemoval(event)) {
+          if (pendingRef.current || checkingAttemptsRef.current) externalRefresh.current = true;
+          else {
+            setState({ kind: 'loading' });
+            setReload(value => value + 1);
+          }
+        }
+        setAttempts(values);
+        setAttemptError(false);
+      } catch {
+        setAttemptError(true);
+      }
+    };
+    setAttemptStore(null);
+    setAttemptError(false);
+    void PendingBuildingAttempts.forBuilding(buildingId, 'invitation').then(value => {
+      if (!current) return;
+      store = value;
+      update();
+      setAttemptStore(value);
+    }).catch(() => { if (current) setAttemptError(true); });
+    window.addEventListener('storage', update);
+    window.addEventListener(buildingAttemptsChanged('invitation'), update);
+    return () => {
+      current = false;
+      window.removeEventListener('storage', update);
+      window.removeEventListener(buildingAttemptsChanged('invitation'), update);
+    };
+  }, [active, buildingId, attemptReload]);
 
   useEffect(() => {
     const requestGeneration = generation;
@@ -77,7 +148,9 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted }: {
     }).then(result => {
       if (current !== requestGeneration.current) return;
       if (result.status === 403 || result.status === 404) {
-        setState({ kind: result.body === 'urn:devices:problem:mfa-required' ? 'mfa' : 'denied' });
+        const mfa = result.body === 'urn:devices:problem:mfa-required';
+        if (owner && !mfa) onOwnerAccessLost?.();
+        setState({ kind: mfa ? 'mfa' : 'denied' });
         return;
       }
       if (!Array.isArray(result.body) || !result.body.every(isInvitation) ||
@@ -86,29 +159,92 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted }: {
         return;
       }
       setState({ kind: 'ready', invitations: result.body.slice(0, 50), more: result.body.length > 50 });
-      if (!pendingRef.current) setUncertain(false);
+      if (!owner && !pendingRef.current) setUncertain(false);
     }).catch(() => {
       if (current === requestGeneration.current) setState({ kind: 'error' });
     });
     return () => { requestGeneration.current++; controller.abort(); };
-  }, [active, base, buildingId, offset, owner, reload]);
+  }, [active, base, buildingId, offset, onOwnerAccessLost, owner, reload]);
 
   useLayoutEffect(() => {
     if (action) confirmRef.current?.focus();
     else if (focusOutcome.current && active) {
       if (pending) pendingStatusRef.current?.focus();
+      else if (checkingAttempts) return;
       else {
         if (state.kind === 'mfa') stepUpRef.current?.focus();
+        else if (attemptLimit) attemptLimitRef.current?.focus();
+        else if (attemptError) attemptErrorRef.current?.focus();
         else if (message) outcomeRef.current?.focus();
         focusOutcome.current = false;
       }
     }
-  }, [action, active, message, pending, state.kind]);
+  }, [action, active, attemptError, attemptLimit, checkingAttempts, message, pending, state.kind]);
 
   const refresh = () => setReload(value => value + 1);
-  const mutate = async (target: 'create' | Action) => {
-    if (pendingRef.current || uncertain || !active || state.kind !== 'ready') return;
+  const checkAttempts = async () => {
+    if (!attemptStore || attemptLimit || pendingRef.current || checkingAttemptsRef.current || !active || state.kind !== 'ready') return;
     const current = generation.current;
+    checkingAttemptsRef.current = true;
+    setCheckingAttempts(true);
+    setAttemptError(false);
+    try {
+      for (const attempt of attemptStore.list()) {
+        const { response, body } = await boundedRequest(`${base}/attempts/${encodeURIComponent(attempt)}/reconcile`, {
+          method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF': '1' }
+        }, async response => ({
+          response, body: response.ok ? await response.json() as unknown :
+            response.status === 403 || response.status === 429 ? await problemType(response) : null
+        }));
+        if (current !== generation.current) return;
+        focusOutcome.current = document.activeElement === checkAttemptsRef.current;
+        if (response.status === 401) window.dispatchEvent(new Event('devices:authentication-required'));
+        if (response.status === 429 && body === 'urn:devices:problem:invitation-attempt-limit') {
+          setAttemptLimit(true);
+          return;
+        }
+        if (response.status === 403 || response.status === 404) {
+          const mfa = body === 'urn:devices:problem:mfa-required';
+          if (!mfa) onOwnerAccessLost?.();
+          setState({ kind: mfa ? 'mfa' : 'denied' });
+          throw new Error('Invitation reconciliation is not authorized');
+        }
+        if (!response.ok || !body || typeof body !== 'object' || !('status' in body) ||
+            (body.status !== 'completed' && body.status !== 'fenced'))
+          throw new Error('Invitation reconciliation failed');
+        attemptStore.remove(attempt);
+      }
+      setMessage(text.invitationAttemptChecked);
+      refresh();
+    } catch {
+      if (current === generation.current) {
+        focusOutcome.current = document.activeElement === checkAttemptsRef.current;
+        setAttemptError(true);
+      }
+    } finally {
+      checkingAttemptsRef.current = false;
+      setCheckingAttempts(false);
+      if (externalRefresh.current) {
+        externalRefresh.current = false;
+        setState({ kind: 'loading' });
+        refresh();
+      }
+    }
+  };
+  const mutate = async (target: 'create' | Action) => {
+    if (pendingRef.current || uncertain || !active || state.kind !== 'ready' ||
+        (owner && (!attemptStore || attemptError || attemptLimit || attempts.length > 0 || checkingAttempts))) return;
+    const current = generation.current;
+    let attempt: string | null = null;
+    if (owner) {
+      try {
+        if (!attemptStore) return;
+        attempt = attemptStore.add();
+      } catch {
+        setAttemptError(true);
+        return;
+      }
+    }
     pendingRef.current = true;
     focusOutcome.current = true;
     setPending(true);
@@ -121,28 +257,48 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted }: {
       const { response, type } = await boundedRequest(url, {
         method: !create && owner ? 'DELETE' : 'POST',
         credentials: 'same-origin',
-        headers: create ? { 'X-CSRF': '1', 'Content-Type': 'application/json' } : { 'X-CSRF': '1' },
+        headers: {
+          'X-CSRF': '1',
+          ...(create ? { 'Content-Type': 'application/json' } : {}),
+          ...(attempt ? { 'X-Invitation-Attempt': attempt } : {})
+        },
         ...(create ? { body: JSON.stringify({ email: email.trim(), role }) } : {})
       }, async response => ({ response, type: response.ok ? null : await problemType(response) }));
       if (current !== generation.current) {
-        setUncertain(true);
-        setMessage(text.invitationUncertain);
+        if (!owner) setUncertain(true);
+        setMessage(owner ? text.invitationOwnerUncertain : text.invitationUncertain);
         return;
       }
+      if (attempt && attemptStore && (response.ok || [400, 403, 404, 429].includes(response.status) ||
+          (response.status === 409 && (type === 'urn:devices:problem:invitation-attempt-completed' ||
+            type === 'urn:devices:problem:invitation-attempt-fenced'))))
+        attemptStore.remove(attempt);
       if (response.status === 401) window.dispatchEvent(new Event('devices:authentication-required'));
       if (response.status === 403) {
         setMessage(text.invitationsDenied);
-        setState({ kind: type === 'urn:devices:problem:mfa-required' ? 'mfa' : 'denied' });
+        const mfa = type === 'urn:devices:problem:mfa-required';
+        if (owner && !mfa) onOwnerAccessLost?.();
+        setState({ kind: mfa ? 'mfa' : 'denied' });
       } else if (response.status === 404) {
-        setUncertain(true);
+        if (!owner) setUncertain(true);
         setMessage(text.invitationUnavailable);
       } else if (create && response.status === 400) {
         setMessage(text.invitationInvalid);
+      } else if (owner && response.status === 409 && (type === 'urn:devices:problem:invitation-attempt-completed' ||
+                 type === 'urn:devices:problem:invitation-attempt-fenced')) {
+        setMessage(text.invitationAttemptChecked);
+        refresh();
+      } else if (owner && response.status === 409 && type === 'urn:devices:problem:invitation-attempt-conflict') {
+        setMessage(text.invitationAttemptConflict);
+        refresh();
       } else if (create && response.status === 429) {
-        setMessage(text.invitationLimit);
+        if (type === 'urn:devices:problem:invitation-attempt-limit') setAttemptLimit(true);
+        else setMessage(text.invitationLimit);
+      } else if (owner && response.status === 429 && type === 'urn:devices:problem:invitation-attempt-limit') {
+        setAttemptLimit(true);
       } else if (!response.ok) {
-        setUncertain(true);
-        setMessage(text.invitationUncertain);
+        if (!owner) setUncertain(true);
+        setMessage(owner ? text.invitationOwnerUncertain : text.invitationUncertain);
       } else {
         setMessage(create ? text.invitationRequested : text.invitationUpdated);
         if (create) setEmail('');
@@ -150,11 +306,16 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted }: {
         refresh();
       }
     } catch {
-      setUncertain(true);
-      setMessage(text.invitationUncertain);
+      if (!owner) setUncertain(true);
+      setMessage(owner ? text.invitationOwnerUncertain : text.invitationUncertain);
     } finally {
       pendingRef.current = false;
       setPending(false);
+      if (externalRefresh.current) {
+        externalRefresh.current = false;
+        setState({ kind: 'loading' });
+        refresh();
+      }
     }
   };
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -166,8 +327,10 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted }: {
     setAction(next);
   };
   const title = owner ? text.buildingInvitations : text.yourInvitations;
+  const mutationDisabled = state.kind !== 'ready' || pending || uncertain || (owner &&
+    (!attemptStore || attemptError || attemptLimit || attempts.length > 0 || checkingAttempts));
   return <section className={owner ? 'invitation-section' : 'shell-panel'} aria-label={title}>
-    {owner ? <h3>{title}</h3> : <h2>{title}</h2>}
+    {owner ? <h3 ref={headingRef} tabIndex={-1}>{title}</h3> : <h2>{title}</h2>}
     {!owner && emailVerified === false && <p>{text.invitationsRequireVerifiedEmail}</p>}
     {state.kind === 'loading' && <p role="status">{text.invitationsLoading}</p>}
     {state.kind === 'error' && <div role="alert"><p>{text.invitationsError}</p><button type="button" onClick={refresh}>{text.refreshInvitations}</button></div>}
@@ -178,23 +341,38 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted }: {
       <button type="button" onClick={refresh}>{text.refreshInvitations}</button></div>}
     {pending && <p ref={pendingStatusRef} tabIndex={-1} role="status">{text.invitationUpdating}</p>}
     {message && <p ref={outcomeRef} tabIndex={-1} role="status">{message}</p>}
-    {state.kind === 'ready' && <>
-      {owner && <form onSubmit={submit} aria-label={text.inviteBuildingMember}>
+    {owner && attemptError && <div ref={attemptErrorRef} tabIndex={-1} role="alert"><p>{text.invitationAttemptError}</p>
+      <button type="button" onClick={() => { headingRef.current?.focus(); setAttemptReload(value => value + 1); }}>{text.retry}</button></div>}
+    {owner && attemptLimit && <div ref={attemptLimitRef} tabIndex={-1} role="alert"><p>{text.invitationAttemptLimit}</p>
+      <button type="button" onClick={() => { headingRef.current?.focus(); setAttemptLimit(false); }}>{text.retry}</button></div>}
+    {owner && attempts.length > 0 && <div role="alert">
+      <p>{text.invitationAttemptPending}</p>
+      {state.kind === 'ready' && <button ref={checkAttemptsRef} type="button" disabled={pending || attemptLimit || !attemptStore}
+        aria-disabled={checkingAttempts}
+        onClick={() => void checkAttempts()}>
+        {checkingAttempts ? text.invitationAttemptChecking : text.invitationAttemptCheck}</button>}
+    </div>}
+    {owner && <div hidden={state.kind !== 'ready'} inert={state.kind !== 'ready'}>
+      <h4>{text.inviteBuildingMember}</h4>
+      <p>{text.inviteBuildingMemberIntro}</p>
+      <form onSubmit={submit} aria-label={text.inviteBuildingMember}>
         <label>{text.inviteEmail}<input type="email" required maxLength={320} value={email}
-          disabled={pending || uncertain} onChange={event => setEmail(event.target.value)} /></label>
-        <label>{text.inviteRole}<select value={role} disabled={pending || uncertain}
+          disabled={mutationDisabled} onChange={event => setEmail(event.target.value)} /></label>
+        <label>{text.inviteRole}<select value={role} disabled={mutationDisabled}
           onChange={event => { if (isRole(event.target.value)) setRole(event.target.value); }}>
           {roles.map(value => <option key={value} value={value}>{roleLabels[value]}</option>)}
         </select></label>
-        <button type="submit" disabled={pending || uncertain || !email.trim()}>{text.sendInvite}</button>
-      </form>}
+        <button type="submit" disabled={mutationDisabled || !email.trim()}>{text.sendInvite}</button>
+      </form>
+    </div>}
+    {state.kind === 'ready' && <>
       {state.invitations.length === 0 ? <p>{text.noInvitations}</p> : <ul className="user-list">
         {state.invitations.map(invitation => <li key={invitation.id}>
           <div><p>{owner ? invitation.email : invitation.buildingName}</p>
             <p>{text.memberRole}: {roleLabels[invitation.role]}</p>
             <p>{text.invitationExpires}: <time dateTime={invitation.expiresAt}>{expiryFormatter.format(new Date(invitation.expiresAt))}</time></p>
           </div>
-          <div>{owner ? <button type="button" disabled={pending || uncertain}
+          <div>{owner ? <button type="button" disabled={mutationDisabled}
             aria-label={text.revokeInvitationNamed.replace('{email}', () => invitation.email)}
             onClick={() => confirm({ kind: 'revoke', invitation })}>{text.revokeInvitation}</button> : <>
             <button type="button" disabled={pending || uncertain}
@@ -207,9 +385,9 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted }: {
         </li>)}
       </ul>}
       <div className="pagination">
-        <button type="button" disabled={pending || uncertain || offset === 0} onClick={() => setOffset(Math.max(0, offset - 50))}>{text.previousInvitations}</button>
-        <button type="button" disabled={pending || uncertain || !state.more} onClick={() => setOffset(offset + 50)}>{text.moreInvitations}</button>
-        <button type="button" disabled={pending} onClick={refresh}>{text.refreshInvitations}</button>
+        <button type="button" disabled={pending || uncertain || checkingAttempts || offset === 0} onClick={() => setOffset(Math.max(0, offset - 50))}>{text.previousInvitations}</button>
+        <button type="button" disabled={pending || uncertain || checkingAttempts || !state.more} onClick={() => setOffset(offset + 50)}>{text.moreInvitations}</button>
+        <button type="button" disabled={pending || checkingAttempts} onClick={refresh}>{text.refreshInvitations}</button>
       </div>
       {action && <div role="group" aria-label={text.confirmAction}>
         <p id={confirmationDescriptionId}>{(action.kind === 'accept' ? text.confirmAcceptInvitation : action.kind === 'decline'

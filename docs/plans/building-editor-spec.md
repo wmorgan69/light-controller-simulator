@@ -20,7 +20,9 @@ The simulator supports editing each building's dimensions, floors, rooms, doors,
 
 ## Current workflow
 
-When editing is available, choose **Building menu**, then **Edit building** to load the saved design. Multiple editors may work concurrently. The editor offers an SVG plan, item list and forms, session undo/redo, save, JSON export and exit. Edits remain in browser memory and do not change the running simulation until saved. Floor and item deletion and leaving with changes prompt for confirmation. Save validates, persists and attempts activation; the UI reports saved and running revisions separately, with activation and cleanup status and retry controls.
+The dashboard's **Edit design** action opens the editor directly for an authorized editor or owner. The editor loads a read-only snapshot and does not prompt for MFA or reconcile uncertain saves on entry. Multiple editors may work concurrently. The editor offers an SVG plan, item list and forms, session undo/redo, save, JSON export and exit. Edits remain in browser memory and do not change the running simulation until saved. Floor and item deletion and leaving with changes prompt for confirmation. Protected mutations require verified MFA; when a save is denied for missing proof, the local draft remains and the user explicitly saves again after hosted verification. The UI reports saved and running revisions separately, with activation and cleanup status and retry controls.
+
+The [workspace UX refresh](microsite-spa-spec.md#proposed-workspace-ux-refresh) describes the implemented direct editor action and Save-time MFA flow.
 
 The editor can replace its local design with a one-floor blank building or the original four-floor template after confirmation. The replacement is undoable, but unapplied form values are discarded. New IDs prevent reuse of retired entities; saving replaces previous devices and initiates controller cleanup.
 
@@ -124,17 +126,18 @@ Instrumentation discovers building IDs and polls each building's `/api/buildings
 
 ### Current control schema
 
-The current control schema is version 2. A fresh schema applies [`001_initial.sql`](../../database/control/001_initial.sql), including `details_revision`; existing version-1 schemas are not upgraded. The telemetry schema remains version 1 and fresh-only; see its [initial SQL](../../database/telemetry/001_initial.sql). Runtime Building Control validates version 2 only and does not apply DDL. Runtime roles cannot alter schema objects or version markers. Older, unversioned, missing or incomplete schemas fail without modifying their data.
+The current control schema is version 3. A fresh schema applies [`001_initial.sql`](../../database/control/001_initial.sql), including `details_revision` and attempt fencing. Versions 1 and 2 are not upgraded. The telemetry schema remains version 1 and fresh-only; see its [initial SQL](../../database/telemetry/001_initial.sql). Runtime Building Control validates version 3 only and does not apply DDL. Runtime roles cannot alter schema objects or version markers. Unsupported, unversioned, missing or incomplete schemas fail without modifying their data.
 
 | Table | Fields and constraints |
 | --- | --- |
 | `building` | UUIDv7 `id`; name; paired nullable WGS84 latitude/longitude; optional creator ID; saved/active design pointers; edit revision; unique runtime lease key; creation and update timestamps. |
 | `building_design` | UUIDv7 `id`; `building_id`; JSONB `design`; revision unique within the building; timestamps. |
 | `building_member` | UUIDv7 `id`; building and user-account IDs unique together; viewer, operator, editor or owner role; timestamps. |
+| `building_invitation_attempt` | UUIDv7 `id`; unique attempt UUID, building, actor and terminal status; timestamps. Permanent tombstones fence delayed owner invitation requests. |
 | `retired_design_entity_id` | UUIDv7 `id`; `building_id`; `external_id` unique within a building; entity type; retirement and row timestamps. |
 | `controller_mqtt_retained_cleanup` | UUIDv7 `id`; `building_id`; `controller_id` unique within a building; active design revision and status; timestamps. This queue handles active-design controller removals. |
 | `audit_event` | Append-only successful mutation and editor actions with actor, action, target, outcome and correlation metadata; bounded 90-day retention. |
-| `schema_version` | Durable version `2`, singleton key, application time and timestamps. |
+| `schema_version` | Durable version `3`, singleton key, application time and timestamps. |
 
 Both design pointers must reference rows owned by the same building, even when they point to the same design. The store treats saved design content and revision as immutable: saving creates a new version row and moves the saved pointer; successful activation moves the active pointer separately. Tables automatically update `updated_at`; `applied_at` remains the schema application time. Audit writes are append/read only to the runtime role; the bounded `SECURITY DEFINER` retention function removes at most 1,000 events older than 90 days per invocation. The retention worker processes up to 10 batches per run by default and retries after 60 seconds when backlog remains or a batch fails.
 
@@ -142,9 +145,9 @@ Simulator mutation events pass through a bounded in-memory queue. Queue overflow
 
 ## Access and API
 
-The Building Control API requires a validated JWT for every route except `/health/live`. User routes require building membership: viewer for reads, operator for simulator mutations, and editor for editor routes. Editor routes also require `amr: mfa`. Instrumentation's machine-only discovery and snapshot routes require `simulator:read`. The gateway forwards a signed-in user's access token after stripping client-supplied authorization and forwarding headers. Localhost access and the internal NGINX-to-gateway ingress credential do not bypass API authorization. See the [accounts and sign-in specification](accounts-and-sign-in-spec.md#api-authorization) and [development environment guide](../technical/development-environment.md#local-access-and-limitations).
+The Building Control API requires a validated JWT for every route except `/health/live`. User routes require building membership: viewer for reads, operator for simulator mutations, and editor for editor routes. The two editor GET routes require the editor role but not MFA; editor POST mutations additionally require verified access-token MFA (`amr=mfa` or the authenticated-MFA claim). Instrumentation's machine-only discovery and snapshot routes require `simulator:read`. The gateway forwards a signed-in user's access token after stripping client-supplied authorization and forwarding headers. Localhost access and the internal NGINX-to-gateway ingress credential do not bypass API authorization. See the [accounts and sign-in specification](accounts-and-sign-in-spec.md#api-authorization) and [development environment guide](../technical/development-environment.md#local-access-and-limitations).
 
-The browser periodically reads `GET /api/buildings/{buildingId}/capabilities`, which returns non-cached `mutationsAllowed` and `editorAllowed` flags for the current request. Until access is confirmed, or if the check fails, mutation controls are disabled and access status is shown. These flags guide the UI; server policies still enforce each request.
+The browser periodically reads `GET /api/buildings/{buildingId}/capabilities`, which returns non-cached `mutationsAllowed`, role-only `editorAllowed`, `editorMfaRequired` and MFA-gated `ownerAllowed` flags for the current request. Role-authorized users can open the editor and work on a local draft without MFA; the API still enforces verified proof for each protected mutation.
 
 The API uses camelCase JSON and exposes:
 
@@ -157,7 +160,7 @@ The API uses camelCase JSON and exposes:
 | `POST` | `/api/buildings/{buildingId}/building-editor/retry` | Retry activation |
 | `POST` | `/api/buildings/{buildingId}/building-editor/retry-cleanup` | Request cleanup retry; returns `202` |
 
-Use the returned `editRevision` as `expectedRevision` for save. Invalid input returns `400` with validation errors; a stale revision returns `409`; disallowed editor requests return `403`. Reconciliation locks the save's building row and advances the edit revision only if it still equals the uncertain save's revision; otherwise it returns the newer state. It does not activate or alter a design, and the next design revision can have a gap. Save success does not imply activation success: inspect `activationStatus`, `design.revision`, `activeDesign.revision` and cleanup entries. `GET /api/buildings/{buildingId}/building-view` returns the selected building's active design and current controllers together.
+The two `GET` endpoints return data without reconciling pending saves. Use the returned `editRevision` as `expectedRevision` for save. Invalid input returns `400` with validation errors; a stale revision returns `409`; disallowed editor requests return `403`. All editor POST mutations, including reconciliation, require verified MFA. Reconciliation locks the save's building row and advances the edit revision only if it still equals the uncertain save's revision; otherwise it returns the newer state. It does not activate or alter a design, and the next design revision can have a gap. Save success does not imply activation success: inspect `activationStatus`, `design.revision`, `activeDesign.revision` and cleanup entries. `GET /api/buildings/{buildingId}/building-view` returns the selected building's active design and current controllers together.
 
 The read-only `GET /api/buildings/{buildingId}/building-design-status` is not editor-restricted. It returns `savedRevision`, `runningRevision`, `activationStatus`, `pendingCleanup`, `failedCleanup`, and `completedCleanup`. The simulator header polls it every five seconds after a response and displays an unavailable state on failure. A changed running revision refreshes the building view and controls; if that fails, the header reports the error and retries on a later poll.
 

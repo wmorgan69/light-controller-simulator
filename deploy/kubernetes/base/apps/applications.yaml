@@ -1,0 +1,592 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gateway-keys
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: simulator-api
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+    app.kubernetes.io/name: simulator-api
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: simulator-api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: instrumentation-api
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+    app.kubernetes.io/name: instrumentation-api
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: instrumentation-api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: accounts-api
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+    app.kubernetes.io/name: accounts-api
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: accounts-api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+    app.kubernetes.io/name: gateway
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: simulator-api
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+    app.kubernetes.io/name: simulator-api
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: simulator-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: devices-kubernetes
+        app.kubernetes.io/part-of: devices-kubernetes
+        app.kubernetes.io/name: simulator-api
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: simulator-api
+          image: devices-k8s/simulator:placeholder
+          imagePullPolicy: Never
+          command:
+            - /bin/sh
+            - /opt/devices/entrypoint.sh
+            - control
+          args:
+            - --urls
+            - http://0.0.0.0:8080
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: devices-settings
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: Development
+            - name: Security__RequireHttpsMetadata
+              value: "true"
+            - name: Mqtt__Host
+              value: mqtt
+            - name: Mqtt__Port
+              value: "8883"
+            - name: Mqtt__Username
+              value: control
+            - name: Mqtt__Password
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: MQTT_CONTROL_PASSWORD
+            - name: Mqtt__CaCertificatePath
+              value: /opt/mqtt-ca/ca.crt
+            - name: Accounts__BaseUrl
+              value: http://accounts-api:8080
+            - name: Auth0__BuildingInvitationClientSecret
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: AUTH0_BUILDING_INVITATION_CLIENT_SECRET
+            - name: CONTROL_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: CONTROL_DB_PASSWORD
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: 8080
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /health/live
+              port: 8080
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8080
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: entrypoint
+              mountPath: /opt/devices/entrypoint.sh
+              subPath: entrypoint.sh
+              readOnly: true
+            - name: mqtt-ca
+              mountPath: /opt/mqtt-ca
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: entrypoint
+          configMap:
+            name: devices-runtime
+            defaultMode: 0555
+        - name: mqtt-ca
+          secret:
+            secretName: mqtt-ca
+            defaultMode: 0444
+        - name: tmp
+          emptyDir:
+            medium: Memory
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: instrumentation-api
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+    app.kubernetes.io/name: instrumentation-api
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: instrumentation-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: devices-kubernetes
+        app.kubernetes.io/part-of: devices-kubernetes
+        app.kubernetes.io/name: instrumentation-api
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: instrumentation-api
+          image: devices-k8s/instrumentation:placeholder
+          imagePullPolicy: Never
+          command:
+            - /bin/sh
+            - /opt/devices/entrypoint.sh
+            - instrumentation
+          args:
+            - --urls
+            - http://0.0.0.0:8080
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: devices-settings
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: Development
+            - name: Security__RequireHttpsMetadata
+              value: "true"
+            - name: Telemetry__SimulatorBaseUrl
+              value: http://simulator-api:8080
+            - name: Mqtt__Host
+              value: mqtt
+            - name: Mqtt__Port
+              value: "8883"
+            - name: Mqtt__Username
+              value: telemetry
+            - name: Mqtt__Password
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: MQTT_TELEMETRY_PASSWORD
+            - name: Mqtt__CaCertificatePath
+              value: /opt/mqtt-ca/ca.crt
+            - name: Auth0__InstrumentationClientSecret
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: AUTH0_INSTRUMENTATION_CLIENT_SECRET
+            - name: TELEMETRY_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: TELEMETRY_DB_PASSWORD
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: 8080
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /health/live
+              port: 8080
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8080
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: entrypoint
+              mountPath: /opt/devices/entrypoint.sh
+              subPath: entrypoint.sh
+              readOnly: true
+            - name: mqtt-ca
+              mountPath: /opt/mqtt-ca
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: entrypoint
+          configMap:
+            name: devices-runtime
+            defaultMode: 0555
+        - name: mqtt-ca
+          secret:
+            secretName: mqtt-ca
+            defaultMode: 0444
+        - name: tmp
+          emptyDir:
+            medium: Memory
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: accounts-api
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+    app.kubernetes.io/name: accounts-api
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: accounts-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: devices-kubernetes
+        app.kubernetes.io/part-of: devices-kubernetes
+        app.kubernetes.io/name: accounts-api
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: accounts-api
+          image: devices-k8s/accounts:placeholder
+          imagePullPolicy: Never
+          command:
+            - /bin/sh
+            - /opt/devices/entrypoint.sh
+            - accounts
+          args:
+            - --urls
+            - http://0.0.0.0:8080
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: devices-settings
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: Development
+            - name: Security__RequireHttpsMetadata
+              value: "true"
+            - name: Gateway__InternalBaseUrl
+              value: http://gateway:8080
+            - name: Auth0__ClientSecret
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: AUTH0_CLIENT_SECRET
+            - name: Auth0__ManagementClientSecret
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: AUTH0_MANAGEMENT_CLIENT_SECRET
+            - name: Auth0__SessionRevocationClientSecret
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: AUTH0_REVOCATION_CLIENT_SECRET
+            - name: ACCOUNTS_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: ACCOUNTS_DB_PASSWORD
+            - name: ACCOUNTS_MIGRATIONS_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: ACCOUNTS_MIGRATIONS_DB_PASSWORD
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: 8080
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8080
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8080
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: entrypoint
+              mountPath: /opt/devices/entrypoint.sh
+              subPath: entrypoint.sh
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: entrypoint
+          configMap:
+            name: devices-runtime
+            defaultMode: 0555
+        - name: tmp
+          emptyDir:
+            medium: Memory
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+    app.kubernetes.io/name: gateway
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: devices-kubernetes
+        app.kubernetes.io/part-of: devices-kubernetes
+        app.kubernetes.io/name: gateway
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gateway
+          image: devices-k8s/gateway:placeholder
+          imagePullPolicy: Never
+          command:
+            - /bin/sh
+            - /opt/devices/entrypoint.sh
+            - gateway
+          args:
+            - --urls
+            - http://0.0.0.0:8080
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: devices-settings
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: Development
+            - name: BrowserFlowAdmission__Mode
+              value: Ingress
+            - name: DevelopmentProxy__IngressSecret
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: DEV_GATEWAY_INGRESS_SECRET
+            - name: Security__RequireHttpsMetadata
+              value: "true"
+            - name: DataProtection__KeysPath
+              value: /var/lib/devices/keys
+            - name: Accounts__BaseUrl
+              value: http://accounts-api:8080
+            - name: Sites__BuildingControl
+              value: /app/sites/building-control
+            - name: Sites__Instrumentation
+              value: /app/sites/instrumentation
+            - name: Auth0__ClientSecret
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: AUTH0_CLIENT_SECRET
+            - name: GATEWAY_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: GATEWAY_DB_PASSWORD
+            - name: GATEWAY_MIGRATIONS_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: GATEWAY_MIGRATIONS_DB_PASSWORD
+          startupProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 200m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: entrypoint
+              mountPath: /opt/devices/entrypoint.sh
+              subPath: entrypoint.sh
+              readOnly: true
+            - name: keys
+              mountPath: /var/lib/devices/keys
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: entrypoint
+          configMap:
+            name: devices-runtime
+            defaultMode: 0555
+        - name: keys
+          persistentVolumeClaim:
+            claimName: gateway-keys
+        - name: tmp
+          emptyDir:
+            medium: Memory

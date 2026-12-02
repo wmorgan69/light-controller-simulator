@@ -127,9 +127,9 @@ test('control access fails closed, distinguishes view-only and editor restrictio
   assert.equal(access.allowed, true);
   assert.equal(access.editorAllowed, false);
   assert.match(access.message, /account can change simulator state/i);
-  assert.match(access.editorMessage, /not currently authorized.*building editor permission.*verified MFA session/i);
+  assert.match(access.editorMessage, /not currently authorized.*building editor permission/i);
   assert.doesNotMatch(access.editorMessage, /local|deployment|host/i);
-  await assert.rejects(access.request('/api/building-editor/save', { method: 'POST' }, true), /building editor permission and a verified MFA session/);
+  await assert.rejects(access.request('/api/building-editor/save', { method: 'POST' }, true), /building editor permission/i);
   result.editorAllowed = true;
   await access.refresh();
   assert.equal(access.editorAllowed, true);
@@ -166,7 +166,13 @@ test('overlapping capability reads are bounded and a stale response cannot undo 
 });
 
 test('MFA prompts follow role capabilities and explicit problem responses without replay', async () => {
-  let capabilities = { role: 'viewer', mutationsAllowed: false, editorAllowed: false, ownerAllowed: false };
+  let capabilities: {
+    role: string;
+    mutationsAllowed: boolean;
+    editorAllowed: boolean;
+    ownerAllowed: boolean;
+    editorMfaRequired?: boolean;
+  } = { role: 'viewer', mutationsAllowed: false, editorAllowed: false, ownerAllowed: false };
   let writes = 0;
   let problemType = 'urn:devices:problem:mfa-required';
   const access = createMutationAccess(async (url) => {
@@ -191,8 +197,17 @@ test('MFA prompts follow role capabilities and explicit problem responses withou
   assert.equal((await response.json()).type, 'urn:devices:problem:mfa-required');
   assert.equal(access.mfaRequired, true);
   assert.equal(writes, 1);
-  assert.equal(access.editorAllowed, false);
+  assert.equal(access.editorAllowed, true);
+  capabilities.editorMfaRequired = true;
   await access.refresh();
+  assert.equal(access.mfaRequired, true);
+  assert.equal(access.editorAllowed, true);
+  await assert.rejects(access.request('/api/building-editor/save', { method: 'POST' }, true),
+    /Multi-factor authentication is required/);
+  assert.equal(writes, 1);
+  capabilities.editorMfaRequired = false;
+  await access.refresh();
+  assert.equal(access.editorAllowed, true);
   problemType = 'urn:devices:problem:forbidden';
   await access.request('/api/building-editor/save', { method: 'POST' }, true);
   assert.equal(access.mfaRequired, false);

@@ -47,15 +47,22 @@ public sealed record BuildingAuthorizationOptions(
     bool AllowMachineSnapshots,
     bool AllowMachineDiscovery);
 
-public sealed record BuildingAccessRequirement(BuildingRole MinimumRole, bool RequiresMfa);
+public sealed record BuildingAccessRequirement(
+    BuildingRole MinimumRole,
+    bool RequiresMfa,
+    bool AllowEditorReadWithoutMfa = false);
 
 public static class BuildingAccessEndpointExtensions
 {
     /// <summary>Marks a scoped endpoint with its minimum role; unmarked scoped endpoints are denied.</summary>
     /// <remarks>Editor and owner requirements always require MFA, even if requiresMfa is false.</remarks>
     public static RouteHandlerBuilder RequireBuildingAccess(
-        this RouteHandlerBuilder endpoint, BuildingRole minimumRole, bool requiresMfa = false) =>
-        endpoint.WithMetadata(new BuildingAccessRequirement(minimumRole, requiresMfa)).RequireAuthorization();
+        this RouteHandlerBuilder endpoint,
+        BuildingRole minimumRole,
+        bool requiresMfa = false,
+        bool allowEditorReadWithoutMfa = false) =>
+        endpoint.WithMetadata(new BuildingAccessRequirement(minimumRole, requiresMfa, allowEditorReadWithoutMfa))
+            .RequireAuthorization();
 }
 
 public sealed class BuildingAccessUnavailableException(string message, Exception? innerException = null)
@@ -196,8 +203,10 @@ public sealed class BuildingAccessAuthorizationMiddleware(
             return;
         }
 
-        if ((requirement.RequiresMfa || (int)requirement.MinimumRole >= (int)BuildingRole.Editor) &&
-            !PermissionAuthorization.HasMfaAuthenticationMethod(context.User))
+        var editorRead = requirement.AllowEditorReadWithoutMfa &&
+            (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method));
+        if ((requirement.RequiresMfa || (int)requirement.MinimumRole >= (int)BuildingRole.Editor && !editorRead) &&
+            !PermissionAuthorization.HasVerifiedMfaAuthentication(context.User))
         {
             await WriteProblem(context, StatusCodes.Status403Forbidden,
                 "MFA required",

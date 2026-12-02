@@ -299,9 +299,11 @@ jobs:
           curl --fail --silent --show-error --max-time 5 --output "$response_file" http://localhost:5080/
           grep -q 'src="/dist/app.js"' "$response_file"
           curl --fail --silent --show-error --max-time 5 --output "$response_file" http://localhost:5080/building-control/
-          grep -q '/building-control/dist/app.js' "$response_file"
+          grep -q 'src="/dist/app.js"' "$response_file"
           curl --fail --silent --show-error --max-time 5 --output "$response_file" http://localhost:5080/instrumentation/
-          grep -q '/instrumentation/dist/app.js' "$response_file"
+          grep -q 'src="/dist/app.js"' "$response_file"
+          curl --fail --silent --show-error --max-time 5 --output /dev/null http://localhost:5080/building-control/dist/microsite.js
+          curl --fail --silent --show-error --max-time 5 --output /dev/null http://localhost:5080/instrumentation/dist/microsite.js
           direct_status=$("${compose[@]}" exec -T nginx wget -T 5 -S -O /dev/null --post-data='' --header='Host: localhost:5080' --header='Origin: http://localhost:5080' "http://gateway:8080/api/building-control/buildings/$building_id/rooms/floor-1-main/sensor/trigger" 2>&1 || true)
           [[ "$direct_status" == *"403 Forbidden"* ]]
           direct_editor=$("${compose[@]}" exec -T nginx wget -T 5 -S -O /dev/null --post-data='{}' --header='Content-Type: application/json' --header='Host: localhost:5080' --header='Origin: http://localhost:5080' "http://gateway:8080/api/building-control/buildings/$building_id/building-editor/save" 2>&1 || true)

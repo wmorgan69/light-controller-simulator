@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building editing and save-time verification - approved UX concept</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#17243a;font:16px/1.5 "Segoe UI",sans-serif}button,input,select{font:inherit}button,select{min-height:44px;border:1px solid #99acc0;border-radius:8px;background:#fff;color:#233951;padding:10px 16px}button{cursor:pointer}button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid #175bc2;outline-offset:3px}button.primary{background:#175bc2;border-color:#175bc2;color:white}button:disabled{opacity:.6;cursor:not-allowed}h1,h2,h3,p{margin:0}h1{font-size:30px}h2{font-size:22px}h3{font-size:18px}p+p{margin-top:12px}.muted{color:#526278}.prototype{padding:16px 24px;background:#17243a;color:white}.prototype p{font-size:14px}.prototype-controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px}.prototype label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.prototype select{max-width:100%}.site-header{padding:18px max(24px,calc((100vw - 1300px)/2));background:white;border-bottom:1px solid #d5deea;display:flex;align-items:center;justify-content:space-between;gap:16px}.workspace{max-width:1348px;margin:32px auto;padding:0 24px}.intro{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:24px}.eyebrow{font-size:12px;letter-spacing:2px;color:#146c66;font-weight:700}.invitation{padding:14px 18px;background:#eaf3ff;border:1px solid #c6dcf8;border-radius:10px;display:flex;flex-wrap:wrap;gap:12px;margin-bottom:20px}.privacy{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:12px}.privacy a{color:#1759b1;font-size:14px}.actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.grid{display:grid;grid-template-columns:minmax(0,3fr) minmax(360px,2fr);gap:20px;align-items:start}.panel{background:white;border:1px solid #dce5ef;border-radius:14px;padding:24px;min-width:0}.map{min-height:470px;background:#e0ede6;position:relative;overflow:hidden}.map::before,.map::after{content:"";position:absolute;background:white;width:150%;height:28px;left:-20%;top:50%;transform:rotate(-25deg)}.map::after{transform:rotate(32deg);top:35%}.map h2{position:relative;z-index:1;display:inline-block;background:white;border-radius:8px;padding:10px 14px;font-size:16px}.marker{position:absolute;z-index:1;top:48%;left:50%;border:5px solid white;border-radius:50%;background:#175bc2;color:white;font-size:20px;font-weight:bold;width:52px;height:52px;display:grid;place-items:center}.map-caption{position:absolute;bottom:18px;left:18px;background:white;border-radius:6px;padding:8px;font-size:13px}.building{margin-top:18px;padding:18px;border:1px solid #80a9e3;background:#f1f6ff;border-radius:10px}.building .actions{margin-top:16px}.badge{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:4px 10px;color:#146c66;background:#e1f2ed;border-radius:20px}.building-title{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.building p{margin-top:8px}.icon{width:20px;height:20px;flex:none;display:inline-block;vertical-align:middle}button.icon-button{display:inline-flex;align-items:center;justify-content:center;gap:8px}#feedback:not(:empty){margin-top:14px;padding:12px;border-radius:8px;background:#eaf3ff}dialog{width:min(560px,calc(100% - 32px));max-height:calc(100vh - 32px);border:1px solid #d5deea;border-radius:16px;padding:0;color:#17243a;box-shadow:0 24px 80px #17243a40}dialog::backdrop{background:#17243a80}.dialog-inner{padding:28px}.dialog-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.dialog-top button{padding:6px 12px}.dialog-copy{margin:16px 0 24px}.dialog-footer{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px;margin-top:24px}.security-icon{color:#175bc2;background:#eaf3ff;border-radius:12px;width:48px;height:48px;display:grid;place-items:center;margin-bottom:18px}.hosted-label{padding:12px 20px;background:#f3f6fa;border-bottom:1px solid #d5deea;font-size:13px;color:#526278}.code{display:flex;gap:8px;margin:20px 0}.code span{display:grid;place-items:center;flex:1;min-width:0;height:54px;border:1px solid #aebdcd;border-radius:8px;font-size:22px;font-weight:600}.code-note{font-size:13px;color:#526278}.form{display:grid;gap:16px;margin-top:20px}.form label{display:grid;gap:6px}.form input{width:100%;min-width:0;border:1px solid #99acc0;border-radius:8px;padding:10px 12px;min-height:44px}.coordinates{display:grid;grid-template-columns:1fr 1fr;gap:12px}.notes{margin-top:24px;padding:20px;background:white;border:1px solid #d5deea;border-radius:12px}.notes ul{padding-left:22px;margin-bottom:0}.notes li+li{margin-top:8px}[hidden]{display:none!important}.full-page{width:min(560px,calc(100% - 32px));margin:32px auto;background:#fff;border:1px solid #d5deea;border-radius:16px;overflow:hidden}
+.prototype-controls label{min-width:0;max-width:100%}.prototype-controls select{min-width:0;max-width:100%}
+@media(max-width:760px){.workspace{margin:24px auto;padding:0 16px}.grid{display:flex;flex-direction:column}.grid>.panel{width:100%}.map{min-height:260px;order:2}.intro{align-items:flex-start}.intro h1{font-size:26px}.privacy{align-items:flex-start}.privacy .actions{width:100%}.dialog-inner{padding:20px}.coordinates{grid-template-columns:1fr}.prototype{padding:16px}.prototype-controls{align-items:flex-start;flex-direction:column}.building .actions>button{flex:1 1 100%}}
+</style>
+</head>
+<body>
+<section class="prototype" aria-label="Prototype controls">
+  <strong>Edit immediately; verify on Save only when needed</strong>
+  <p>Design only. Fictional data. No authentication requests, real codes or saved changes.</p>
+  <div class="prototype-controls">
+    <label>Approach <select id="approach"><option value="popup">A - Secure Auth0 popup (recommended)</option><option value="redirect">B - Same-tab Auth0 fallback</option></select></label>
+    <label>Session <select id="session"><option value="verified">MFA already completed</option><option value="needed">Verification needed</option></select></label>
+    <button id="reset" type="button">Reset demo</button>
+  </div>
+</section>
+<div id="application">
+  <header class="site-header"><strong>Building systems</strong><span>Buildings &nbsp; / &nbsp; Demo account</span></header>
+  <main class="workspace">
+    <header class="intro"><div><p class="eyebrow">YOUR WORKSPACE</p><h1>Your buildings</h1><p class="muted">Select a building to open its systems and manage access.</p></div></header>
+    <section class="invitation" aria-label="Your building invitations"><strong>Your building invitations</strong><span class="muted">No pending invitations.</span></section>
+    <div class="privacy"><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">Map attribution</a><div class="actions"><button type="button" disabled>Map privacy</button><button type="button" disabled>List only</button></div></div>
+    <div class="grid">
+      <section class="panel map" aria-label="Schematic map"><h2>Building locations</h2><span class="marker">1</span><span class="map-caption">Schematic map - fictional location</span></section>
+      <section class="panel"><h2>Buildings</h2><article class="building">
+        <div class="building-title"><h3>North Campus</h3><span class="badge">Selected</span></div>
+        <p class="muted">Owner - Location set</p>
+        <div class="actions"><button class="primary" type="button" disabled>Building Control</button><button type="button" disabled>Lighting Instrumentation</button></div>
+        <div class="actions"><button id="edit" type="button" class="icon-button"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m16 3 5 5L9 20l-6 1 1-6ZM13 6l5 5"/></svg>Edit details</button><button type="button" disabled>Manage access</button><span id="verified-badge" class="badge">Verified this session</span></div>
+        <div id="feedback" role="status"></div>
+        <div id="inline-editor" hidden>
+          <h3 style="margin-top:20px">Edit building details</h3>
+          <form id="edit-form" class="form">
+            <label>Building name<input id="building-name" value="North Campus" maxlength="200" required></label>
+            <p class="muted">Optional location - enter both coordinates or leave both empty.</p>
+            <div class="coordinates"><label>Latitude<input id="latitude" type="number" step="any" min="-90" max="90" value="51.811"></label><label>Longitude<input id="longitude" type="number" step="any" min="-180" max="180" value="-8.398"></label></div>
+            <div class="actions"><button id="save-details" class="primary icon-button" type="submit"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 3h13l4 4v14H3V3ZM7 3v6h9V3M7 21v-8h10v8"/></svg>Save details</button><button id="cancel-edit" type="button">Cancel</button></div>
+          </form>
+        </div>
+      </article></section>
+    </div>
+    <aside class="notes"><h2>Recommended behavior</h2><ul>
+      <li><strong>Edit immediately:</strong> Edit details opens the populated form regardless of MFA. Only authorized editors and owners can change the local draft.</li>
+      <li><strong>MFA already valid:</strong> Save details reuses the current proof without another challenge.</li>
+      <li><strong>No valid proof:</strong> Save details starts Auth0 verification. Successful verification refreshes same-account access, retains the draft and asks you to review and Save again. Nothing is submitted automatically.</li>
+      <li><strong>Separate access management:</strong> Members, invitations and roles belong behind Manage access, not underneath the details editor. That separate action is not simulated in this concept.</li>
+      <li><strong>Cancellation or blocked popup:</strong> Keep the dashboard and draft and offer Retry verification, without an automatic save. Same-tab approach B is comparison-only; real navigation needs separate draft-safety handling.</li>
+    </ul></aside>
+  </main>
+</div>
+<dialog id="verification" aria-labelledby="verification-title">
+  <div class="hosted-label">Auth0-hosted verification window - illustrative concept</div>
+  <div class="dialog-inner">
+    <div class="security-icon"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2 3 6v6c0 5 9 10 9 10s9-5 9-10V6ZM7 12l3 3 7-7"/></svg></div>
+    <h2 id="verification-title" tabindex="-1">Verify to save North Campus</h2>
+    <p class="dialog-copy">Enter the code from your authenticator app. Your draft stays here. After verification, review your changes and choose Save details again.</p>
+    <div class="code" aria-label="Illustrative six-digit code, not an input"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span></div>
+    <p class="code-note">The production code entry belongs to Auth0, not this application. This example does not accept or verify codes.</p>
+    <div class="dialog-footer"><button id="cancel-verify" type="button">Cancel</button><button id="verify" type="button" class="primary">Simulate successful verification</button></div>
+  </div>
+</dialog>
+<section id="redirect-preview" class="full-page" hidden aria-labelledby="redirect-title">
+  <div class="hosted-label">Same-tab Auth0 verification - fallback concept</div>
+  <div class="dialog-inner"><h2 id="redirect-title" tabindex="-1">Verify to save North Campus</h2><p class="dialog-copy">A secure Auth0 page verifies your identity, then returns you to review the draft and explicitly Save again.</p><div class="code" aria-label="Illustrative six-digit code"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span></div><p class="code-note">Design only. No codes are accepted. This simulation never actually navigates away. Preserving an existing draft across real same-tab navigation requires a separately approved persistence/recovery design.</p><div class="dialog-footer"><button id="cancel-redirect" type="button">Cancel</button><button id="verify-redirect" class="primary" type="button">Simulate verification and return</button></div></div>
+</section>
+<script>
+const byId=id=>document.getElementById(id);
+let verified=true;
+const syncBadge=()=>byId('verified-badge').hidden=!verified;
+function showEditor(){byId('inline-editor').hidden=false;byId('edit').hidden=true;byId('feedback').textContent='';byId('building-name').focus();}
+function closeEditor(){byId('inline-editor').hidden=true;byId('edit').hidden=false;byId('edit').focus();}
+function reset(){verified=byId('session').value==='verified';syncBadge();byId('inline-editor').hidden=true;byId('edit').hidden=false;byId('feedback').textContent='';byId('application').hidden=false;byId('redirect-preview').hidden=true;if(byId('verification').open)byId('verification').close();}
+function cancelVerification(){byId('application').hidden=false;byId('redirect-preview').hidden=true;if(byId('verification').open)byId('verification').close();byId('feedback').replaceChildren(document.createTextNode('Verification was not completed. Nothing was saved. Your draft is kept here. '));const retry=document.createElement('button');retry.type='button';retry.textContent='Retry verification';retry.onclick=beginVerification;byId('feedback').append(retry);byId('save-details').focus();}
+function beginVerification(){if(byId('approach').value==='popup'){byId('verification').showModal();byId('verification-title').focus();}else{byId('application').hidden=true;byId('redirect-preview').hidden=false;byId('redirect-title').focus();}}
+function completeVerification(){verified=true;byId('session').value='verified';syncBadge();if(byId('verification').open)byId('verification').close();byId('application').hidden=false;byId('redirect-preview').hidden=true;showEditor();byId('feedback').textContent='Verification complete. Review your draft and choose Save details again. Nothing has been saved.';byId('save-details').focus();}
+byId('edit').onclick=showEditor;byId('session').onchange=reset;byId('approach').onchange=reset;byId('reset').onclick=reset;byId('cancel-edit').onclick=closeEditor;byId('cancel-verify').onclick=cancelVerification;byId('cancel-redirect').onclick=cancelVerification;byId('verify').onclick=completeVerification;byId('verify-redirect').onclick=completeVerification;byId('verification').addEventListener('cancel',e=>{e.preventDefault();cancelVerification();});byId('edit-form').onsubmit=e=>{e.preventDefault();if(!verified){beginVerification();return;}closeEditor();byId('feedback').textContent='Demo: details saved. No network request was made.';};
+</script>
+</body>
+</html>

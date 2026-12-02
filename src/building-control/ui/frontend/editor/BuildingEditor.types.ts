@@ -72,6 +72,7 @@ export interface SaveBuildingEditorDto {
 export interface MutationAccess {
   readonly editorAllowed: boolean;
   readonly editorMessage: string;
+  readonly mfaRequired?: boolean;
   subscribe(listener: () => void): void | (() => void);
   request(url: string, options?: RequestInit, editor?: boolean): Promise<Response>;
 }
@@ -79,6 +80,8 @@ export interface MutationAccess {
 export interface EditorProps {
   mutationAccess: MutationAccess;
   onActivated?: () => void | Promise<void>;
+  onClosed?: () => void;
+  editorRouteRequested?: boolean;
   menuContainer?: HTMLElement | null;
 }
 

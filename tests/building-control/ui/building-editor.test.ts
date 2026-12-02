@@ -2,6 +2,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EditorSession, newFloor, newRoom, validateDesign } from '../../../src/building-control/ui/frontend/editor/building-editor-state.ts';
 import { materializeLegacyAccess } from '../../../src/building-control/ui/frontend/shared/building-editor-access.ts';
+import { createMutationAccess, MutationAccessDeniedError } from '../../../src/building-control/ui/frontend/shared/mutation-access.js';
 import type { BuildingDesign, SaveBuildingEditorDto } from '../../../src/building-control/ui/frontend/editor/BuildingEditor.types.ts';
 
 const clone = <T>(value: T): T => structuredClone(value);
@@ -162,6 +163,41 @@ test('uncertain save failure preserves local edits until explicit reconciliation
   assert.equal(session.saveUncertain, false);
   session.edit(d => { d.width = 21; });
   await session.save();
+  assert.equal(required(session.saved).width, 21);
+});
+
+test('a permission change before save dispatch clears the pending record without marking the save uncertain', async () => {
+  const { state, fetcher } = server();
+  let editorMfaRequired = false, changePermissionBeforeDispatch = true;
+  const access = createMutationAccess(async (url, options) => {
+    if (String(url).endsWith('/capabilities'))
+      return reply({ role: 'editor', mutationsAllowed: true, editorAllowed: true, ownerAllowed: false, editorMfaRequired });
+    return fetcher(String(url), options);
+  });
+  await access.refresh();
+  const session = new EditorSession((url, options) => {
+    if (url.endsWith('/save') && changePermissionBeforeDispatch) {
+      changePermissionBeforeDispatch = false;
+      editorMfaRequired = true;
+      return access.refresh().then(() => access.request(url, options, true));
+    }
+    return access.request(url, options, true);
+  });
+  await session.open();
+  session.edit(design => { design.width = 21; });
+
+  await assert.rejects(session.save(), error => error instanceof MutationAccessDeniedError);
+
+  assert.equal(state.calls.some(call => call.url.endsWith('/save')), false);
+  assert.equal(session.conflict, false);
+  assert.equal(session.saveUncertain, false);
+  assert.equal(session.dirty, true);
+  assert.equal(required(session.design).width, 21);
+
+  editorMfaRequired = false;
+  await access.refresh();
+  await session.save();
+  assert.equal(state.calls.filter(call => call.url.endsWith('/save')).length, 1);
   assert.equal(required(session.saved).width, 21);
 });
 

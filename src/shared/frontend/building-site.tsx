@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { JSX, ReactNode } from 'react';
 import { boundedRequest, ProtectedContent, useAccountActive } from './account.js';
 import { buildingUnavailableEvent, selectedBuildingId, subscribeToBuildingSelectionChanges, withBuildingSelection } from './building-selection.js';
@@ -7,6 +7,12 @@ import { text } from './localization.en.js';
 export interface SelectedBuilding {
   id: string;
   name: string;
+}
+
+const BuildingSiteHeaderContext = createContext<{ actions: HTMLElement | null } | null>(null);
+
+export function useBuildingSiteHeader(): { actions: HTMLElement | null } | null {
+  return useContext(BuildingSiteHeaderContext);
 }
 
 type SelectionState =
@@ -30,13 +36,29 @@ export function BuildingSiteBoundary({ currentSite, children }: {
   const [state, setState] = useState<SelectionState>({ kind: 'missing' });
   const [retained, setRetained] = useState<SelectedBuilding | null>(null);
   const [retry, setRetry] = useState(0);
+  const [headerActions, setHeaderActions] = useState<HTMLElement | null>(null);
   const accountActive = useAccountActive();
   const generation = useRef(0);
   const protectedRoot = useRef<HTMLDivElement | null>(null);
   const retryButton = useRef<HTMLButtonElement | null>(null);
   const moveFocus = useRef(false);
+  const retryFocus = useRef(false);
+  const recoveryHeading = useRef<HTMLHeadingElement | null>(null);
+  const retryFocusTarget = useRef<HTMLElement | null>(null);
 
   useEffect(() => subscribeToBuildingSelectionChanges(() => setBuildingId(selectedBuildingId())), []);
+
+  useEffect(() => {
+    const abandonRetryFocus = (event: FocusEvent) => {
+      if (retryFocus.current && event.target === retryFocusTarget.current &&
+          retryFocusTarget.current?.isConnected) {
+        retryFocus.current = false;
+        retryFocusTarget.current = null;
+      }
+    };
+    document.addEventListener('focusout', abandonRetryFocus);
+    return () => document.removeEventListener('focusout', abandonRetryFocus);
+  }, []);
 
   useLayoutEffect(() => {
     const onUnavailable = (event: Event) => {
@@ -111,36 +133,63 @@ export function BuildingSiteBoundary({ currentSite, children }: {
 
   const currentBuilding = retained?.id.toLowerCase() === buildingId ? retained : null;
   const ready = accountActive && currentState.kind === 'ready';
+  useLayoutEffect(() => {
+    if (!retryFocus.current) return;
+    if (currentState.kind === 'loading') {
+      retryFocusTarget.current = recoveryHeading.current;
+      recoveryHeading.current?.focus();
+    } else {
+      const restore = document.activeElement === retryFocusTarget.current ||
+        (document.activeElement === document.body && !retryFocusTarget.current?.isConnected);
+      if (ready && restore) return;
+      if (restore && currentState.kind === 'unavailable') {
+        retryButton.current?.focus();
+      }
+      retryFocus.current = false;
+      retryFocusTarget.current = null;
+    }
+  }, [currentState.kind, ready]);
   const message = currentState.kind === 'loading' ? text.buildingDetailsLoading
       : currentState.kind === 'missing' ? text.buildingSelectionRequired
         : text.buildingDetailsUnavailable;
-  const sites = [
-    { key: 'control', label: text.control, href: '/building-control/' },
-    { key: 'instrumentation', label: text.instrumentation, href: '/instrumentation/' }
-  ] as const;
+  const otherSite = currentSite === 'control'
+    ? { label: text.openInstrumentation, href: '/instrumentation/' }
+    : { label: text.openControl, href: '/building-control/' };
   return <>
     {!ready && <main className={`building-selection-state building-selection-state--${currentSite}`} role={currentState.kind === 'loading' ? 'status' : 'alert'}>
-      <h1>{text.buildingSelectionTitle}</h1>
+      <h1 ref={recoveryHeading} tabIndex={-1}>{text.buildingSelectionTitle}</h1>
       <p>{message}</p>
       {currentState.kind === 'unavailable' && <>
-        <button ref={retryButton} type="button" onClick={() => setRetry(value => value + 1)}>{text.retry}</button>
+        <button ref={retryButton} type="button" onClick={() => {
+          retryFocus.current = document.activeElement === retryButton.current;
+          setRetry(value => value + 1);
+        }}>{text.retry}</button>
         <a href={withBuildingSelection('/', currentState.buildingId)}>{text.applicationsHome}</a>
       </>}
       {currentState.kind === 'missing' && <a href="/">{text.applicationsHome}</a>}
     </main>}
     {currentBuilding && <ProtectedContent active={ready} rootRef={protectedRoot}>
     <header className={`building-site-context building-site-context--${currentSite}`}>
-      <a className="building-site-name" href={withBuildingSelection('/', currentBuilding.id)}>
-        {text.selectedBuildingName}: <strong>{currentBuilding.name}</strong>
-      </a>
+      <div className="building-site-heading">
+        <h1 ref={element => {
+          if (element && retryFocus.current && ready) {
+            if (document.activeElement === retryFocusTarget.current ||
+                (document.activeElement === document.body && !retryFocusTarget.current?.isConnected))
+              element.focus();
+            retryFocus.current = false;
+            retryFocusTarget.current = null;
+          }
+        }} tabIndex={-1} className="building-site-name">{currentBuilding.name}</h1>
+        <p>{currentSite === 'control' ? text.controlSiteSubtitle : text.instrumentationSiteSubtitle}</p>
+      </div>
       <nav aria-label={text.buildingSites}>
-        {sites.map(site => <a key={site.key} href={withBuildingSelection(site.href, currentBuilding.id)}
-          aria-current={site.key === currentSite ? 'page' : undefined}>
-          {site.label}
-        </a>)}
+        <div ref={setHeaderActions} className="building-site-actions" />
+        <a href={withBuildingSelection(otherSite.href, currentBuilding.id)}>{otherSite.label}</a>
       </nav>
     </header>
-    {children(currentBuilding)}
+    <BuildingSiteHeaderContext.Provider value={{ actions: headerActions }}>
+      {children(currentBuilding)}
+    </BuildingSiteHeaderContext.Provider>
     </ProtectedContent>}
   </>;
 }

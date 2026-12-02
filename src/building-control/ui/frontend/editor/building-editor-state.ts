@@ -9,7 +9,7 @@ import type {
 } from './BuildingEditor.types.js';
 import { t } from '../shared/localization.en.js';
 import { PendingEditorSaves } from './editor-pending-saves.js';
-import { responseDetail } from '../shared/mutation-access.js';
+import { MutationAccessDeniedError, responseDetail } from '../shared/mutation-access.js';
 import { materializeLegacyAccess } from '../shared/building-editor-access.js';
 
 type EditorState = BuildingEditorStateDto;
@@ -341,7 +341,10 @@ export class EditorSession {
           this.pendingSaves.remove(item.key);
         result = current;
       }
-      if (result) return result;
+      if (result) {
+        this.pendingSaves.removeLegacyFenced(this.requireRevision(result));
+        return result;
+      }
       const current = parseEditorState(await this.request('', 'GET', undefined, signal));
       if (signal.aborted) throw signal.reason;
       this.ensureCurrent(version);
@@ -351,7 +354,15 @@ export class EditorSession {
 
   async open(): Promise<void> {
     const version = this.requestVersion;
-    const result = await this.reconciledState(version);
+    const { result, pending } = await this.withPendingLock(version, async signal => {
+      this.pendingSaves.adoptLegacy();
+      const current = parseEditorState(await this.request('', 'GET', undefined, signal));
+      if (signal.aborted) throw signal.reason;
+      this.ensureCurrent(version);
+      const pendingSaves = this.pendingSaves.list();
+      if (!this.pendingSaves.initialized()) this.pendingSaves.initialize();
+      return { result: current, pending: pendingSaves };
+    });
     this.ensureCurrent(version);
     this.editRevision = this.requireRevision(result);
     this.saved = copy(result.design);
@@ -361,6 +372,11 @@ export class EditorSession {
     this.activationStatus = result.activationStatus;
     this.activeDesign = copy(result.activeDesign);
     this.cleanup = copy(result.cleanup);
+    if (pending.length) {
+      this.conflict = true;
+      this.saveUncertain = true;
+      this.uncertainRevision = Math.min(...pending.map(item => item.expectedRevision));
+    }
     this.changed();
   }
 
@@ -491,7 +507,8 @@ export class EditorSession {
         this.ensureCurrent(requestVersion);
       } catch (error) {
         if (!pending) throw error;
-        if (error instanceof EditorRequestError && error.status < 500 && error.status !== 408) {
+        if (error instanceof MutationAccessDeniedError ||
+            (error instanceof EditorRequestError && error.status < 500 && error.status !== 408)) {
           const key = pending.key;
           try { await this.withPendingLock(requestVersion, () => this.pendingSaves.remove(key)); }
           catch {
@@ -499,7 +516,7 @@ export class EditorSession {
             this.saveUncertain = true;
             this.uncertainRevision = pending.expectedRevision;
           }
-          if (error.status === 409) this.conflict = true;
+          if (error instanceof EditorRequestError && error.status === 409) this.conflict = true;
         } else {
           this.conflict = true;
           this.saveUncertain = true;

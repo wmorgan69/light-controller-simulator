@@ -46,6 +46,7 @@ public sealed class BuildingEditorApiTests
         Assert.True(listed.AsObject().ContainsKey("latitude"));
         Assert.True(listed.AsObject().ContainsKey("longitude"));
         Assert.Equal("1", listed["detailsRevision"]!.GetValue<string>());
+        Assert.Equal(4, listed["floorCount"]!.GetValue<int>());
 
         var access = JsonNode.Parse(await owner.GetStringAsync(BuildingPath(buildingId, "access")))!;
         Assert.Equal("owner", access["role"]!.GetValue<string>());
@@ -92,7 +93,7 @@ public sealed class BuildingEditorApiTests
         Assert.Equal(new BuildingCreatedResponse(buildingId, "Renamed", 0, 0, "2"),
             await owner.GetFromJsonAsync<BuildingCreatedResponse>(path));
         var list = await owner.GetFromJsonAsync<AuthorizedBuilding[]>("/api/buildings");
-        Assert.Equal(new AuthorizedBuilding(buildingId, "Renamed", 0, 0, "owner", "2"), Assert.Single(list!));
+        Assert.Equal(new AuthorizedBuilding(buildingId, "Renamed", 0, 0, "owner", "2", 4), Assert.Single(list!));
         Assert.Equal(originalRevision, ControlTestDatabase.Scalar("SELECT edit_revision FROM control.building"));
         Assert.Equal(originalDesign, ControlTestDatabase.Scalar("SELECT active_design_id FROM control.building"));
         Assert.Equal(1L, (long)ControlTestDatabase.Scalar(
@@ -368,7 +369,7 @@ public sealed class BuildingEditorApiTests
         Assert.Equal(new BuildingCreatedResponse(buildingId, "Persisted", 12, 34, "2"),
             await recoveredOwner.GetFromJsonAsync<BuildingCreatedResponse>(path));
         var list = await recoveredOwner.GetFromJsonAsync<AuthorizedBuilding[]>("/api/buildings");
-        Assert.Equal(new AuthorizedBuilding(buildingId, "Persisted", 12, 34, "owner", "2"), Assert.Single(list!));
+        Assert.Equal(new AuthorizedBuilding(buildingId, "Persisted", 12, 34, "owner", "2", 4), Assert.Single(list!));
     }
 
     [Theory]
@@ -404,6 +405,103 @@ public sealed class BuildingEditorApiTests
         Assert.Equal(0L, (long)ControlTestDatabase.Scalar(
             "SELECT count(*) FROM control.audit_event WHERE action = 'building.details.updated'")!);
         Assert.NotEqual("Must not persist", ControlTestDatabase.Scalar("SELECT name FROM control.building"));
+    }
+
+    [Fact]
+    public async Task MembershipAttemptsEnforceOwnerAndSelfLeaveAuthorizationAndFenceLateRequests()
+    {
+        ControlTestDatabase.Reset();
+        var building = new BuildingDesignStore(ControlTestDatabase.ConnectionString).BuildingId;
+        var ownerId = GetOwnerId(building);
+        var otherOwner = AddMember(building, BuildingRole.Owner);
+        var viewerId = AddMember(building, BuildingRole.Viewer);
+        var target = AddMember(building, BuildingRole.Viewer);
+        await using var issuer = await LocalJwtIssuer.StartAsync();
+        using var server = await StartServer(issuer);
+        using var owner = CreateClient(server, issuer.CreateToken([], userAccountId: ownerId));
+        using var noMfa = CreateClient(server, issuer.CreateToken([], userAccountId: ownerId, mfa: false));
+        using var other = CreateClient(server, issuer.CreateToken([], userAccountId: otherOwner));
+        using var viewer = CreateClient(server, issuer.CreateToken([], userAccountId: viewerId, mfa: false));
+        using var outsider = CreateClient(server, issuer.CreateToken([], userAccountId: Guid.NewGuid()));
+        using var machine = CreateClient(server, issuer.CreateToken(["simulator:read"], machine: true));
+        var path = BuildingPath(building, "membership");
+        var attempt = Guid.NewGuid();
+        var check = $"{path}/attempts/{attempt:D}/reconcile";
+        Assert.Equal(HttpStatusCode.Forbidden, (await noMfa.PostAsync(check, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await outsider.PostAsync(check, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await machine.PostAsync(check, null)).StatusCode);
+        using var fence = await other.PostAsync(check, null);
+        Assert.Equal(HttpStatusCode.OK, fence.StatusCode);
+        Assert.Equal("{\"status\":\"fenced\"}", await fence.Content.ReadAsStringAsync());
+        Assert.True(fence.Headers.CacheControl!.NoStore);
+        owner.DefaultRequestHeaders.Add("X-Membership-Attempt", attempt.ToString("D"));
+        using var late = await owner.PutAsJsonAsync(BuildingPath(building, $"members/{target:D}"), new { role = "editor" });
+        Assert.Equal(HttpStatusCode.Conflict, late.StatusCode);
+        Assert.Equal("urn:devices:problem:membership-attempt-conflict",
+            JsonNode.Parse(await late.Content.ReadAsStringAsync())!["type"]!.GetValue<string>());
+        Assert.Equal(BuildingRole.Viewer, new BuildingMembershipStore(ControlTestDatabase.ConnectionString).FindRole(building, target));
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await viewer.DeleteAsync(BuildingPath(building, $"members/{target:D}"))).StatusCode);
+
+        var fencedLeave = Guid.NewGuid();
+        using var leaveFence = await viewer.PostAsync($"{path}/attempts/{fencedLeave:D}/reconcile", null);
+        Assert.Equal(HttpStatusCode.OK, leaveFence.StatusCode);
+        Assert.Equal("{\"status\":\"fenced\"}", await leaveFence.Content.ReadAsStringAsync());
+        viewer.DefaultRequestHeaders.Add("X-Membership-Attempt", fencedLeave.ToString("D"));
+        using var lateLeave = await viewer.DeleteAsync(path);
+        Assert.Equal(HttpStatusCode.Conflict, lateLeave.StatusCode);
+        Assert.Equal("{\"status\":\"fenced\"}", await lateLeave.Content.ReadAsStringAsync());
+        viewer.DefaultRequestHeaders.Remove("X-Membership-Attempt");
+        var leave = Guid.NewGuid();
+        viewer.DefaultRequestHeaders.Add("X-Membership-Attempt", leave.ToString("D"));
+        Assert.Equal(HttpStatusCode.NoContent, (await viewer.DeleteAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await viewer.PostAsync($"{path}/attempts/{leave:D}/reconcile", null)).StatusCode);
+        using var recovered = await viewer.PostAsync($"/api/membership-attempts/{building:D}/{leave:D}/reconcile", null);
+        Assert.Equal(HttpStatusCode.OK, recovered.StatusCode);
+        Assert.Equal("{\"status\":\"completed\"}", await recovered.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.NotFound,
+            (await outsider.PostAsync($"/api/membership-attempts/{building:D}/{leave:D}/reconcile", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await machine.PostAsync($"/api/membership-attempts/{building:D}/{leave:D}/reconcile", null)).StatusCode);
+        using var ownerRecovery = await other.PostAsync($"{path}/attempts/{leave:D}/reconcile", null);
+        Assert.Equal(HttpStatusCode.OK, ownerRecovery.StatusCode);
+        Assert.Equal("{\"status\":\"completed\"}", await ownerRecovery.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task MembershipAttemptCapacityAndInvalidHeadersAreExplicit()
+    {
+        ControlTestDatabase.Reset();
+        var building = new BuildingDesignStore(ControlTestDatabase.ConnectionString).BuildingId;
+        var ownerId = GetOwnerId(building);
+        var member = AddMember(building, BuildingRole.Viewer);
+        BuildingMembershipAttemptPostgresTests.SeedAttempts(building, Guid.NewGuid(), 9999, 48);
+        await using var issuer = await LocalJwtIssuer.StartAsync();
+        using var server = await StartServer(issuer);
+        using var owner = CreateClient(server, issuer.CreateToken([], userAccountId: ownerId));
+        var path = BuildingPath(building, "membership");
+        var existing = Guid.NewGuid();
+        using var fence = await owner.PostAsync($"{path}/attempts/{existing:D}/reconcile", null);
+        Assert.Equal(HttpStatusCode.OK, fence.StatusCode);
+        var rejected = Guid.NewGuid();
+        using var limited = await owner.PostAsync($"{path}/attempts/{rejected:D}/reconcile", null);
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+        Assert.Equal("urn:devices:problem:membership-attempt-limit",
+            JsonNode.Parse(await limited.Content.ReadAsStringAsync())!["type"]!.GetValue<string>());
+        owner.DefaultRequestHeaders.Add("X-Membership-Attempt", rejected.ToString("D"));
+        using var rejectedMutation = await owner.DeleteAsync(BuildingPath(building, $"members/{member:D}"));
+        Assert.Equal(HttpStatusCode.TooManyRequests, rejectedMutation.StatusCode);
+        Assert.Equal("urn:devices:problem:membership-attempt-limit",
+            JsonNode.Parse(await rejectedMutation.Content.ReadAsStringAsync())!["type"]!.GetValue<string>());
+        using var again = await owner.PostAsync($"{path}/attempts/{existing:D}/reconcile", null);
+        Assert.Equal("{\"status\":\"fenced\"}", await again.Content.ReadAsStringAsync());
+        owner.DefaultRequestHeaders.Remove("X-Membership-Attempt");
+        owner.DefaultRequestHeaders.TryAddWithoutValidation("X-Membership-Attempt", "not-a-uuid");
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.DeleteAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.DeleteAsync(BuildingPath(building, $"members/{member:D}"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await owner.PutAsJsonAsync(BuildingPath(building, $"members/{member:D}"), new { role = "editor" })).StatusCode);
+        Assert.Equal(BuildingRole.Viewer, new BuildingMembershipStore(ControlTestDatabase.ConnectionString).FindRole(building, member));
     }
 
     [Fact]
@@ -494,6 +592,159 @@ public sealed class BuildingEditorApiTests
         var memberships = new BuildingMembershipStore(ControlTestDatabase.ConnectionString);
         Assert.Equal(removeActor ? null : BuildingRole.Viewer, memberships.FindRole(buildingId, actor));
         Assert.Equal(BuildingRole.Owner, memberships.FindRole(buildingId, remainingOwner));
+    }
+
+    [Fact]
+    public async Task InvitationAttemptApiRequiresOwnerMfaAndReturnsOnlyDurableTerminalStatus()
+    {
+        ControlTestDatabase.Reset();
+        var buildingId = new BuildingDesignStore(ControlTestDatabase.ConnectionString).BuildingId;
+        var ownerId = GetOwnerId(buildingId);
+        var editorId = AddMember(buildingId, BuildingRole.Editor);
+        await using var issuer = await LocalJwtIssuer.StartAsync();
+        using var server = await StartServer(issuer);
+        using var owner = CreateClient(server, issuer.CreateToken([], userAccountId: ownerId));
+        using var noMfa = CreateClient(server, issuer.CreateToken([], mfa: false, userAccountId: ownerId));
+        using var editor = CreateClient(server, issuer.CreateToken([], userAccountId: editorId));
+        using var outsider = CreateClient(server, issuer.CreateToken([], userAccountId: Guid.NewGuid()));
+        using var machine = CreateClient(server, issuer.CreateToken(["accounts:invite"], machine: true));
+        var path = BuildingPath(buildingId, "invitations");
+        var attempt = Guid.NewGuid();
+        var reconcilePath = $"{path}/attempts/{attempt:D}/reconcile";
+        Assert.Equal(HttpStatusCode.Forbidden, (await noMfa.PostAsync(reconcilePath, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await editor.PostAsync(reconcilePath, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await outsider.PostAsync(reconcilePath, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await machine.PostAsync(reconcilePath, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.PostAsync($"{path}/attempts/{Guid.Empty:D}/reconcile", null)).StatusCode);
+        using var fence = await owner.PostAsync(reconcilePath, null);
+        Assert.Equal(HttpStatusCode.OK, fence.StatusCode);
+        Assert.Equal("{\"status\":\"fenced\"}", await fence.Content.ReadAsStringAsync());
+        Assert.True(fence.Headers.CacheControl!.NoStore);
+        owner.DefaultRequestHeaders.Add("X-Invitation-Attempt", attempt.ToString("D"));
+        using var late = await owner.PostAsJsonAsync(path, new { email = "late@example.test", role = "viewer" });
+        Assert.Equal(HttpStatusCode.Conflict, late.StatusCode);
+        Assert.Equal("{\"status\":\"fenced\"}", await late.Content.ReadAsStringAsync());
+        Assert.Empty(await owner.GetFromJsonAsync<BuildingInvitation[]>(path) ?? []);
+
+        attempt = Guid.NewGuid();
+        owner.DefaultRequestHeaders.Remove("X-Invitation-Attempt");
+        owner.DefaultRequestHeaders.Add("X-Invitation-Attempt", attempt.ToString("D"));
+        Assert.Equal(HttpStatusCode.Accepted,
+            (await owner.PostAsJsonAsync(path, new { email = "completed@example.test", role = "viewer" })).StatusCode);
+        using var completed = await owner.PostAsync($"{path}/attempts/{attempt:D}/reconcile", null);
+        Assert.Equal(HttpStatusCode.OK, completed.StatusCode);
+        Assert.Equal("{\"status\":\"completed\"}", await completed.Content.ReadAsStringAsync());
+        using var repeated = await owner.PostAsJsonAsync(path, new { email = "changed@example.test", role = "owner" });
+        Assert.Equal(HttpStatusCode.Conflict, repeated.StatusCode);
+        Assert.Equal("{\"status\":\"completed\"}", await repeated.Content.ReadAsStringAsync());
+        var invitation = Assert.Single((await owner.GetFromJsonAsync<BuildingInvitation[]>(path))!);
+
+        var revokeAttempt = Guid.NewGuid();
+        owner.DefaultRequestHeaders.Remove("X-Invitation-Attempt");
+        owner.DefaultRequestHeaders.Add("X-Invitation-Attempt", revokeAttempt.ToString("D"));
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.DeleteAsync($"{path}/{invitation.Id:D}")).StatusCode);
+        using var revoked = await owner.PostAsync($"{path}/attempts/{revokeAttempt:D}/reconcile", null);
+        Assert.Equal(HttpStatusCode.OK, revoked.StatusCode);
+        Assert.Equal("{\"status\":\"completed\"}", await revoked.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.DeleteAsync($"{path}/{invitation.Id:D}")).StatusCode);
+    }
+
+    [Fact]
+    public async Task InvitationAttemptQuotaReturnsSpecificProblemAndPreservesExistingRecovery()
+    {
+        ControlTestDatabase.Reset();
+        var buildingId = new BuildingDesignStore(ControlTestDatabase.ConnectionString).BuildingId;
+        var ownerId = GetOwnerId(buildingId);
+        var otherOwner = AddMember(buildingId, BuildingRole.Owner);
+        BuildingInvitationPostgresTests.SeedAttempts(buildingId, Guid.NewGuid(), 9998, 48);
+        var store = new BuildingInvitationStore(ControlTestDatabase.ConnectionString);
+        var audit = new ControlAuditEvent(DateTimeOffset.UtcNow, ownerId, "test", "test",
+            "building_invitation", null, "success", Guid.NewGuid().ToString("N"));
+        var completed = Guid.NewGuid();
+        var fenced = Guid.NewGuid();
+        Assert.Equal(BuildingInvitationCreateStatus.Created,
+            store.Create(buildingId, ownerId, "quota@example.test", BuildingRole.Viewer, audit, completed));
+        Assert.Equal(BuildingInvitationReconcileStatus.Fenced, store.Reconcile(buildingId, ownerId, fenced, audit));
+        var invitation = Assert.Single(store.ListForOwner(buildingId, ownerId, 0, 100));
+        await using var issuer = await LocalJwtIssuer.StartAsync();
+        using var server = await StartServer(issuer);
+        using var owner = CreateClient(server, issuer.CreateToken([], userAccountId: ownerId));
+        using var other = CreateClient(server, issuer.CreateToken([], userAccountId: otherOwner));
+        var path = BuildingPath(buildingId, "invitations");
+        var rejected = Guid.NewGuid();
+        using var reconcile = await owner.PostAsync($"{path}/attempts/{rejected:D}/reconcile", null);
+        Assert.Equal(HttpStatusCode.TooManyRequests, reconcile.StatusCode);
+        Assert.Equal("urn:devices:problem:invitation-attempt-limit",
+            JsonNode.Parse(await reconcile.Content.ReadAsStringAsync())!["type"]!.GetValue<string>());
+        owner.DefaultRequestHeaders.Add("X-Invitation-Attempt", rejected.ToString("D"));
+        using var create = await owner.PostAsJsonAsync(path, new { email = "blocked@example.test", role = "viewer" });
+        Assert.Equal(HttpStatusCode.TooManyRequests, create.StatusCode);
+        Assert.Equal("urn:devices:problem:invitation-attempt-limit",
+            JsonNode.Parse(await create.Content.ReadAsStringAsync())!["type"]!.GetValue<string>());
+        using var revoke = await owner.DeleteAsync($"{path}/{invitation.Id:D}");
+        Assert.Equal(HttpStatusCode.TooManyRequests, revoke.StatusCode);
+        Assert.Equal("urn:devices:problem:invitation-attempt-limit",
+            JsonNode.Parse(await revoke.Content.ReadAsStringAsync())!["type"]!.GetValue<string>());
+        using var observed = await other.PostAsync($"{path}/attempts/{completed:D}/reconcile", null);
+        Assert.Equal(HttpStatusCode.OK, observed.StatusCode);
+        Assert.Equal("{\"status\":\"completed\"}", await observed.Content.ReadAsStringAsync());
+        using var observedFence = await other.PostAsync($"{path}/attempts/{fenced:D}/reconcile", null);
+        Assert.Equal(HttpStatusCode.OK, observedFence.StatusCode);
+        Assert.Equal("{\"status\":\"fenced\"}", await observedFence.Content.ReadAsStringAsync());
+        Assert.Equal(0L, ControlTestDatabase.InitializationScalar(
+            $"SELECT count(*) FROM control.building_invitation_attempt WHERE attempt_id = '{rejected:D}'"));
+        Assert.Single(store.ListForOwner(buildingId, ownerId, 0, 100));
+    }
+
+    [Fact]
+    public async Task InvitationAttemptReconciliationSurfacesAuditFailureAndDoesNotCommitFence()
+    {
+        ControlTestDatabase.Reset();
+        var buildingId = new BuildingDesignStore(ControlTestDatabase.ConnectionString).BuildingId;
+        var ownerId = GetOwnerId(buildingId);
+        await using var issuer = await LocalJwtIssuer.StartAsync();
+        using var server = await StartServer(issuer);
+        using var owner = CreateClient(server, issuer.CreateToken([], userAccountId: ownerId));
+        var path = $"{BuildingPath(buildingId, "invitations")}/attempts/{Guid.NewGuid():D}/reconcile";
+        ControlTestDatabase.Execute("""
+            CREATE FUNCTION control.test_reject_audit_event() RETURNS trigger LANGUAGE plpgsql
+            AS $$ BEGIN RAISE EXCEPTION 'test audit failure'; END $$;
+            CREATE TRIGGER test_reject_audit BEFORE INSERT ON control.audit_event
+            FOR EACH ROW EXECUTE FUNCTION control.test_reject_audit_event();
+            """);
+        using var failure = await owner.PostAsync(path, null);
+        Assert.Equal(HttpStatusCode.InternalServerError, failure.StatusCode);
+        Assert.Equal(0L, ControlTestDatabase.InitializationScalar("SELECT count(*) FROM control.building_invitation_attempt"));
+        ControlTestDatabase.Execute("DROP TRIGGER test_reject_audit ON control.audit_event");
+        using var recovered = await owner.PostAsync(path, null);
+        Assert.Equal(HttpStatusCode.OK, recovered.StatusCode);
+        Assert.Equal("{\"status\":\"fenced\"}", await recovered.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task InvitationAttemptHeadersRejectInvalidEmptyAndMultipleValuesWithoutMutation()
+    {
+        ControlTestDatabase.Reset();
+        var buildingId = new BuildingDesignStore(ControlTestDatabase.ConnectionString).BuildingId;
+        var ownerId = GetOwnerId(buildingId);
+        await using var issuer = await LocalJwtIssuer.StartAsync();
+        using var server = await StartServer(issuer);
+        using var owner = CreateClient(server, issuer.CreateToken([], userAccountId: ownerId));
+        var path = BuildingPath(buildingId, "invitations");
+        foreach (var values in new[]
+                 {
+                     new[] { "invalid" }, new[] { "" }, new[] { Guid.Empty.ToString("D") },
+                     new[] { Guid.NewGuid().ToString("D"), Guid.NewGuid().ToString("D") }
+                 })
+        {
+            owner.DefaultRequestHeaders.Remove("X-Invitation-Attempt");
+            owner.DefaultRequestHeaders.TryAddWithoutValidation("X-Invitation-Attempt", values);
+            Assert.Equal(HttpStatusCode.BadRequest,
+                (await owner.PostAsJsonAsync(path, new { email = "invalid-attempt@example.test", role = "viewer" })).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await owner.DeleteAsync($"{path}/{Guid.NewGuid():D}")).StatusCode);
+        }
+        Assert.Empty((await owner.GetFromJsonAsync<BuildingInvitation[]>(path))!);
+        Assert.Equal(0L, ControlTestDatabase.InitializationScalar("SELECT count(*) FROM control.building_invitation_attempt"));
     }
 
     [Fact]
@@ -708,10 +959,22 @@ public sealed class BuildingEditorApiTests
 
         SetMemberRole(buildingId, userId, BuildingRole.Editor);
         using var noMfa = CreateClient(server, issuer.CreateToken([], mfa: false, userAccountId: userId));
-        using var mfaRequired = await noMfa.GetAsync(BuildingPath(buildingId, "building-editor"));
-        Assert.Equal(HttpStatusCode.Forbidden, mfaRequired.StatusCode);
+        var editorPath = BuildingPath(buildingId, "building-editor");
+        var revisionBeforeRead = ControlTestDatabase.Scalar("SELECT edit_revision FROM control.building");
+        using var readWithoutMfa = await noMfa.GetAsync(editorPath);
+        Assert.Equal(HttpStatusCode.OK, readWithoutMfa.StatusCode);
+        Assert.Equal(revisionBeforeRead, ControlTestDatabase.Scalar("SELECT edit_revision FROM control.building"));
+        Assert.Equal(0L, (long)ControlTestDatabase.Scalar(
+            "SELECT count(*) FROM control.audit_event WHERE action = 'editor.save_reconciled'")!);
+        var initial = await readWithoutMfa.Content.ReadFromJsonAsync<BuildingEditorState>();
+        Assert.NotNull(initial);
+        using var saveWithoutMfa = await noMfa.PostAsJsonAsync(
+            BuildingPath(buildingId, "building-editor/save"),
+            new BuildingEditorWriteRequest(initial!.EditRevision, initial.Design));
+        Assert.Equal(HttpStatusCode.Forbidden, saveWithoutMfa.StatusCode);
         Assert.Equal("urn:devices:problem:mfa-required",
-            JsonNode.Parse(await mfaRequired.Content.ReadAsStringAsync())!["type"]!.GetValue<string>());
+            JsonNode.Parse(await saveWithoutMfa.Content.ReadAsStringAsync())!["type"]!.GetValue<string>());
+        Assert.Equal(revisionBeforeRead, ControlTestDatabase.Scalar("SELECT edit_revision FROM control.building"));
         using var editor = await user.GetAsync(BuildingPath(buildingId, "building-editor"));
         Assert.Equal(HttpStatusCode.OK, editor.StatusCode);
 
@@ -760,7 +1023,7 @@ public sealed class BuildingEditorApiTests
     }
 
     [Fact]
-    public async Task DefaultDesignRequiresEditorPermissionAndMfa()
+    public async Task DefaultDesignRequiresEditorPermissionButNotMfa()
     {
         ControlTestDatabase.Reset();
         var buildingId = new BuildingDesignStore(ControlTestDatabase.ConnectionString).BuildingId;
@@ -775,8 +1038,8 @@ public sealed class BuildingEditorApiTests
         SetMemberRole(buildingId, userId, BuildingRole.Editor);
         using var editorWithoutMfa = CreateClient(server,
             issuer.CreateToken([], mfa: false, userAccountId: userId));
-        using var forbiddenByMfa = await editorWithoutMfa.GetAsync(defaultDesignPath);
-        Assert.Equal(HttpStatusCode.Forbidden, forbiddenByMfa.StatusCode);
+        using var allowedWithoutMfa = await editorWithoutMfa.GetAsync(defaultDesignPath);
+        Assert.Equal(HttpStatusCode.OK, allowedWithoutMfa.StatusCode);
 
         using var editor = CreateClient(server, issuer.CreateToken([], userAccountId: userId));
         using var allowed = await editor.GetAsync(defaultDesignPath);

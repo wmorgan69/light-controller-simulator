@@ -25,7 +25,7 @@ The [Building Control](building-control.md) application uses `Devices.Connectors
 
 The Building Control editor activates a saved design through `IBuildingDeviceConnector`. The simulated connector executes the persistence callback before replacing its live state, preserving the existing activation and revision-fencing behavior. Building Control also uses `ISimulatedDeviceConnector` for local HTTP simulation controls and incoming MQTT commands; its MQTT publisher queues state publication without delaying HTTP mutations.
 
-The [Building Control guide](building-control.md#http-api) documents HTTP behavior, and its [MQTT protocol section](building-control.md#mqtt-protocol) describes topics, acknowledgements, cleanup and current limitations.
+The [Building Control guide](building-control.md#http-api) documents HTTP behavior, and its [MQTT protocol section](building-control.md#mqtt-protocol) describes topics, acknowledgements, cleanup and current limitations. The [SPA shell guide](spa-shell.md) describes how the browser UI reaches these APIs through the gateway.
 
 ## Limitations and testing
 

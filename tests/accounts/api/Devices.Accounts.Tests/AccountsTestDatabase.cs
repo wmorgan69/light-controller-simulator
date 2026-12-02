@@ -1,9 +1,30 @@
 using Npgsql;
 
 [CollectionDefinition(Name, DisableParallelization = true)]
-public sealed class AccountsDatabaseCollection
+public sealed class AccountsDatabaseCollection : ICollectionFixture<AccountsDatabaseLock>
 {
     public const string Name = "Accounts and gateway PostgreSQL databases";
+}
+
+public sealed class AccountsDatabaseLock : IDisposable
+{
+    private readonly NpgsqlConnection connection;
+
+    public AccountsDatabaseLock()
+    {
+        connection = new NpgsqlConnection(AccountsTestDatabase.GatewayConnectionString);
+        connection.Open();
+        // The gateway test assembly uses the same database while these tests reset its schema.
+        using var command = new NpgsqlCommand("SELECT pg_advisory_lock(72491721)", connection) { CommandTimeout = 120 };
+        command.ExecuteNonQuery();
+    }
+
+    public void Dispose()
+    {
+        using var command = new NpgsqlCommand("SELECT pg_advisory_unlock(72491721)", connection);
+        command.ExecuteNonQuery();
+        connection.Dispose();
+    }
 }
 
 internal static class AccountsTestDatabase

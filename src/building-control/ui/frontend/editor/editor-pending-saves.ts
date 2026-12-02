@@ -65,6 +65,22 @@ export class PendingEditorSaves {
     return Object.entries(this.read().entries).map(([key, expectedRevision]) => ({ key, expectedRevision }));
   }
 
+  adoptLegacy(): void {
+    if (!this.storage) return;
+    const registry = this.read();
+    const prefix = `devices:editor-pending:${this.buildingId ?? 'invalid-building-selection'}:`;
+    for (const key of Object.keys(this.storage).filter(value => value.startsWith(prefix))) {
+      const value = this.storage.getItem(key);
+      if (value === null) continue;
+      const expectedRevision = Number(value);
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)
+        throw new Error(t('editorPendingSaveInvalid'));
+      registry.entries[key] = expectedRevision;
+    }
+    registry.initialized = true;
+    this.write(registry);
+  }
+
   add(expectedRevision: number): PendingSave {
     const registry = this.read();
     const key = crypto.randomUUID();

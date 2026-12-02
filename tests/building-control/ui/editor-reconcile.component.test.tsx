@@ -59,14 +59,19 @@ it.each(['save', 'fence'])('reconciles an interrupted save when the %s wins', as
   await backend.saveStarted;
   const key = await registryKey(buildingId);
   expect(Object.keys(JSON.parse(window.localStorage.getItem(key)!).entries)).toHaveLength(1);
-  if (winner === 'save') backend.finishSave();
   session.cancelRequests();
   await rejected;
   expect(session.design?.width).toBe(22);
   expect(session.saveUncertain).toBe(true);
-  await session.useCurrent();
-  expect(session.saveUncertain).toBe(false);
-  expect(session.design?.width).toBe(winner === 'save' ? 22 : 20);
+  const reopened = new EditorSession(backend.fetcher);
+  await reopened.open();
+  expect(reopened.conflict).toBe(true);
+  expect(backend.fetcher.mock.calls.map(([url]) => url.split('/').pop()))
+    .toEqual(['building-editor', 'save', 'building-editor']);
+  if (winner === 'save') backend.finishSave();
+  await reopened.useCurrent();
+  expect(reopened.saveUncertain).toBe(false);
+  expect(reopened.design?.width).toBe(winner === 'save' ? 22 : 20);
   if (winner === 'fence') backend.finishSave();
   await Promise.resolve();
   expect(backend.saved.width).toBe(winner === 'save' ? 22 : 20);
@@ -135,8 +140,11 @@ it('releases the cross-tab lock when a stalled recovery is canceled', async () =
   expect(first.design?.width).toBe(22);
   await opening;
   expect(lockSnapshot()).toEqual({ active: 0, waiting: 0, entered: before.entered + 1 });
-  expect(second.editRevision).toBe(2);
+  expect(second.editRevision).toBe(1);
+  expect(second.conflict).toBe(true);
   expect(second.design?.width).toBe(20);
+  await second.useCurrent();
+  expect(second.editRevision).toBe(2);
   backend.finishSave();
   releaseStalled(reply({ design, activeDesign: design, editRevision: 2, activationStatus: 'active', cleanup: [] }));
   await Promise.resolve();
@@ -145,7 +153,7 @@ it('releases the cross-tab lock when a stalled recovery is canceled', async () =
   expect(backend.saved.width).toBe(20);
 });
 
-it('fences pending saves before opening a new session after exit or reload', async () => {
+it('opens pending saves read-only and fences them only after explicit recovery', async () => {
   window.history.replaceState(null, '', `/?buildingId=${buildingId}`);
   const backend = server();
   const first = new EditorSession(backend.fetcher);
@@ -158,14 +166,20 @@ it('fences pending saves before opening a new session after exit or reload', asy
   await rejected;
   const reopened = new EditorSession(backend.fetcher);
   await reopened.open();
-  expect(backend.fetcher.mock.calls.map(([url]) => url.split('/').pop())).toEqual(['building-editor', 'save', 'reconcile']);
+  expect(backend.fetcher.mock.calls.map(([url]) => url.split('/').pop())).toEqual(['building-editor', 'save', 'building-editor']);
+  expect(backend.fetcher.mock.calls.map(([, options]) => options?.method)).toEqual(['GET', 'POST', 'GET']);
+  expect(reopened.conflict).toBe(true);
+  await reopened.useCurrent();
   backend.finishSave();
   expect(reopened.design?.width).toBe(20);
   expect(backend.saved.width).toBe(20);
+  expect(backend.fetcher.mock.calls.map(([url]) => url.split('/').pop()))
+    .toEqual(['building-editor', 'save', 'building-editor', 'reconcile']);
+  expect(backend.fetcher.mock.calls.map(([, options]) => options?.method)).toEqual(['GET', 'POST', 'GET', 'POST']);
   expect(Object.keys(JSON.parse(window.localStorage.getItem(await registryKey(buildingId))!).entries)).toHaveLength(0);
 });
 
-it('does not open from a plain read if a persisted fence fails', async () => {
+it('keeps a pending save visible after read-only open when explicit recovery fails', async () => {
   window.history.replaceState(null, '', `/?buildingId=${buildingId}`);
   const backend = server();
   const first = new EditorSession(backend.fetcher);
@@ -178,12 +192,16 @@ it('does not open from a plain read if a persisted fence fails', async () => {
   await rejected;
   backend.failFence(true);
   const reopened = new EditorSession(backend.fetcher);
-  await expect(reopened.open()).rejects.toThrow('Fence unavailable');
-  expect(reopened.design).toBeNull();
-  expect(Object.keys(JSON.parse(window.localStorage.getItem(await registryKey(buildingId))!).entries)).toHaveLength(1);
-  expect(backend.fetcher.mock.calls.map(([url]) => url.split('/').pop())).toEqual(['building-editor', 'save', 'reconcile']);
-  backend.failFence(false);
   await reopened.open();
+  expect(reopened.design?.width).toBe(20);
+  expect(reopened.conflict).toBe(true);
+  await expect(reopened.useCurrent()).rejects.toThrow('Fence unavailable');
+  expect(reopened.conflict).toBe(true);
+  expect(Object.keys(JSON.parse(window.localStorage.getItem(await registryKey(buildingId))!).entries)).toHaveLength(1);
+  expect(backend.fetcher.mock.calls.map(([url]) => url.split('/').pop()))
+    .toEqual(['building-editor', 'save', 'building-editor', 'reconcile']);
+  backend.failFence(false);
+  await reopened.useCurrent();
   backend.finishSave();
   expect(reopened.design?.width).toBe(20);
   expect(backend.saved.width).toBe(20);
@@ -242,7 +260,7 @@ it.each(['success', 'rejected'])('retains the draft and uncertainty if marker re
   expect(session.saveUncertain).toBe(false);
 });
 
-it('fences a different tab’s already-dispatched save before opening', async () => {
+it('keeps a different tab’s pending save blocked until explicit recovery fences it', async () => {
   window.history.replaceState(null, '', `/?buildingId=${buildingId}`);
   const backend = server();
   const first = new EditorSession(backend.fetcher);
@@ -253,11 +271,16 @@ it('fences a different tab’s already-dispatched save before opening', async ()
   await backend.saveStarted;
   const second = new EditorSession(backend.fetcher);
   await second.open();
+  expect(second.conflict).toBe(true);
+  expect(second.editRevision).toBe(1);
+  await second.useCurrent();
+  expect(second.editRevision).toBe(2);
   backend.finishSave();
   await rejected;
   expect(second.design?.width).toBe(20);
   expect(backend.saved.width).toBe(20);
-  expect(backend.fetcher.mock.calls.map(([url]) => url.split('/').pop())).toEqual(['building-editor', 'save', 'reconcile']);
+  expect(backend.fetcher.mock.calls.map(([url]) => url.split('/').pop()))
+    .toEqual(['building-editor', 'save', 'building-editor', 'reconcile']);
 });
 
 it('prevents a save dispatch from racing past a locked marker snapshot and read', async () => {
@@ -310,10 +333,12 @@ it('retains a second pending marker when another save rejects and unrelated stor
   await second.open();
   first.edit(value => { value.width = 21; });
   second.edit(value => { value.width = 22; });
-  const firstSave = first.save(), secondSave = second.save();
+  const firstSave = first.save();
   const firstRejected = expect(firstSave).rejects.toThrow('Invalid design');
+  await firstStarted;
+  const secondSave = second.save();
   const secondRejected = expect(secondSave).rejects.toThrow('Revision conflict');
-  await Promise.all([firstStarted, secondStarted]);
+  await secondStarted;
   firstReply(reply({ detail: 'Invalid design' }, 400));
   await firstRejected;
   const key = await registryKey(buildingId);
@@ -329,13 +354,18 @@ it('retains a second pending marker when another save rejects and unrelated stor
   await third.open();
   expect(keySpy).not.toHaveBeenCalled();
   getSpy.mockRestore();
+  expect(revision).toBe(1);
+  expect(third.editRevision).toBe(1);
+  expect(third.conflict).toBe(true);
+  expect(Object.keys(JSON.parse(window.localStorage.getItem(key)!).entries)).toHaveLength(1);
+  await third.useCurrent();
   expect(revision).toBe(2);
+  expect(third.editRevision).toBe(2);
   secondReply(reply({ detail: 'Revision conflict' }, 409));
   await secondRejected;
-  expect(third.editRevision).toBe(2);
 });
 
-it('fences legacy markers once before migrating them to an opaque registry', async () => {
+it('migrates legacy pending markers read-only and fences them after explicit recovery', async () => {
   window.history.replaceState(null, '', `/?buildingId=${buildingId}`);
   const key = await registryKey(buildingId);
   window.localStorage.removeItem(key);
@@ -344,6 +374,10 @@ it('fences legacy markers once before migrating them to an opaque registry', asy
   const backend = server();
   const session = new EditorSession(backend.fetcher);
   await session.open();
+  expect(session.editRevision).toBe(1);
+  expect(session.conflict).toBe(true);
+  expect(window.localStorage.getItem(legacy)).toBe('1');
+  await session.useCurrent();
   expect(session.editRevision).toBe(2);
   expect(window.localStorage.getItem(legacy)).toBeNull();
   expect(Object.keys(window.localStorage).some(name => name.includes(buildingId))).toBe(false);

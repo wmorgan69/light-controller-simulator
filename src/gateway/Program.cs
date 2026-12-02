@@ -37,10 +37,15 @@ builder.Services
     .SetApplicationName("Devices.Gateway")
     .PersistKeysToFileSystem(keyDirectory);
 builder.Services.AddMemoryCache();
+var browserFlowAdmissionMode = builder.Configuration["BrowserFlowAdmission:Mode"] ?? "Peer";
+if (browserFlowAdmissionMode is not ("Peer" or "Ingress"))
+    throw new InvalidOperationException("BrowserFlowAdmission:Mode must be Peer or Ingress.");
+builder.Services.AddRateLimiter(options => BrowserFlowAdmission.Configure(options, browserFlowAdmissionMode));
 builder.Services.AddHttpClient(nameof(Auth0OidcEvents));
 builder.Services.AddHttpClient(nameof(TokenRefreshService));
 builder.Services.AddHttpClient(nameof(SessionStatusVerifier));
 builder.Services.AddSingleton<PostgresTicketStore>();
+builder.Services.AddSingleton<IBrowserSignInStore>(services => services.GetRequiredService<PostgresTicketStore>());
 builder.Services.AddSingleton<ITicketStore>(services => services.GetRequiredService<PostgresTicketStore>());
 builder.Services.AddSingleton<TokenRefreshService>();
 builder.Services.AddSingleton<ITokenRefreshService>(services =>
@@ -159,20 +164,10 @@ app.Use(async (context, next) =>
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
-app.UseDefaultFiles(new DefaultFilesOptions
-{
-    FileProvider = buildingControlSite,
-    RequestPath = "/building-control"
-});
 app.UseStaticFiles(new StaticFileOptions
 {
     FileProvider = buildingControlSite,
     RequestPath = "/building-control"
-});
-app.UseDefaultFiles(new DefaultFilesOptions
-{
-    FileProvider = instrumentationSite,
-    RequestPath = "/instrumentation"
 });
 app.UseStaticFiles(new StaticFileOptions
 {
@@ -180,14 +175,15 @@ app.UseStaticFiles(new StaticFileOptions
     RequestPath = "/instrumentation"
 });
 
+app.UseRouting();
+app.UseRateLimiter();
 app.UseAuthentication();
 app.Use(async (context, next) =>
 {
     var methodIsUnsafe = HttpMethods.IsPost(context.Request.Method) ||
         HttpMethods.IsPut(context.Request.Method) || HttpMethods.IsPatch(context.Request.Method) ||
         HttpMethods.IsDelete(context.Request.Method);
-    var isApiOrLogout = context.Request.Path.StartsWithSegments("/api") ||
-        string.Equals(context.Request.Path.Value, "/auth/logout", StringComparison.OrdinalIgnoreCase);
+    var isApiOrLogout = SpaSessionBinding.IsProtectedRequestPath(context.Request.Path);
     if (methodIsUnsafe && isApiOrLogout &&
         !CsrfProtection.HasValidHeader(context.Request.Headers))
     {
@@ -197,6 +193,16 @@ app.Use(async (context, next) =>
             detail: "The required same-origin request header is missing.")
             .ExecuteAsync(context);
         return;
+    }
+
+    if (isApiOrLogout && context.User.Identity?.IsAuthenticated == true)
+    {
+        var bindingError = SpaSessionBinding.ValidateProtectedRequest(context);
+        if (bindingError is not null)
+        {
+            await bindingError.ExecuteAsync(context);
+            return;
+        }
     }
 
     if (context.Request.Path.StartsWithSegments("/api") &&
@@ -230,6 +236,12 @@ app.Use(async (context, next) =>
 app.UseAuthorization();
 
 app.MapShellSite();
+app.MapSpaDocuments();
+SpaSessionBindingEndpoints.Map(app);
+HostedMfaPopup.Map(app);
+app.MapGet("/auth/complete", BrowserSignIn.CompleteAsync).AllowAnonymous()
+    .WithName("CompleteBrowserSignIn")
+    .WithSummary("Complete a correlated sign-in after restoring same-origin browser cookies.");
 
 app.MapGet("/auth/login", async (
         HttpContext context,
@@ -246,11 +258,21 @@ app.MapGet("/auth/login", async (
             properties.Parameters["acr_values"] =
                 "http://schemas.openid.net/pape/policies/2007/06/multi-factor";
         }
+        if (BrowserSignIn.ReadBrowser(context) is null)
+        {
+            if (context.Request.Query.ContainsKey("flowCookie"))
+                return Results.Redirect(SignInFailureRedirect.Build(false, safeReturnUrl));
+            BrowserSignIn.EnsureBrowser(context);
+            return Results.Redirect(QueryHelpers.AddQueryString(
+                context.Request.Path + context.Request.QueryString, "flowCookie", "1"));
+        }
         await context.ChallengeAsync(OpenIdConnectDefaults.AuthenticationScheme, properties);
         return Results.Empty;
     })
     .AllowAnonymous()
+    .RequireRateLimiting(BrowserFlowAdmission.Policy)
     .WithName("BeginSignIn")
+    .Produces(StatusCodes.Status429TooManyRequests)
     .WithSummary("Start Auth0 authorization-code sign-in with PKCE.")
     .WithDescription("Only local return paths are accepted; stepUp=mfa requests an MFA-authenticated session.");
 

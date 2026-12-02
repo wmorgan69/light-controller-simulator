@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Walkthroughs of Building Control with a simulated connection, the dashboard and building editor.">
-  <title>Building Lighting Demo</title>
+  <meta name="description" content="Sign in, create a four-floor demo building, explore lighting and instrumentation, and design a warehouse from scratch.">
+  <title>Building Systems Demos</title>
   <style>
     :root {
       color-scheme: dark;
@@ -29,7 +29,7 @@
       line-height: 1.6;
     }
 
-    video {
+    video, img {
       display: block;
       width: 100%;
       height: auto;
@@ -40,43 +40,80 @@
     a {
       color: #93c5fd;
     }
+
+    figure {
+      margin: 1.5rem 0;
+    }
+
+    figcaption {
+      margin-top: 0.5rem;
+      color: #cbd5e1;
+      line-height: 1.6;
+    }
   </style>
 </head>
 <body>
   <main>
-    <h1>Building Lighting Demo</h1>
-    <p>Explore Building Control with a simulated connection and the dashboard, then see a three-floor building created from a blank design. The address strip is included for the recordings. Both videos use VP8 WebM for preview compatibility.</p>
+    <h1>Building Systems Demos</h1>
+    <p>Three current application walkthroughs, each under a minute. These recordings use an isolated Compose stack, a synthetic administrator and the repository's test OIDC issuer, not live Auth0 password entry or MFA. API calls, database saves and simulated-device telemetry run through the real services. The map uses public OpenStreetMap imagery. Videos use VP9 WebM and have no audio; text summaries are provided below.</p>
+    <h2>Sign in, dashboard and create a building</h2>
+    <p>Sign in with the local test identity and create an illustrative Carrigaline, Cork building at latitude 51.8139, longitude -8.3986. Open its editor, start blank, then use <strong>Start with default building</strong> to generate the four-floor demo design. Save and activate it, inspect the 3D result and return to the dashboard map. This point is a demonstration location, not a surveyed footprint.</p>
+    <video controls preload="metadata" playsinline poster="assets/screenshots/building-dashboard.png" aria-label="Sign in, dashboard and Carrigaline building creation walkthrough">
+      <source src="assets/videos/signin-create-building.webm" type='video/webm; codecs="vp9"'>
+    </video>
+    <p>If the video doesn't play, <a href="assets/videos/signin-create-building.webm">download the sign-in and building creation walkthrough</a>.</p>
+    <details>
+      <summary>Text summary of sign-in and building creation</summary>
+      <ol>
+        <li>Start on the signed-out landing page and choose Sign in. The isolated test issuer completes the OIDC flow without collecting a password.</li>
+        <li>Open Add building from the empty dashboard.</li>
+        <li>Enter Carrigaline Community Centre, latitude 51.8139 and longitude -8.3986, then create the building.</li>
+        <li>Open Edit design, choose Start blank and see an empty one-floor plan.</li>
+        <li>Choose Start with default building to populate the four-floor demo, then Save and activate.</li>
+        <li>Inspect the four-floor building in 3D and return to the map. The recording verifies the active design and saved building name, coordinates and floor count through the real API.</li>
+      </ol>
+    </details>
     <h2>Building lighting and instrumentation</h2>
-    <p>Orbit, pan and zoom through the default building, then follow presence, a sensor fault and the occupancy demo in the instrumentation dashboard. Each control is shown for 1.5 seconds before selection, with three-second holds on presence and fault results and a six-second occupancy hold before leaving the building view. The final dashboard view was recorded separately with matching room occupancy and lighting counts.</p>
-    <video controls preload="metadata" playsinline aria-label="Building Control simulation walkthrough">
-      <source src="assets/videos/building-lighting-demo.webm" type='video/webm; codecs="vp8"'>
+    <p>Orbit the four-floor initial design, inspect floor views, then follow presence, a sensor fault and the occupancy demo into Lighting Instrumentation. Each instrumentation result remains visible before returning to Building Control; the next scenario's chapter appears only after its control page is ready. This is one continuous recording of the same isolated building and live telemetry, not separately staged dashboard footage.</p>
+    <video controls preload="metadata" playsinline poster="assets/screenshots/building-control.png" aria-label="Building Control simulation walkthrough">
+      <source src="assets/videos/building-lighting-demo.webm" type='video/webm; codecs="vp9"'>
     </video>
     <p>If the video doesn't play, <a href="assets/videos/building-lighting-demo.webm">download the lighting walkthrough</a>.</p>
     <details>
       <summary>Text summary of the walkthrough</summary>
       <ol>
-        <li>Orbit, pan and zoom the building, explore all four floor views, and orbit Floor 3.</li>
+        <li>Orbit the complete building and explore its floor views.</li>
         <li>Turn on presence in Floor 3's Collaboration Space; six lights turn on and the dashboard reports one occupied room.</li>
         <li>Enable its sensor fault and see the dashboard report one active fault. The faulted sensor no longer reports occupancy; the six lights remain on.</li>
         <li>Run the occupancy demo and see lights and occupancy update across the building and dashboard; faults are cleared.</li>
       </ol>
     </details>
-    <h2>Building editor</h2>
-    <p>Start blank, create rooms with doors, centered sensors and evenly spaced lights, add interior walkways and stairs, then save and activate the design. Short recording chapters are joined without speeding up the actions: tool selections pause before and after clicking, and each plan placement has a one-second result hold. Full building rotations take about four seconds in both walkthroughs.</p>
-    <video controls preload="metadata" playsinline aria-label="Building editor walkthrough">
-      <source src="assets/videos/building-editor-demo.webm" type='video/webm; codecs="vp8"'>
+    <h2>Create a warehouse from scratch</h2>
+    <p>Start with a blank one-floor plan and build a 24-by-12-metre warehouse with two offices. Add two rows of four warehouse light sets, two lights in each office, room sensors, three doors and a connecting walkway. Save and activate the completed design, then inspect it in 3D. Every construction step is shown; the test issuer supplies MFA claims for server checks, rather than demonstrating a live MFA challenge.</p>
+    <video controls preload="metadata" playsinline poster="assets/screenshots/building-editor.png" aria-label="Creating a one-floor warehouse and two offices from scratch">
+      <source src="assets/videos/building-editor-demo.webm" type='video/webm; codecs="vp9"'>
     </video>
     <p>If the video doesn't play, <a href="assets/videos/building-editor-demo.webm">download the editor walkthrough</a>.</p>
     <details>
       <summary>Text summary of the editor walkthrough</summary>
       <ol>
-        <li>Start a blank building and set it to three floors.</li>
-        <li>On Floor 1, create two offices with two lights each, interior walkways and a stair flight.</li>
-        <li>On Floor 2, create a large office with six lights, a small office with two lights, walkways and a return stair flight.</li>
-        <li>On Floor 3, create a meeting room with eight lights and walkways. Each room has a door to the corridor and a centered sensor.</li>
-        <li>Save and activate the design, then orbit the three-floor building.</li>
+        <li>Choose Start blank, keep one floor and set the building to 24 by 12 metres.</li>
+        <li>Create the Warehouse room, position its sensor, add a door and place eight light sets in two rows.</li>
+        <li>Create Operations Office and Manager Office, each with its automatically connected sensor, a door and two lights.</li>
+        <li>Add a walkway connecting the room entrances, then Save and activate.</li>
+        <li>Verify the active one-floor design has three rooms, 12 lights, three doors and one walkway through the API; exit the editor and orbit the warehouse.</li>
       </ol>
     </details>
+    <h2>More application screenshots</h2>
+    <p>These are separate saved application states. Select a screenshot to open the full-size image.</p>
+    <figure>
+      <a href="assets/screenshots/building-editor.png"><img src="assets/screenshots/building-editor.png" loading="lazy" alt="Saved one-floor warehouse plan with Operations Office, Manager Office and twelve lights"></a>
+      <figcaption>The warehouse editor: one floor, a large warehouse, two offices and a connecting walkway.</figcaption>
+    </figure>
+    <figure>
+      <a href="assets/screenshots/building-control-selected-floor.png"><img src="assets/screenshots/building-control-selected-floor.png" loading="lazy" alt="Separate four-floor example with Floor 3 Collaboration Space selected and a sensor fault"></a>
+      <figcaption>A selected-floor view from the separate four-floor lighting example.</figcaption>
+    </figure>
     <p><a href="https://github.com/wmorgan69/light-controller-simulator">View the project on GitHub</a></p>
   </main>
 </body>

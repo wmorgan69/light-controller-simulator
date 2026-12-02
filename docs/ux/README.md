@@ -1,14 +1,22 @@
 # UX design references
 
-The static, non-interactive references below are not live telemetry. The simulator modernization images are proposed designs, not screenshots or implemented behavior. Instrumentation's desktop reference is a supplied screenshot and its mobile image is illustrative. Scroll to see the full mobile designs.
+The static, non-interactive references below are not live telemetry. The simulator modernization images are proposed designs, not screenshots or implemented behavior. Instrumentation's desktop reference is a historical screenshot and its mobile image is illustrative. Scroll to see the full mobile designs.
+
+The [design evolution](design-evolution.md) compares historical screenshots, design concepts and current implementation captures, with explicit labels for each.
 
 | Application | Desktop wireframe | Mobile wireframe | Desktop high fidelity | Mobile high fidelity |
 |---|---|---|---|---|
 | Building Control | [SVG](building-control/main/wireframe-web.svg) | [SVG](building-control/main/wireframe-mobile.svg) | [Proposed SVG](building-control/main/hidef-web.svg) | [Proposed SVG](building-control/main/hidef-mobile.svg) |
 | Building editor | [SVG](building-control/editor/wireframe-web.svg) | [SVG](building-control/editor/wireframe-mobile.svg) | [Proposed SVG](building-control/editor/hidef-web.svg) | [Proposed SVG](building-control/editor/hidef-mobile.svg) |
-| Lighting Instrumentation | [SVG](instrumentation/wireframe-web.svg) | [SVG](instrumentation/wireframe-mobile.svg) | [PNG](instrumentation/hidef-web.png) | [SVG](instrumentation/hidef-mobile.svg) |
+| Lighting Instrumentation | [SVG](instrumentation/wireframe-web.svg) | [SVG](instrumentation/wireframe-mobile.svg) | [Historical PNG](instrumentation/hidef-web.png) | [SVG](instrumentation/hidef-mobile.svg) |
 
 The [building dashboard UX concepts](building-dashboard/ux.md) illustrate desktop and mobile layouts for the implemented multi-building shell. Their map and building data are illustrative, not screenshots.
+
+The approved [building editing verification design](building-dashboard/mfa-editing.md) includes an [interactive MFA concept](building-dashboard/mfa-editing.html): open and change an authorized local draft immediately, reuse existing MFA on Save, and verify only when proof is missing. Verification preserves the same-account draft and requires another explicit Save. It does not perform authentication or prove live tenant behavior.
+
+The [signed-out landing page](shell/ux.md#proposed-signed-out-landing-page), [building forms](building-dashboard/ux.md#form-design) and [light Building Control workspace](building-control/main/design-language.md#proposed-shared-workspace) are implemented; their static concepts are illustrative, not screenshots.
+
+The [sign-in and building navigation wireframe](shell/ux.md#proposed-navigation-flow) is a superseded proposal; the [building forms and recovery flow](building-dashboard/ux.md#form-and-recovery-flow) describes the current design.
 
 ## Design language
 
@@ -20,7 +28,7 @@ The [repository instructions](../../AGENTS.md) direct UI work to these guides; t
 - [Building Control](building-control/main/design-language.md) - colors, typography, layout, controls, and responsive dimensions.
 - [Lighting Instrumentation](instrumentation/design-language.md) - colors, typography, dashboard components, and responsive dimensions.
 
-The [Building Control overview screenshot](building-control/main/hidef-web.png) and [selected-floor screenshot](../assets/screenshots/building-control-selected-floor.png) show the simulated connection. The proposed simulator mobile image includes a separate drawer-open example. The editor concepts show the plan and properties; they do not represent a working prototype.
+The [historical Building Control screenshot](building-control/main/hidef-web.png) preserves the earlier dark workspace. The [current overview](../assets/screenshots/building-control.png) and [selected-floor screenshot](../assets/screenshots/building-control-selected-floor.png) show the simulated connection. The proposed simulator mobile image includes a separate drawer-open example. The editor concepts show the plan and properties; they do not represent a working prototype.
 
 See the [simulator guide](../technical/building-control.md#user-interactions) and [instrumentation guide](../technical/building-instrumentation.md#dashboard-information-hierarchy) for current behavior, loading and error states, and accessibility details.
 

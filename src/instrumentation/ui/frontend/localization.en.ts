@@ -4,8 +4,8 @@ type LocalizationValues = Record<string, unknown>;
 const resources: Readonly<Record<string, string | PluralForms>> = Object.freeze({
   documentTitle: 'Lighting Instrumentation',
   brandLabel: 'Lighting instrumentation home',
-  applicationsHome: 'All applications',
-  buildingSelectionRequired: 'Choose a building from the applications page to view its telemetry.',
+  applicationsHome: 'Buildings',
+  buildingSelectionRequired: 'Choose a building from the Buildings page to view its telemetry.',
   selectBuilding: 'Select a building',
   signIn: 'Sign in',
   signOut: 'Sign out',

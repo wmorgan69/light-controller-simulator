@@ -111,6 +111,7 @@ assert base["services"]["accounts-api"]["depends_on"]["postgres"]["condition"] =
 assert base["services"]["gateway"]["depends_on"]["accounts-api"]["condition"] == "service_started"
 ingress_secret = base["services"]["gateway"]["environment"]["DevelopmentProxy__IngressSecret"]
 assert ingress_secret == base["services"]["nginx"]["environment"]["DEV_GATEWAY_INGRESS_SECRET"]
+assert base["services"]["gateway"]["environment"]["BrowserFlowAdmission__Mode"] == "Ingress"
 assert "DevelopmentProxy__Secret" not in base["services"]["gateway"]["environment"]
 assert "Simulator__AllowHttpMutations" not in base["services"]["simulator-api"]["environment"]
 assert "Simulator__ProxyDevelopment__Enabled" not in base["services"]["simulator-api"]["environment"]
@@ -138,6 +139,10 @@ assert nginx.count("listen ") == 1 and "listen 5080 default_server;" in nginx
 assert "gateway_upstream gateway" in nginx
 assert "proxy_set_header X-Development-Proxy-Secret \"\"" in nginx
 assert 'proxy_set_header X-Development-Gateway-Ingress "${DEV_GATEWAY_INGRESS_SECRET}"' in nginx
+assert "limit_req_zone $browser_flow_key zone=browser_flow:10m rate=60r/m;" in nginx
+assert "limit_req_zone $binary_remote_addr zone=browser_flow_address:10m rate=600r/m;" in nginx
+assert "limit_req zone=browser_flow burst=59 nodelay;" in nginx
+assert "limit_req zone=browser_flow_address burst=599 nodelay;" in nginx
 assert any(
     volume["type"] == "volume"
     and volume["source"] == "simulator-dist"

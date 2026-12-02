@@ -23,8 +23,11 @@ Check:
 - Whether loading, waiting, empty, healthy, faulted, offline, and API-error states remain understandable.
 - Whether clean visual hierarchy and control density are preserved at desktop and narrow-mobile widths, with no horizontal overflow.
 - Whether related bars, panels, and button groups have consistent edges, spacing, and sizing where alignment is intended, without unexpected wrapping, clipping, or overlap.
+- Inspect mixed link/button groups, with and without icons, for aligned top/bottom edges, equal intended heights, centered icon/text, consistent gaps and sensible wrapping. Include MFA verification/retry and save/cancel states; an icon must not shift one control onto a different baseline.
+- Compare section order with the approved desktop/mobile reference, including invitation banners above the map/list workspace. Report intentional deviations separately rather than silently accepting them.
+- Exercise dismiss/reopen and persisted-dismissal states: dismissing an explanation must remove its large panel and explanatory copy, not leave a mostly empty card or stale warning. Keep attribution and essential controls compact and accessible, and preserve relevant loading/error/list-only feedback.
 - Whether alignment and readability hold at responsive breakpoint boundaries and when controls or status text appear, disappear, or change length. Use current desktop/mobile evidence; inspect the running UI for missing checks when browser access is available.
 - Whether documented startup mode, controls, scenarios, status states, and accessibility behavior match the implementation.
 - When supplied with timestamped video frames, inspect the readable frames and report their coverage and any limitations; still frames do not establish continuous motion or audio.
 
-Report only actionable findings. For each finding, include severity, file and line, user impact, and a suggested fix. If browser or viewport inspection is unavailable, state that visual behavior was not verified. If there are no findings, say so and list any remaining limitations.
+Report only actionable findings. For each finding, include severity, file and line, user impact, and a suggested fix. Identify the viewport and UI state for visual findings. If browser or viewport inspection is unavailable, state that visual behavior was not verified and request the missing evidence; do not treat source-only review or passing component tests as visual sign-off. If there are no findings, say so and list any remaining limitations.

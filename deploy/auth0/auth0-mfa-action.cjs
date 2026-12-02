@@ -1,5 +1,6 @@
 const MFA_ACR = 'http://schemas.openid.net/pape/policies/2007/06/multi-factor';
 const MFA_CLAIM = 'https://devices.example/mfa_required';
+const MFA_AUTHENTICATED_CLAIM = 'https://devices.example/mfa_authenticated';
 
 exports.onExecutePostLogin = async (event, api) => {
   const gatewayId = event.secrets?.DEVICES_GATEWAY_CLIENT_ID;
@@ -41,8 +42,17 @@ exports.onExecutePostLogin = async (event, api) => {
 
   const stepUp = Array.isArray(event.transaction.acr_values) &&
     event.transaction.acr_values.some(acr => acr === MFA_ACR);
+  const methods = event.authentication?.methods;
+  const completedMfa = Array.isArray(methods) &&
+    methods.some(method => method != null && typeof method === 'object' && method.name === 'mfa');
   if (privileged || stepUp) {
-    api.multifactor.enable('any', { allowRememberBrowser: false });
+    if (!completedMfa) {
+      api.multifactor.enable('any', { allowRememberBrowser: false });
+    }
     api.accessToken.setCustomClaim(MFA_CLAIM, true);
+  }
+  // An enabled challenge is deferred until the end of the flow; tokens require its completion.
+  if (completedMfa || privileged || stepUp) {
+    api.accessToken.setCustomClaim(MFA_AUTHENTICATED_CLAIM, true);
   }
 };

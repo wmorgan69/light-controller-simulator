@@ -823,7 +823,7 @@ public class BuildingDesignTests
     [Fact]
     public void UnsupportedOrUnversionedSchemasFailExplicitly()
     {
-        Assert.Equal(2, ControlTestDatabase.Scalar(
+        Assert.Equal(3, ControlTestDatabase.Scalar(
             "SELECT version FROM control.schema_version WHERE singleton_key = 1"));
         _ = new BuildingDesignStore(path);
 
@@ -831,7 +831,7 @@ public class BuildingDesignTests
         var unsupported = Assert.Throws<InvalidOperationException>(() => new BuildingDesignStore(path));
         Assert.Contains("Unsupported", unsupported.Message);
 
-        ControlTestDatabase.Execute("UPDATE control.schema_version SET version = 2 WHERE singleton_key = 1");
+        ControlTestDatabase.Execute("UPDATE control.schema_version SET version = 3 WHERE singleton_key = 1");
         ControlTestDatabase.Execute("DROP TABLE control.schema_version");
         var unversioned = Assert.Throws<InvalidOperationException>(() => new BuildingDesignStore(path));
         Assert.Contains("unversioned non-empty", unversioned.Message);
@@ -847,7 +847,7 @@ public class BuildingDesignTests
         Assert.Contains("no supported schema version marker", incomplete.Message);
         Assert.Equal(1L, (long)ControlTestDatabase.Scalar("SELECT count(*) FROM control.building")!);
 
-        ControlTestDatabase.Execute("INSERT INTO control.schema_version (singleton_key, version) VALUES (1, 2); DROP TABLE control.retired_design_entity_id");
+        ControlTestDatabase.Execute("INSERT INTO control.schema_version (singleton_key, version) VALUES (1, 3); DROP TABLE control.retired_design_entity_id");
         var missing = Assert.Throws<InvalidOperationException>(() => new BuildingDesignStore(path));
         Assert.Contains("retired_design_entity_id", missing.Message);
         Assert.Equal(1L, (long)ControlTestDatabase.Scalar("SELECT count(*) FROM control.building")!);

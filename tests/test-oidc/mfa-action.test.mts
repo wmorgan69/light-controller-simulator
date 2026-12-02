@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 const require = createRequire(import.meta.url);
 const { onExecutePostLogin } = require('../../deploy/auth0/auth0-mfa-action.cjs');
 const mfaAcr = 'http://schemas.openid.net/pape/policies/2007/06/multi-factor';
+const requiredClaim = ['https://devices.example/mfa_required', true];
+const authenticatedClaim = ['https://devices.example/mfa_authenticated', true];
 
 function harness() {
   const challenges: [string, { allowRememberBrowser: boolean }][] = [];
@@ -36,7 +38,7 @@ test('requires MFA and marks the access token for privileged login and step-up',
     const result = harness();
     await onExecutePostLogin(input, result.api);
     assert.deepEqual(result.challenges, [['any', { allowRememberBrowser: false }]]);
-    assert.deepEqual(result.claims, [['https://devices.example/mfa_required', true]]);
+    assert.deepEqual(result.claims, [requiredClaim, authenticatedClaim]);
     assert.deepEqual(result.denials, []);
   }
 });
@@ -45,13 +47,44 @@ test('requires an exact MFA ACR value in an array for step-up', async () => {
   const exact = harness();
   await onExecutePostLogin(event([], 'oidc-basic-profile', ['other', mfaAcr]), exact.api);
   assert.equal(exact.challenges.length, 1);
-  assert.equal(exact.claims.length, 1);
+  assert.deepEqual(exact.claims, [requiredClaim, authenticatedClaim]);
 
   for (const acrValues of [[`https://attacker.example/${mfaAcr}`], [`${mfaAcr}.attacker.example`], mfaAcr]) {
     const result = harness();
     const input = event([]);
     await onExecutePostLogin({ ...input, transaction: { ...input.transaction, acr_values: acrValues } }, result.api);
     assert.deepEqual([result.challenges, result.claims, result.denials], [[], [], []]);
+  }
+});
+
+test('reuses completed session MFA for ordinary, privileged, and step-up logins', async () => {
+  for (const [input, required] of [
+    [event([]), false],
+    [event(['Editor']), true],
+    [event([], 'oidc-basic-profile', [mfaAcr]), true]
+  ] as const) {
+    const result = harness();
+    await onExecutePostLogin({
+      ...input,
+      authentication: { methods: [{ name: 'pwd' }, { name: 'mfa', type: 'otp' }] }
+    }, result.api);
+    assert.deepEqual(result.challenges, []);
+    assert.deepEqual(result.claims, required ? [requiredClaim, authenticatedClaim] : [authenticatedClaim]);
+    assert.deepEqual(result.denials, []);
+  }
+});
+
+test('does not trust missing, malformed, or non-MFA authentication methods', async () => {
+  for (const methods of [undefined, null, 'mfa', { name: 'mfa' }, [], [null, 'mfa', {}, { name: 'MFA' }, { name: 'pwd', type: 'mfa' }]]) {
+    const ordinary = harness();
+    await onExecutePostLogin({ ...event([]), authentication: { methods } }, ordinary.api);
+    assert.deepEqual([ordinary.challenges, ordinary.claims, ordinary.denials], [[], [], []]);
+
+    const privileged = harness();
+    await onExecutePostLogin({ ...event(['Editor']), authentication: { methods } }, privileged.api);
+    assert.deepEqual(privileged.challenges, [['any', { allowRememberBrowser: false }]]);
+    assert.deepEqual(privileged.claims, [requiredClaim, authenticatedClaim]);
+    assert.deepEqual(privileged.denials, []);
   }
 });
 
@@ -71,7 +104,10 @@ test('leaves ordinary logins and unrelated applications unchanged', async () => 
 test('denies all gateway refreshes instead of asserting unverified MFA', async () => {
   for (const roles of [['Devices Local Administrator'], [], undefined]) {
     const result = harness();
-    await onExecutePostLogin(event(roles, 'oauth2-refresh-token'), result.api);
+    await onExecutePostLogin({
+      ...event(roles, 'oauth2-refresh-token', [mfaAcr]),
+      authentication: { methods: [{ name: 'mfa', type: 'otp' }] }
+    }, result.api);
     assert.equal(result.denials.length, 1);
     assert.deepEqual([result.challenges, result.claims], [[], []]);
   }

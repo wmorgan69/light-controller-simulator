@@ -1,6 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { loginHref, useAccountActive, useAccountTheme } from '../../../shared/frontend/account.js';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useAccountActive, useAccountTheme } from '../../../shared/frontend/account.js';
+import { useBuildingSiteHeader } from '../../../shared/frontend/building-site.js';
 import { selectedBuildingId, signalBuildingUnavailable } from '../../../shared/frontend/building-selection.js';
+import { navigationEvent } from '../../../shared/frontend/navigation.js';
 import {
   Alert, AppBar, Box, Button, Checkbox, Chip, Drawer, FormControl, FormControlLabel, IconButton, InputLabel, MenuItem, Paper,
   Select, Stack, Table, TableBody, TableCell, TableHead, TableRow, ThemeProvider, Toolbar, Typography,
@@ -12,6 +15,8 @@ import BuildingEditor from './editor/BuildingEditor';
 import { SceneCanvas } from './scene/SceneCanvas';
 import { createMutationAccess, responseDetail } from './shared/mutation-access.js';
 import { apiPath } from './shared/api-path.js';
+import { createProtectedWork } from './shared/protected-work.js';
+import type { ProtectedWorkLease } from './shared/protected-work.js';
 import AccountActions from './shared/AccountActions.js';
 import { AuthenticationRequiredError, fetchWithAuthentication, responseError } from './shared/auth-session.js';
 import { controllerStatusLabel, t } from './shared/localization.en.js';
@@ -31,7 +36,7 @@ interface SimulatorMutationAccess extends EditorMutationAccess {
   readonly allowed: boolean;
   readonly mfaRequired: boolean;
   invalidate(): void;
-  refresh(): Promise<void>;
+  refresh(signal?: AbortSignal): Promise<void>;
 }
 
 interface FaultRequestDto {
@@ -53,7 +58,7 @@ function isFaultScope(value: string): value is FaultScope {
 }
 
 const theme = createTheme({
-  palette: { mode: 'dark', primary: { main: '#2563eb' }, background: { default: '#111827', paper: '#172033' } },
+  palette: { mode: 'light', primary: { main: '#1d4ed8' }, background: { default: '#f4f7fb', paper: '#ffffff' } },
   typography: { fontFamily: 'system-ui, sans-serif' },
   shape: { borderRadius: 12 }
 });
@@ -106,9 +111,17 @@ function RoomInspector({
 
 export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountNavigation?: boolean } = {}): React.JSX.Element {
   const accountActive = useAccountActive();
+  const siteHeader = useBuildingSiteHeader();
   const buildingId = selectedBuildingId();
+  const initialEditorBuilding = new URLSearchParams(window.location.search).get('editDesign') === '1' ? buildingId : null;
+  const editorRouteBuilding = useRef(initialEditorBuilding);
+  const [editorRoute, setEditorRoute] = useState(() =>
+    initialEditorBuilding !== null);
+  const [editorRouteRequested, setEditorRouteRequested] = useState(() =>
+    initialEditorBuilding !== null);
   const accountTheme = useAccountTheme(theme);
   const mutationAccess: SimulatorMutationAccess = useMemo(() => createMutationAccess(), []);
+  const protectedWork = useMemo(() => createProtectedWork(), []);
   const [accessRevision, setAccessRevision] = useState(0);
   const access = useMemo<Pick<SimulatorMutationAccess, 'allowed'>>(() => ({ allowed: mutationAccess.allowed }),
     // The mutable access object notifies changes through this revision.
@@ -143,9 +156,28 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
   const [roomTarget, setRoomTarget] = useState('');
   const [accessibleFloor, setAccessibleFloor] = useState('');
   const [navigationOpen, setNavigationOpen] = useState(false);
-  const [menuContainer, setMenuContainer] = useState<HTMLElement | null>(null);
   const navigationTriggerRef = useRef<HTMLButtonElement | null>(null);
   const desktopNavigationRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const updateEditorRouteRequest = (): void => {
+      const requested = new URLSearchParams(window.location.search).get('editDesign') === '1' &&
+        selectedBuildingId() !== null;
+      setEditorRouteRequested(requested);
+      if (requested) {
+        editorRouteBuilding.current = selectedBuildingId();
+        setEditorRoute(true);
+      } else if (editorRouteBuilding.current !== selectedBuildingId()) {
+        editorRouteBuilding.current = null;
+        setEditorRoute(false);
+      }
+    };
+    window.addEventListener(navigationEvent, updateEditorRouteRequest);
+    window.addEventListener('popstate', updateEditorRouteRequest);
+    return () => {
+      window.removeEventListener(navigationEvent, updateEditorRouteRequest);
+      window.removeEventListener('popstate', updateEditorRouteRequest);
+    };
+  }, []);
   const refreshSequence = useRef(0);
   const lastAppliedRefresh = useRef(0);
   const minimumRefreshSequence = useRef(0);
@@ -159,6 +191,15 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
   const selectedRoomTarget = rooms.some(item => item.id === roomTarget) ? roomTarget : rooms[0]?.id ?? '';
   const selectedFaultTarget = targets.some(item => item.id === faultTarget) ? faultTarget : targets[0]?.id ?? '';
   const faults = faultRows(controllers);
+
+  useLayoutEffect(() => {
+    if (!accountActive) return;
+    protectedWork.resume();
+    return () => {
+      protectedWork.suspend();
+      mutationAccess.invalidate();
+    };
+  }, [accountActive, buildingId, mutationAccess, protectedWork]);
 
   useEffect(() => mutationAccess.subscribe(() => setAccessRevision(value => value + 1)), [mutationAccess]);
   useEffect(() => {
@@ -197,56 +238,63 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
   }, []);
 
   const refresh = useCallback(async (): Promise<void> => {
-    if (!buildingId) throw new Error(t('buildingSelectionRequired'));
-    const sequence = ++refreshSequence.current;
-    let view: BuildingViewDto | undefined;
-    let status: { mqttConnected: boolean } | null = null;
+    const lease = protectedWork.begin();
+    if (!lease) return;
     try {
-      const [buildingResult, statusResult] = await Promise.allSettled([
-        fetchWithAuthentication(apiPath('/api/building-view'), { signal: AbortSignal.timeout(4000) }).then(response => {
-          if (response.status === 404) signalBuildingUnavailable(buildingId);
-          return response;
-        }),
-        fetchWithAuthentication(apiPath('/api/status'), { signal: AbortSignal.timeout(4000) })
-      ]);
-      const statusResponse = statusResult.status === 'fulfilled' ? statusResult.value : null;
-      status = await readTransportStatus(statusResponse);
-      if (buildingResult.status === 'rejected') throw buildingResult.reason;
-      const buildingResponse = buildingResult.value;
-      if (!buildingResponse.ok) throw responseError(
-        buildingResponse, t('controllerApiFailed', { status: buildingResponse.status }));
-      const responseBody: unknown = await buildingResponse.json();
-      if (!isBuildingView(responseBody)) throw new Error(t('mutationResponseInvalid'));
-      view = responseBody;
-    } catch (error: unknown) {
-      const failureDisposition = refreshFailureDisposition(
-        sequence, refreshSequence.current, lastAppliedRefresh.current, minimumRefreshSequence.current);
-      if (failureDisposition !== 'apply') return;
-      const authenticationRequired = error instanceof AuthenticationRequiredError;
-      setTransport(authenticationRequired
-        ? t('authenticationRequired')
-        : status
-        ? status.mqttConnected ? t('mqttConnected') : t('mqttUnavailableHttpActive')
-        : t('transportStatusUnavailable'));
-      throw error;
-    }
-    if (!view) return;
-    const disposition = refreshDisposition(
-      sequence, lastAppliedRefresh.current, minimumRefreshSequence.current);
-    if (disposition === 'outdated') return;
-    if (disposition === 'superseded') {
-      throw Object.assign(new Error(t('statusChangedDuringRefresh')), { staleRefresh: true });
-    }
-    lastAppliedRefresh.current = sequence;
-    applyControllers(view);
-    setTransport(status ? status.mqttConnected ? t('mqttConnected') : t('mqttUnavailableHttpActive') : t('transportStatusUnavailable'));
-    setLoadError('');
-    setInitialLoadComplete(true);
-    setDataStale(false);
-    dataStaleRef.current = false;
-    setLastUpdatedAt(Date.now());
-    setScenarioWarning('');
-  }, [applyControllers, buildingId]);
+      if (!buildingId) throw new Error(t('buildingSelectionRequired'));
+      const sequence = ++refreshSequence.current;
+      let view: BuildingViewDto | undefined;
+      let status: { mqttConnected: boolean } | null = null;
+      try {
+        const signal = AbortSignal.any([lease.signal, AbortSignal.timeout(4000)]);
+        const [buildingResult, statusResult] = await Promise.allSettled([
+          fetchWithAuthentication(apiPath('/api/building-view'), { signal }).then(response => {
+            if (lease.current() && response.status === 404) signalBuildingUnavailable(buildingId);
+            return response;
+          }),
+          fetchWithAuthentication(apiPath('/api/status'), { signal })
+        ]);
+        const statusResponse = statusResult.status === 'fulfilled' ? statusResult.value : null;
+        status = await readTransportStatus(statusResponse);
+        if (!lease.current()) return;
+        if (buildingResult.status === 'rejected') throw buildingResult.reason;
+        const buildingResponse = buildingResult.value;
+        if (!buildingResponse.ok) throw responseError(
+          buildingResponse, t('controllerApiFailed', { status: buildingResponse.status }));
+        const responseBody: unknown = await buildingResponse.json();
+        if (!isBuildingView(responseBody)) throw new Error(t('mutationResponseInvalid'));
+        view = responseBody;
+      } catch (error: unknown) {
+        if (!lease.current()) return;
+        const failureDisposition = refreshFailureDisposition(
+          sequence, refreshSequence.current, lastAppliedRefresh.current, minimumRefreshSequence.current);
+        if (failureDisposition !== 'apply') return;
+        const authenticationRequired = error instanceof AuthenticationRequiredError;
+        setTransport(authenticationRequired
+          ? t('authenticationRequired')
+          : status
+          ? status.mqttConnected ? t('mqttConnected') : t('mqttUnavailableHttpActive')
+          : t('transportStatusUnavailable'));
+        throw error;
+      }
+      if (!view || !lease.current()) return;
+      const disposition = refreshDisposition(
+        sequence, lastAppliedRefresh.current, minimumRefreshSequence.current);
+      if (disposition === 'outdated') return;
+      if (disposition === 'superseded') {
+        throw Object.assign(new Error(t('statusChangedDuringRefresh')), { staleRefresh: true });
+      }
+      lastAppliedRefresh.current = sequence;
+      applyControllers(view);
+      setTransport(status ? status.mqttConnected ? t('mqttConnected') : t('mqttUnavailableHttpActive') : t('transportStatusUnavailable'));
+      setLoadError('');
+      setInitialLoadComplete(true);
+      setDataStale(false);
+      dataStaleRef.current = false;
+      setLastUpdatedAt(Date.now());
+      setScenarioWarning('');
+    } finally { lease.finish(); }
+  }, [applyControllers, buildingId, protectedWork]);
 
   const reportBuildingRefreshFailure = useCallback((error: unknown): void => {
     if (isStaleRefreshError(error)) return;
@@ -277,7 +325,12 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
         if (active) reportBuildingRefreshFailure(error);
       }
     };
-    const accessPoll = () => mutationAccess.refresh();
+    const accessPoll = async () => {
+      const lease = protectedWork.begin();
+      if (!lease) return;
+      try { await mutationAccess.refresh(lease.signal); }
+      finally { lease.finish(); }
+    };
     void run();
     void accessPoll();
     const timer = window.setInterval(() => {
@@ -287,19 +340,22 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
     return () => {
       active = false;
       window.clearInterval(timer);
-      mutationAccess.invalidate();
     };
-  }, [accountActive, buildingId, mutationAccess, refresh, reportBuildingRefreshFailure]);
+  }, [accountActive, buildingId, mutationAccess, protectedWork, refresh, reportBuildingRefreshFailure]);
 
   const refreshDesignStatus = useCallback(async (): Promise<void> => {
-    if (!buildingId) return;
+    const lease = protectedWork.begin();
+    if (!lease) return;
     try {
+      if (!buildingId) return;
       const response = await fetchWithAuthentication(
-        apiPath('/api/building-design-status'), { signal: AbortSignal.timeout(4000) });
+        apiPath('/api/building-design-status'), { signal: AbortSignal.any([lease.signal, AbortSignal.timeout(4000)]) });
+      if (!lease.current()) return;
       if (response.status === 404) signalBuildingUnavailable(buildingId);
       if (!response.ok) throw responseError(
         response, t('controllerApiFailed', { status: response.status }));
       const responseBody: unknown = await response.json();
+      if (!lease.current()) return;
       if (!isDesignStatus(responseBody)) throw new Error(t('mutationResponseInvalid'));
       const state = responseBody;
       const status = state.activationStatus === 'active' ? t('editorActivationActive')
@@ -314,11 +370,11 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
         try {
           await refresh();
         } catch (error: unknown) {
-          reportBuildingRefreshFailure(error);
+          if (lease.current()) reportBuildingRefreshFailure(error);
         }
       }
     } catch (error: unknown) {
-      if (!isStaleRefreshError(error)) {
+      if (lease.current() && !isStaleRefreshError(error)) {
         const authenticationRequired = error instanceof AuthenticationRequiredError;
         setDesignStatus(authenticationRequired
           ? t('authenticationRequired')
@@ -327,8 +383,8 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
           ? t('authenticationRequired')
           : t('buildingDesignStatusUnavailable'));
       }
-    }
-  }, [buildingId, refresh, reportBuildingRefreshFailure]);
+    } finally { lease.finish(); }
+  }, [buildingId, protectedWork, refresh, reportBuildingRefreshFailure]);
 
   useEffect(() => {
     if (!accountActive) return;
@@ -337,11 +393,16 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
     return () => window.clearInterval(timer);
   }, [accountActive, refreshDesignStatus]);
 
-  const request = useCallback(async (url: string, options?: RequestInit): Promise<Response> => {
-    const response = await mutationAccess.request(url, options);
-    if (!response.ok) throw responseError(response, t('requestFailed', {
-      status: response.status, body: await responseDetail(response)
-    }));
+  const request = useCallback(async (url: string, lease: ProtectedWorkLease, options?: RequestInit): Promise<Response> => {
+    const signal = options?.signal ? AbortSignal.any([lease.signal, options.signal]) : lease.signal;
+    const response = await mutationAccess.request(url, { ...options, signal });
+    if (!lease.current()) throw new DOMException('Protected work was suspended', 'AbortError');
+    if (!response.ok) {
+      const body = await responseDetail(response);
+      if (!lease.current()) throw new DOMException('Protected work was suspended', 'AbortError');
+      throw responseError(response, t('requestFailed', { status: response.status, body }));
+    }
+    if (!lease.current()) throw new DOMException('Protected work was suspended', 'AbortError');
     setActionError('');
     setAccessibleError('');
     return response;
@@ -358,11 +419,13 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
     return true;
   }, []);
   const updateLocalControllers = applyMutationResult;
-  const updateLocalController = useCallback(async (response: Response): Promise<void> => {
+  const updateLocalController = useCallback(async (response: Response, lease: ProtectedWorkLease): Promise<void> => {
     const body: unknown = await response.json();
+    if (!lease.current()) return;
     if (applyMutationResult(body)) return;
     try { await refresh(); }
     catch (error: unknown) {
+      if (!lease.current()) return;
       setLoadError(t('actionStatusRefreshFailed', { error: errorMessage(error) }));
       if (hasSnapshot.current) {
         setDataStale(true);
@@ -421,24 +484,35 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
     setAccessibleFloor(String(controller.floor));
   };
 
+  const finishMutation = (lease: ProtectedWorkLease, dispatched = true): void => {
+    if (dispatched && !lease.current()) setActionError(t('actionInterrupted'));
+    lease.finish();
+  };
+
   const changePresence = async (present: boolean): Promise<void> => {
     if (!currentRoom) return;
+    const lease = protectedWork.begin();
+    if (!lease) return;
     try {
-      const response = await request(`/api/rooms/${currentRoom.room.id}/sensor/${present ? 'trigger' : 'reset'}`, { method: 'POST' });
-      await updateLocalController(response);
-      setInspectorError('');
+      const response = await request(`/api/rooms/${currentRoom.room.id}/sensor/${present ? 'trigger' : 'reset'}`, lease, { method: 'POST' });
+      await updateLocalController(response, lease);
+      if (lease.current()) setInspectorError('');
     } catch (error: unknown) {
-      setInspectorError(errorMessage(error));
-    }
+      if (lease.current()) setInspectorError(errorMessage(error));
+    } finally { finishMutation(lease); }
   };
   const changeSensorFault = async (checked: boolean): Promise<void> => {
     if (!currentRoom) return;
+    const lease = protectedWork.begin();
+    if (!lease) return;
     const { controller, room } = currentRoom;
     const existing = faultForRoom(controller, room);
+    let dispatched = false;
     try {
       let response;
       if (checked && !existing) {
-        response = await request(`/api/devices/${controller.id}/faults`, {
+        dispatched = true;
+        response = await request(`/api/devices/${controller.id}/faults`, lease, {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             scope: 'sensor',
@@ -447,35 +521,42 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
           } satisfies FaultRequestDto)
         });
       } else if (!checked && existing) {
-        response = await request(`/api/devices/${controller.id}/faults/${existing.id}`, { method: 'DELETE' });
+        dispatched = true;
+        response = await request(`/api/devices/${controller.id}/faults/${existing.id}`, lease, { method: 'DELETE' });
       }
-      if (response) await updateLocalController(response);
-      setInspectorError('');
+      if (response) await updateLocalController(response, lease);
+      if (lease.current()) setInspectorError('');
     } catch (error: unknown) {
-      setInspectorError(errorMessage(error));
-    }
+      if (lease.current()) setInspectorError(errorMessage(error));
+    } finally { finishMutation(lease, dispatched); }
   };
   const clearFault = async (controller: ControllerDto, fault: ControllerFaultDto): Promise<void> => {
+    const lease = protectedWork.begin();
+    if (!lease) return;
     try {
-      const response = await request(`/api/devices/${controller.id}/faults/${fault.id}`, { method: 'DELETE' });
-      await updateLocalController(response);
+      const response = await request(`/api/devices/${controller.id}/faults/${fault.id}`, lease, { method: 'DELETE' });
+      await updateLocalController(response, lease);
     } catch (error: unknown) {
-      setActionError(errorMessage(error));
-    }
+      if (lease.current()) setActionError(errorMessage(error));
+    } finally { finishMutation(lease); }
   };
   const runScenario = async (endpoint: string): Promise<void> => {
     if (scenarioBusy || !access.allowed) return;
+    const lease = protectedWork.begin();
+    if (!lease) return;
     setScenarioBusy(true);
     setScenarioError('');
     setScenarioStatus(t('scenarioApplying'));
     try {
-      const response = await request(endpoint, { method: 'POST' });
+      const response = await request(endpoint, lease, { method: 'POST' });
       const body: unknown = await response.json();
+      if (!lease.current()) return;
       if (!updateLocalControllers(body)) {
         try {
           await refresh();
-          setScenarioWarning('');
+          if (lease.current()) setScenarioWarning('');
         } catch (error: unknown) {
+          if (!lease.current()) return;
           setScenarioWarning(t('scenarioStatusRefreshFailed', { error: errorMessage(error) }));
           if (hasSnapshot.current) {
             setDataStale(true);
@@ -483,37 +564,47 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
           }
         }
       }
-      setScenarioStatus(t('scenarioApplied'));
+      if (lease.current()) setScenarioStatus(t('scenarioApplied'));
     } catch (error: unknown) {
-      setScenarioError(errorMessage(error));
-      setScenarioStatus('');
+      if (lease.current()) {
+        setScenarioError(errorMessage(error));
+        setScenarioStatus('');
+      }
     } finally {
       setScenarioBusy(false);
+      if (!lease.current()) setScenarioStatus('');
+      finishMutation(lease);
     }
   };
   const triggerAccessible = async (): Promise<void> => {
     if (!selectedRoomTarget) return;
+    const lease = protectedWork.begin();
+    if (!lease) return;
     try {
-      const response = await request(`/api/rooms/${selectedRoomTarget}/sensor/trigger`, { method: 'POST' });
-      await updateLocalController(response);
+      const response = await request(`/api/rooms/${selectedRoomTarget}/sensor/trigger`, lease, { method: 'POST' });
+      await updateLocalController(response, lease);
     } catch (error: unknown) {
-      setAccessibleError(errorMessage(error));
-    }
+      if (lease.current()) setAccessibleError(errorMessage(error));
+    } finally { finishMutation(lease); }
   };
   const resetAccessible = async (): Promise<void> => {
     if (!selectedRoomTarget) return;
+    const lease = protectedWork.begin();
+    if (!lease) return;
     try {
-      const response = await request(`/api/rooms/${selectedRoomTarget}/sensor/reset`, { method: 'POST' });
-      await updateLocalController(response);
+      const response = await request(`/api/rooms/${selectedRoomTarget}/sensor/reset`, lease, { method: 'POST' });
+      await updateLocalController(response, lease);
     } catch (error: unknown) {
-      setAccessibleError(errorMessage(error));
-    }
+      if (lease.current()) setAccessibleError(errorMessage(error));
+    } finally { finishMutation(lease); }
   };
   const injectFault = async (): Promise<void> => {
     const controller = controllerForTarget(controllers, faultScope, selectedFaultTarget);
     if (!controller) return;
+    const lease = protectedWork.begin();
+    if (!lease) return;
     try {
-      const response = await request(`/api/devices/${controller.id}/faults`, {
+      const response = await request(`/api/devices/${controller.id}/faults`, lease, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           scope: faultScope,
@@ -521,10 +612,10 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
           description: t('simulatedScopedFault', { scope: faultScope })
         } satisfies FaultRequestDto)
       });
-      await updateLocalController(response);
+      await updateLocalController(response, lease);
     } catch (error: unknown) {
-      setAccessibleError(errorMessage(error));
-    }
+      if (lease.current()) setAccessibleError(errorMessage(error));
+    } finally { finishMutation(lease); }
   };
   const chooseAccessibleFloor = (value: string): void => {
     setAccessibleFloor(value);
@@ -571,44 +662,45 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
       {scenarioWarning && <Alert severity="warning">{scenarioWarning}</Alert>}
     </Box>
   </Box>;
+  const headerControls = <>
+    {!editorRoute && <Button ref={navigationTriggerRef} className="mobile-navigation-trigger" variant="outlined" startIcon={<MenuIcon />}
+      aria-expanded={navigationOpen} onClick={event => {
+        event.currentTarget.blur();
+        setNavigationOpen(true);
+      }}>{t('openNavigation')}</Button>}
+    {!siteHeader && <Box className="simulator-title">
+      <Typography component={showLegacyAccountNavigation ? 'h1' : 'h2'} variant="h6">{t('appTitle')}</Typography>
+      <Typography className="connection-label" variant="body2">{t('simulatedConnection')}</Typography>
+    </Box>}
+    <Chip role="status" className={`transport-chip${transportOffline ? ' offline' : ''}`} label={transport ?? t('checkingMqtt')} />
+  </>;
   return <ThemeProvider theme={accountTheme}>
-    <Box className="simulator-app">
+    <Box className={`simulator-app${editorRoute ? ' simulator-app--editor' : ''}`}>
       <Box component="header" className="simulator-header">
-        <AppBar component="div" position="sticky" className="simulator-app-bar" elevation={0}>
-          <Toolbar className="simulator-toolbar">
-            <IconButton ref={navigationTriggerRef} className="mobile-navigation-trigger" color="inherit" aria-label={t('openNavigation')}
-              aria-expanded={navigationOpen} onClick={event => {
-                event.currentTarget.blur();
-                setNavigationOpen(true);
-              }}><MenuIcon /></IconButton>
-            <Box className="simulator-title">
-              <Typography component="h1" variant="h6">{t('appTitle')}</Typography>
-              <Typography className="connection-label" variant="body2">{t('simulatedConnection')}</Typography>
-            </Box>
-            <Chip role="status" className={`transport-chip${transportOffline ? ' offline' : ''}`} label={transport ?? t('checkingMqtt')} />
-            <Box ref={setMenuContainer} className="building-menu-anchor" />
-          </Toolbar>
-        </AppBar>
+        {siteHeader ? siteHeader.actions && createPortal(headerControls, siteHeader.actions) :
+          <AppBar component="div" position="sticky" className="simulator-app-bar" elevation={0}>
+            <Toolbar className="simulator-toolbar">{headerControls}</Toolbar>
+          </AppBar>}
         <Box className="header-details">
           {showLegacyAccountNavigation && <><a className="applications-link" href="/">{t('applicationsHome')}</a>
             <AccountActions /></>}
           {!buildingId && <Alert severity="info">{t('buildingSelectionRequired')} <a href="/">{t('applicationsHome')}</a></Alert>}
-          {mutationAccess.mfaRequired && <Alert severity="warning" role="status">
-            {t('editorMfaRequired')}{' '}
-            <a href={loginHref(`${window.location.pathname}${window.location.search}${window.location.hash}`, true)}
-              target="_blank" rel="noopener noreferrer">{t('editorMfaVerify')}</a>
-          </Alert>}
           <Typography className="header-hint">{t('floorSelectionHint')}</Typography>
           <details className="design-status">
             <summary><span role="status">{designSummary}</span> · {t('buildingStatusDetails')}</summary>
             <Typography>{designStatus}</Typography>
           </details>
         </Box>
-        {buildingId && <BuildingEditor mutationAccess={mutationAccess} onActivated={async () => {
-          await Promise.all([refresh(), refreshDesignStatus()]);
-        }} menuContainer={menuContainer} />}
       </Box>
-      <Box component="main" className="simulator-main">
+      {buildingId && <BuildingEditor key={buildingId} mutationAccess={mutationAccess} onActivated={async () => {
+        await Promise.all([refresh(), refreshDesignStatus()]);
+      }} editorRouteRequested={editorRouteRequested} onClosed={() => {
+        setNavigationOpen(false);
+        editorRouteBuilding.current = null;
+        setEditorRouteRequested(false);
+        setEditorRoute(false);
+      }} />}
+      {!editorRoute && <Box component="main" className="simulator-main">
         <Box ref={desktopNavigationRef} className="desktop-floor-navigation" tabIndex={-1}>{navigation(false)}</Box>
         <Drawer open={navigationOpen} onClose={() => setNavigationOpen(false)}
           ModalProps={{ disableRestoreFocus: true }}
@@ -630,11 +722,11 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
         </Drawer>
         <Box component="section" className="canvas-panel" aria-label={t('simulatorView')}
           ref={scenePanelRef} tabIndex={-1}>
-          <SceneCanvas key={sceneRetryVersion} controllers={controllers} design={design} floor={floor} selectedRoomId={selectedRoomId}
+          {accountActive && <SceneCanvas key={sceneRetryVersion} controllers={controllers} design={design} floor={floor} selectedRoomId={selectedRoomId}
             wiring={floor !== null} onSelect={handleSceneSelect}
             onError={handleSceneError} onReady={handleSceneReady}
             onRendererError={handleRendererError} onRendererReady={handleRendererReady}
-            cameraResetVersion={sceneRevision} />
+            cameraResetVersion={sceneRevision} />}
           <Box className="scene-overlays">
             <Paper className="scene-message">
               <Typography role="status">{coarsePointer ? t('touchGestureHelp') : t('mouseGestureHelp')}</Typography>
@@ -662,14 +754,13 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
               onClose={() => setSelectedRoomId(null)} onPresence={changePresence} onFault={changeSensorFault} error={inspectorError} />
           </Box>
         </Box>
-      </Box>
       <Paper component="section" className="status-panel" aria-labelledby="live-status-heading">
         <Typography component="h2" variant="h6" id="live-status-heading">{t('liveStatus')}</Typography>
         {dataStale && lastUpdatedAt !== null && <Alert severity="warning" role="status">
           {t('liveDataStale', { time: new Date(lastUpdatedAt).toLocaleTimeString('en-US') })}
         </Alert>}
         {actionError && <Alert severity="error">{actionError}</Alert>}
-        <Box className="status-table-scroll">
+        <Box className="status-table-scroll" role="region" tabIndex={0} aria-label={t('liveStatus')}>
           <Table size="small">
             <TableHead><TableRow>{['controller', 'floor', 'status', 'statusTableHeader'].map(key =>
               <TableCell key={key}>{t(key)}</TableCell>)}</TableRow></TableHead>
@@ -743,6 +834,7 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
           {accessibleError && <Alert severity="error" role="alert">{accessibleError}</Alert>}
         </details>
       </Paper>
+      </Box>}
     </Box>
   </ThemeProvider>;
 }

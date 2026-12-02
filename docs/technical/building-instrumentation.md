@@ -48,7 +48,7 @@ flowchart LR
 
 The UI prioritizes building-wide health and lighting activity, then floor details, then recent events.
 
-The dashboard is a React application written in strict TypeScript and uses Material UI for its theme and card components. `frontend/main.tsx` loads the shared account and building-access boundaries before mounting `Dashboard.tsx`; `telemetry.ts` owns browser polling and summary calculations, with API types in `types.ts`. The Vite bundle includes the dashboard styles in `frontend/styles.css` and `frontend/base.css`. `wwwroot/index.html` references the `/instrumentation/dist/` bundle and API prefix `/api/instrumentation`; Vite generates the site assets with `/instrumentation/` as their base path. The gateway serves this static site separately from the API process. See the [frontend build and test commands](../README.md#frontend-build-and-tests); Docker builds the sites before publishing the APIs and gateway.
+The dashboard is a React application written in strict TypeScript and uses Material UI for its theme and card components. The shell loads `/instrumentation/dist/microsite.js`; `microsite.tsx` mounts `Dashboard.tsx` inside the shared building-selection boundary and uses `/api/instrumentation` for browser API calls. `main.tsx` and `wwwroot/index.html` remain the standalone page entry points. `telemetry.ts` owns browser polling and summary calculations, with API types in `types.ts`. The Vite bundle includes the dashboard styles in `frontend/styles.css` and `frontend/base.css`. The shell serves the microsite separately from the API process. The [SPA shell guide](spa-shell.md) describes this integration. See the [frontend build and test commands](../README.md#frontend-build-and-tests); Docker builds the sites before publishing the APIs and gateway.
 
 Build the React bundle rather than loading TypeScript source files directly.
 
@@ -101,7 +101,7 @@ Controller cards use the floor as their heading and show the complete controller
 
 Room fixture summaries expose faulted fixture counts in visible text and accessible names, and list the faulted strip IDs from telemetry. These do not depend on controller fault records or pointer-only marker titles. Lighting legend labels use `1rem` text with `#536176` on white. The page has no fixed minimum width, so a vertical scrollbar at a 320px viewport does not force page-level horizontal scrolling.
 
-Browser users sign in through the gateway and the shared header provides account navigation and sign-out. The gateway forwards a server-held access token; the Instrumentation API independently requires membership in the selected building. The account boundary distinguishes loading, signed-out, forbidden, error and ready states. In Compose, NGINX binds to host loopback; its private ingress credential does not replace user authentication. PostgreSQL and MQTT are not host-published, and development credentials are not production secret storage. See the [development environment guide](development-environment.md#local-access-and-limitations).
+Browser users sign in through the gateway; the shell provides account navigation and sign-out, and the shared building-site header shows the selected building and links to Building Control. The gateway forwards a server-held access token; the Instrumentation API independently requires membership in the selected building. The account boundary distinguishes loading, signed-out, forbidden, error and ready states. In Compose, NGINX binds to host loopback; its private ingress credential does not replace user authentication. The base Compose stack does not publish PostgreSQL or MQTT ports; the optional `compose.override.yaml` publishes PostgreSQL only on `127.0.0.1:5432`. Development credentials are not production secret storage. See the [accounts and gateway guide](accounts-and-gateway.md) and [development environment guide](development-environment.md#local-access-and-limitations).
 
 Browser interface text is in [localization.en.ts](../../src/instrumentation/ui/frontend/localization.en.ts); shared account text is in the [shared resource](../../src/shared/frontend/localization.en.ts). Static markup retains matching English fallback text and labels; update both when changing them. Only English is provided; there is no language selector or automatic culture negotiation. Room names arrive in telemetry from the simulator.
 
@@ -130,16 +130,16 @@ The subscriber uses TLS with a configured CA and verifies the broker hostname. T
 
 For each MQTT message, the topic must have exactly the form `buildings/{buildingId}/controllers/{controllerId}/telemetry`; its building must be a UUID for a discovered building, and its nonempty controller ID must match both the telemetry `ControllerId` and `State.Id`. Malformed topics, unknown buildings, invalid IDs, mismatches, malformed JSON, and structurally invalid controller, room, light-strip, or fault data are rejected. Fault scope and target semantics are not validated. Validation does not authenticate publishers or limit message and collection sizes; broker access controls and packet limits are still required. Persisted event history has no automatic size limit or retention policy, so monitor storage and restrict who can publish.
 
-On discovery, and periodically thereafter even while MQTT is connected, the HTTP poller first requests:
+On discovery, and periodically thereafter even while MQTT is connected, the HTTP poller first requests the machine-only discovery endpoint. In the Compose stack, the poller reaches the simulator over the private Docker network at `Telemetry:SimulatorBaseUrl` (`http://simulator-api:8080`); the examples below are service-to-service requests, not browser URLs:
 
 ```text
-GET http://localhost:5080/api/buildings/discovery
+GET http://simulator-api:8080/api/buildings/discovery
 ```
 
 Discovery returns only `buildingIds`; names, locations, and membership data are not exposed to the M2M client. For each discovered building, the poller requests:
 
 ```text
-GET http://localhost:5080/api/buildings/{buildingId}/controller-snapshot
+GET http://simulator-api:8080/api/buildings/{buildingId}/controller-snapshot
 ```
 
 The response is a `BuildingControllerSnapshot` with a persistent, monotonically increasing design `revision` and an authoritative, atomic `controllers` array of `ControllerState` objects. Instrumentation applies the snapshot only if its revision is not older than the last accepted revision. The same revision must have the same controller membership, and a retired ID cannot reappear. Changed HTTP states become events; unchanged states refresh their observation timestamps. There is no request to the old unscoped snapshot or controller-list routes. A timeout, connection failure, HTTP error, malformed response, stale revision, or invalid snapshot does not trigger a compatibility fallback or remove controllers; the poll is reported as unavailable.
@@ -205,7 +205,7 @@ The schema stores:
 
 See the [telemetry ERD](../../database/telemetry/erd.mmd) and [initial schema](../../database/telemetry/001_initial.sql) for the PostgreSQL schema. Every telemetry table has `created_at` and `updated_at` timestamps, defaulting to `clock_timestamp()`; a trigger updates `updated_at` on each row update. Payloads are camelCase `DeviceTelemetry` or `ControllerState` JSON from the shared [Devices.Contracts](../../src/shared/Devices.Contracts/) models. The separate Building Control schema is documented in its [initial schema](../../database/control/001_initial.sql).
 
-The telemetry schema remains a fresh-start version-1 definition: its initializer rejects non-empty unversioned or unsupported schemas and does not reset data. The separate control schema is also fresh-only; see the [Building Control persistence guide](building-control.md#persistence-and-backup) and [development environment recovery notes](development-environment.md#postgresql-and-fresh-data). Incompatible older or unversioned schemas fail without data loss. Preserve data through a compatible backup and restore; this setup does not migrate SQLite data.
+The telemetry schema remains a fresh-start version-1 definition: its initializer rejects non-empty unversioned or unsupported schemas and does not reset data. The separate control schema also uses fresh-only initialization; see the [Building Control persistence guide](building-control.md#persistence-and-backup) and [development environment recovery notes](development-environment.md#postgresql-and-fresh-data). Incompatible older or unversioned schemas fail without data loss. Preserve data through a compatible backup and restore; this setup does not migrate SQLite data.
 
 An accepted snapshot removes absent known controllers' latest states and observation timestamps from memory and PostgreSQL, while preserving their historical events. Revision, membership, removals, tombstones, and snapshot state updates are committed together; they are restored on restart. Late MQTT messages for tombstoned IDs are rejected, as are messages for IDs outside established authoritative membership. The in-memory store exposes at most 500 recent events; removal does not delete historical event rows.
 
@@ -241,6 +241,7 @@ src/instrumentation/ui/
   wwwroot/      site input; bundled and served separately by Devices.Gateway
   frontend/
     main.tsx       React entry point and Material UI theme
+    microsite.tsx  shell-hosted dashboard mount
     Dashboard.tsx  dashboard components and rendering
     telemetry.ts   polling, formatting, and dashboard totals
     types.ts       telemetry API types

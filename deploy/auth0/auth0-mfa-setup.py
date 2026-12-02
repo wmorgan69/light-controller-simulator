@@ -86,9 +86,9 @@ def wait_for(api, action_id, name, deployed):
         if deployed:
             version = action.get("deployed_version")
             if action.get("all_changes_deployed") is True and isinstance(version, dict) and version.get("deployed") is True:
-                return
+                return action
         elif action.get("status") == "built":
-            return
+            return action
         if attempt < 59:
             time.sleep(1)
     raise setup.SetupError(f"Timed out waiting for {name}; inspect its status before retrying")
@@ -161,11 +161,62 @@ def configure(api, audience, account_action_id, code, account_code=None):
     return policies
 
 
+def update_existing(api, account_action_id, code):
+    actions = action_list(api, "/actions/actions", "actions")
+    action = setup.one(actions, "name", ACTION_NAME, "Action")
+    if not action:
+        raise setup.SetupError("Devices Local MFA was not found; use initial setup instead")
+    action_id = setup.require_id(action, "id", ACTION_NAME)
+    if account_action_id is None:
+        account = setup.one(actions, "name", ACCOUNT_ACTION_NAME, "Action")
+        if not account:
+            raise setup.SetupError("Account-ID Action was not found; specify --account-action-id")
+        account_action_id = setup.require_id(account, "id", ACCOUNT_ACTION_NAME)
+    bindings = action_list(api, BINDINGS, "bindings")
+    original_ids = validate_bindings(bindings, account_action_id)
+    if (account_action_id == action_id or original_ids.count(account_action_id) != 1 or
+            original_ids.count(action_id) != 1 or original_ids[-1:] != [action_id]):
+        raise setup.SetupError("The MFA Action must be bound exactly once, last, after the account-ID Action")
+    path = f"/actions/actions/{setup.path_id(action_id)}"
+    existing = api.request("GET", path)
+    if not isinstance(existing, dict):
+        raise setup.SetupError("Auth0 returned an invalid MFA Action response")
+    if existing.get("all_changes_deployed") is not True:
+        raise setup.SetupError("The MFA Action has undeployed changes; inspect them before updating")
+    triggers = existing.get("supported_triggers")
+    if not isinstance(triggers, list) or not any(
+            isinstance(trigger, dict) and trigger.get("id") == "post-login" for trigger in triggers):
+        raise setup.SetupError("The MFA Action does not support the Post Login trigger")
+    secrets = existing.get("secrets")
+    required_secrets = {"DEVICES_GATEWAY_CLIENT_ID", "DEVICES_MFA_ROLES"}
+    if not isinstance(secrets, list) or not required_secrets.issubset(
+            {secret.get("name") for secret in secrets if isinstance(secret, dict) and
+             isinstance(secret.get("name"), str)}):
+        raise setup.SetupError("The MFA Action is missing required secret configuration; inspect it before updating")
+    api.request("PATCH", path, {"code": code})
+    built = wait_for(api, action_id, ACTION_NAME, False)
+    if built.get("code") != code:
+        raise setup.SetupError("The MFA Action code changed during the update; deployment stopped")
+    deployed = api.request("POST", f"{path}/deploy")
+    if not isinstance(deployed, dict):
+        raise setup.SetupError("Auth0 returned an invalid MFA deployment response")
+    version_id = setup.require_id(deployed, "id", "MFA deployment")
+    current = wait_for(api, action_id, ACTION_NAME, True)
+    if current.get("code") != code or current["deployed_version"].get("id") != version_id:
+        raise setup.SetupError("The deployed MFA Action does not match this update; inspect it immediately")
+    current_bindings = action_list(api, BINDINGS, "bindings")
+    current_ids = validate_bindings(current_bindings, account_action_id)
+    if current_ids != original_ids or [item["id"] for item in current_bindings] != [item["id"] for item in bindings]:
+        raise setup.SetupError("The Login flow changed during the update; inspect it immediately")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Configure a development Auth0 tenant's MFA Action.")
     parser.add_argument("--domain", required=True, help="Auth0 tenant hostname ending in .auth0.com")
     parser.add_argument("--account-action-id", help="reuse an existing bound account-ID Action by its ID")
-    parser.add_argument("--audience", default="https://devices-api.example")
+    parser.add_argument("--audience", default="https://devices-api.example", help="API audience for initial setup")
+    parser.add_argument("--update-existing", action="store_true",
+                        help="update and deploy only the existing MFA Action code, preserving its settings and flow")
     args = parser.parse_args()
     if not setup.valid_domain(args.domain):
         parser.error("--domain must be an Auth0 tenant hostname ending in .auth0.com")
@@ -176,6 +227,17 @@ def main():
         parser.error("--audience must be a non-empty single-line identifier")
     try:
         code = Path(__file__).with_name("auth0-mfa-action.cjs").read_text(encoding="utf-8")
+        if args.update_existing:
+            print(f"This replaces and deploys Devices Local MFA code in {args.domain}. Use a development tenant only.")
+            print("Existing Action secrets, settings, Login bindings and tenant MFA policies are preserved.")
+            print("Avoid concurrent tenant changes. The Action affects every application using the Login flow.")
+            if input(f"Type UPDATE {args.domain} to confirm: ") != f"UPDATE {args.domain}":
+                raise setup.SetupError("MFA update was not confirmed")
+            token = setup.read_management_token()
+            update_existing(setup.Auth0(args.domain, token), args.account_action_id, code)
+            print("MFA Action code was deployed and the existing Login flow was verified.")
+            print("Sign out and sign in again, then verify API MFA capabilities and a protected save.")
+            return 0
         account_code = Path(__file__).with_name("auth0-account-id-action.cjs").read_text(encoding="utf-8")
         print(f"This creates Auth0 Actions and enables OTP in {args.domain}. Use a development tenant only.")
         print("You must attach the Actions to the Login flow manually when prompted.")
@@ -191,7 +253,8 @@ def main():
         print("Verify role assignment, sign-in, MFA, denied refresh and editor access in the development tenant.")
     except (setup.SetupError, EOFError, KeyboardInterrupt, getpass.GetPassWarning, OSError) as error:
         message = str(error or "input cancelled").rstrip(".")
-        print(f"Auth0 MFA setup failed: {message}. Changes may be partial; inspect the tenant before retrying.",
+        operation = "update" if args.update_existing else "setup"
+        print(f"Auth0 MFA {operation} failed: {message}. Changes may be partial; inspect the tenant before retrying.",
               file=sys.stderr)
         return 1
     return 0
