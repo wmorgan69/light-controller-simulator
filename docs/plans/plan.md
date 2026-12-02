@@ -92,13 +92,13 @@ These phases record the original implementation sequence, not outstanding work. 
 2. **Fault scope:** sensor, light-strip, and controller fault targets are supported.
 3. **MQTT:** an external broker is configurable; HTTP polling remains active and supports operation without a broker.
 4. **3D:** Three.js is bundled locally for the building visualization.
-5. **Persistence:** PostgreSQL stores simulator designs and instrumentation latest state and events in separate schemas of one database. The fresh control schema is version 2; telemetry remains fresh-only version 1. Older or unversioned schemas fail without data loss; control-schema upgrades are not provided. This setup does not migrate or import prior SQLite data.
+5. **Persistence:** PostgreSQL stores simulator designs and instrumentation latest state and events in separate schemas of one database. The control schema is version 3; telemetry remains fresh-only version 1. Older or unversioned control schemas fail without data loss; no upgrade is provided. This setup does not migrate or import prior SQLite data.
 6. **Startup:** The baseline selects Floor 3 and Collaboration Space; edited designs need not contain them.
 7. **Occupancy demo:** 1–2 random rooms are occupied per floor, up to the number available.
 
 ## Building editor and remaining work
 
-- The [building editor](building-editor-spec.md) uses the `building:edit` JWT permission, with local unsaved edits, revision-checked saves, validation, activation and cleanup. The browser uses the authenticated gateway session; direct API callers need an authorized token. Current editing interactions, including drag-to-move, are implemented; broader accessibility and desktop/mobile verification remain open.
+- The [building editor](building-editor-spec.md) uses local building editor/owner roles, with role-authorized read-only loading and local drafts; verified access-token MFA is enforced on protected mutations. It provides revision-checked saves, validation, activation and cleanup. The browser uses the authenticated gateway session; direct API callers need an authorized token. Current editing interactions, including drag-to-move, are implemented; broader accessibility and desktop/mobile verification remain open.
 - Walkways and stairs are editable access objects; legacy designs retain generated geometry until edited and saved. They do not guarantee routes from interior doors.
 - Automatic backups and periodic activation retry remain unimplemented. The Compose ingress credential and development Auth0 tenant are not production secret storage or a production hosting posture.
 - Building Control holds a PostgreSQL advisory owner lease and stops if its lease connection fails. This is fail-stop single-instance protection, not distributed fencing or high availability.
@@ -110,14 +110,15 @@ These phases record the original implementation sequence, not outstanding work. 
 
 ## Accounts, sign-in and service split
 
-The service/site split and YARP gateway, invite-only Accounts API and Auth0 OIDC BFF, server-side sessions, session revocation, MFA gates, account audit records, JWT authorization, authenticated M2M polling, append-only control audit records, administration UI, MQTT TLS, multi-building runtimes, building membership, invitations and map dashboard are implemented. Live integration and dashboard validation remain outstanding; see the [accounts and sign-in specification](accounts-and-sign-in-spec.md) for implementation details:
+The service/site split and YARP gateway, invite-only Accounts API and Auth0 OIDC BFF, server-side sessions, session revocation, MFA gates, account audit records, JWT authorization, authenticated M2M polling, append-only control audit records, administration UI, MQTT TLS, multi-building runtimes, building membership, invitations and map dashboard are implemented. Synthetic browser checks and their limitations are described in [dashboard validation](multi-building-dashboard-spec.md#validation-and-acceptance); live authenticated end-to-end validation remains outstanding. See the [accounts and sign-in specification](accounts-and-sign-in-spec.md) for implementation details:
 
 - A new Accounts API with `user_account`, `user_identity`, audit and revocation tables in a versioned `accounts` schema, keyed to sign-in identities by token issuer and subject; the gateway stores encrypted session tickets in the versioned `gateway` schema.
-- Auth0 sign-in through the BFF gateway with an HttpOnly session cookie, server-side tickets and token refresh; invite-only account provisioning, Auth0 role-based permissions with one shared API audience, MFA for administrators and editors, CSRF, open-redirect protection, and administrator bootstrap are implemented.
+- Auth0 sign-in through the BFF gateway with an HttpOnly session cookie, server-side tickets and token refresh; invite-only account provisioning, Auth0 role-based permissions with one shared API audience, MFA for administrators and protected editor/owner mutations, CSRF, open-redirect protection, and administrator bootstrap are implemented. Role-authorized editor reads and local drafts do not require MFA.
 - Each web application is split into a site and an API behind one browser origin on port `5080`; Building Control is at `/building-control/`, Instrumentation at `/instrumentation/`, and port `5081` is retired. The gateway and each API require authentication; APIs also enforce explicit permissions.
 - The shell site provides an account dashboard and administrative UI; the MQTT broker uses TLS. Instrumentation polling uses a restricted M2M client, and both account/control audit records have bounded 90-day retention.
 - Phase 6 provides a bounded per-building runtime, scoped APIs and telemetry, ID-only M2M discovery, fresh current schemas and a shell building selector.
 - Building access permits each user to belong to several buildings as viewer, operator, editor or owner; owners can invite others by email, including people without an account. Invitations expire after 7 days and are accepted from the shell.
+- Editors and owners can open building details and the design editor directly; MFA is enforced by the API on protected saves and other privileged mutations. The UI preserves the draft and requires an explicit retry after hosted verification.
 - The [multi-building and dashboard specification](multi-building-dashboard-spec.md) documents the implemented runtime and dashboard, with [illustrative UX concepts](../ux/building-dashboard/ux.md); location is optional, CesiumJS renders the map and OpenStreetMap standard street tiles are the default.
 - The eight accounts and building-access phases are implemented; see the specifications for remaining validation.
 

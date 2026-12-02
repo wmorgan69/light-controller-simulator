@@ -1,16 +1,25 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createHash, webcrypto } from 'node:crypto';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Account } from '../../../src/shared/frontend/account';
+import { AccountBoundary, ProtectedContent } from '../../../src/shared/frontend/account';
+import { installNavigation, useNavigationGuard } from '../../../src/shared/frontend/navigation';
+import { installSessionBinding } from '../../../src/shared/frontend/session-binding';
 import { Dashboard } from '../../../src/shell/ui/frontend/dashboard';
+import { BuildingMembers } from '../../../src/shell/ui/frontend/building-members';
+import { PeopleAccess } from '../../../src/shell/ui/frontend/people-access';
 import { BuildingMap, parseTileConfig } from '../../../src/shell/ui/frontend/building-map';
+import { PendingBuildingAttempts } from '../../../src/shell/ui/frontend/pending-building-attempts';
 import type { MapBuilding } from '../../../src/shell/ui/frontend/building-map';
 
 const engine = vi.hoisted(() => ({
   create: vi.fn(),
   update: vi.fn(),
-  destroy: vi.fn()
+  destroy: vi.fn(),
+  getView: vi.fn()
 }));
 vi.mock('../../../src/shell/ui/frontend/building-map-cesium.js', () => ({
   createBuildingMap: engine.create
@@ -28,16 +37,112 @@ const north: MapBuilding & { detailsRevision: string } = {
 const south: MapBuilding & { detailsRevision: string } = {
   id: secondBuildingId, name: 'South Annex', latitude: null, longitude: null, role: 'viewer', detailsRevision: '1'
 };
-const response = (status: number, body: unknown = {}): {
-  status: number; ok: boolean; json: () => Promise<unknown>;
-} => ({ status, ok: status >= 200 && status < 300, json: async () => body });
+interface ResponseFixture {
+  status: number; ok: boolean; json: () => Promise<unknown>; text: () => Promise<string>;
+  clone: () => ResponseFixture;
+}
+const response = (status: number, body: unknown = {}): ResponseFixture => {
+  const resolvedBody = body && typeof body === 'object' && 'role' in body && 'editorAllowed' in body &&
+      (body.role === 'editor' || body.role === 'owner') && body.editorAllowed === true &&
+      !('editorMfaRequired' in body)
+    ? { ...body, editorMfaRequired: false } : body;
+  return { status, ok: status >= 200 && status < 300, json: async () => resolvedBody,
+    text: async () => JSON.stringify(resolvedBody), clone: () => response(status, resolvedBody) };
+};
 const actions = () => <a href="/building-control/">Open building</a>;
 const attribution = { attributionText: 'Example maps contributors', attributionUrl: 'https://tiles.example.test/credits' };
+const shellStyles = readFileSync(resolve('src', 'shell', 'ui', 'frontend', 'shell.css'), 'utf8');
+let uninstallNavigation: (() => void) | null = null;
+let uninstallSessionBinding: (() => void) | null = null;
+let injectedShellStyles: HTMLStyleElement | null = null;
+const injectShellStyles = (): void => {
+  injectedShellStyles = document.createElement('style');
+  injectedShellStyles.textContent = shellStyles;
+  document.head.append(injectedShellStyles);
+};
+const openBuildingMore = async (): Promise<void> => {
+  const more = await screen.findByRole('button', { name: /More actions for/ });
+  if (more.getAttribute('aria-expanded') !== 'true') fireEvent.click(more);
+};
+const capabilityMocks = new WeakSet<object>();
+const installDefaultCapability = (): void => {
+  const fetchMock = vi.mocked(fetch);
+  if (capabilityMocks.has(fetchMock)) return;
+  const implementation = fetchMock.getMockImplementation();
+  if (!implementation) throw new Error('Expected a fetch mock');
+  fetchMock.mockImplementation((input, init) => {
+    if (typeof input === 'string' && input.endsWith('/capabilities'))
+      return Promise.resolve(response(200, { role: 'editor', editorAllowed: true }) as Response);
+    return implementation(input, init);
+  });
+  capabilityMocks.add(fetchMock);
+};
+const findReadyEdit = async (): Promise<HTMLButtonElement> => {
+  const edit = await screen.findByRole('button', { name: 'Edit details' }) as HTMLButtonElement;
+  await waitFor(() => expect(edit.disabled).toBe(false));
+  return edit;
+};
+const openDetails = async (defaultCapability = true): Promise<void> => {
+  if (defaultCapability) installDefaultCapability();
+  await openBuildingMore();
+  fireEvent.click(await findReadyEdit());
+  if (defaultCapability)
+    await waitFor(() => expect((screen.getByLabelText('Building name') as HTMLInputElement).disabled).toBe(false));
+};
+const openAddBuildingForm = async (): Promise<void> => {
+  const trigger = await screen.findByRole('button', { name: 'Add building' });
+  await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(trigger);
+};
+const renderBoundDashboard = (): void => {
+  const fetcher = vi.mocked(fetch);
+  const implementation = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation((input, init) => {
+    if (input === '/api/accounts/me') return Promise.resolve(response(200, account) as Response);
+    if (input === '/auth/mfa/popup')
+      return Promise.resolve(response(200, { authorizationUrl: 'https://identity.example.test/authorize' }) as Response);
+    if (input === '/auth/mfa/popup/status')
+      return Promise.resolve(response(200, { status: 'pending' }) as Response);
+    return implementation(input, init);
+  });
+  render(<AccountBoundary>{current => <Dashboard account={current} />}</AccountBoundary>);
+};
+const completeVerification = async (): Promise<void> => {
+  const fetcher = vi.mocked(fetch);
+  const implementation = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation((input, init) => input === '/auth/mfa/popup/status'
+    ? Promise.resolve(response(200, { status: 'completed' }) as Response)
+    : implementation(input, init));
+  const popup = { location: { replace: vi.fn() }, close: vi.fn(), focus: vi.fn(), closed: false };
+  vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+  fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+  await waitFor(() => expect(popup.location.replace).toHaveBeenCalledOnce());
+};
 
-beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
+function RecheckDashboard({ members = false }: { members?: boolean }): React.JSX.Element {
+  const [active, setActive] = useState(true);
+  const root = useRef<HTMLDivElement | null>(null);
+  return <>
+    <button type="button" onClick={() => setActive(value => !value)}>Toggle account recheck</button>
+    <ProtectedContent active={active} rootRef={root}>{members
+      ? <BuildingMembers buildingId={buildingId} accountId={account.userId} onMembershipChanged={() => {}} />
+      : <Dashboard account={account} />}</ProtectedContent>
+  </>;
+}
+
+beforeEach(() => {
+  vi.stubGlobal('crypto', webcrypto);
+  engine.create.mockResolvedValue({ setBuildings: engine.update, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy });
+});
 
 afterEach(() => {
   cleanup();
+  uninstallSessionBinding?.();
+  uninstallSessionBinding = null;
+  uninstallNavigation?.();
+  uninstallNavigation = null;
+  injectedShellStyles?.remove();
+  injectedShellStyles = null;
   vi.useRealTimers();
   vi.restoreAllMocks();
   window.localStorage.clear();
@@ -48,44 +153,1107 @@ afterEach(() => {
   window.dispatchEvent(new Event('resize'));
 });
 
-it('waits for explicit consent before creating Cesium or requesting imagery', async () => {
+it('retains the details draft through a same-account recheck', async () => {
+  let releaseList: (() => void) | undefined;
+  let lists = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') {
+      lists++;
+      if (lists > 1) await new Promise<void>(resolve => { releaseList = resolve; });
+      return response(200, [{ ...north, role: 'owner' }]);
+    }
+    if (url.endsWith('/access')) return response(200, { role: 'owner' });
+    if (url.includes('/members?')) return response(200, [{ userAccountId: secondBuildingId, role: 'viewer' }]);
+    if (url === '/map/config') return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    return response(200, []);
+  }));
+  render(<RecheckDashboard />);
+  await openDetails();
+  fireEvent.change(screen.getByLabelText('Building name'), { target: { value: 'Draft building' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  await waitFor(() => expect(releaseList).toBeTypeOf('function'));
+  expect(screen.queryByRole('textbox', { name: 'Building name' })).toBeNull();
+  await act(async () => { releaseList?.(); });
+  expect((await screen.findByLabelText('Building name') as HTMLInputElement).value).toBe('Draft building');
+});
+
+it('opens editable details without loading access management or showing MFA', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [{ ...north, role: 'owner' }]);
+    if (url.endsWith('/access')) return response(200, { role: 'owner' });
+    if (url.endsWith('/capabilities')) return response(200, { role: 'owner', editorAllowed: true });
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+  const more = await screen.findByRole('button', { name: 'More actions for North Campus' });
+  expect(more.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(more);
+  expect(more.getAttribute('aria-expanded')).toBe('true');
+  await openDetails(false);
+  await waitFor(() => expect((screen.getByLabelText('Building name') as HTMLInputElement).disabled).toBe(false));
+  expect(screen.queryByRole('button', { name: 'Verify' })).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Building name')));
+  const fetcher = vi.mocked(fetch);
+  expect(fetcher.mock.calls.some(([url]) => typeof url === 'string' &&
+    (url.includes('/access') || url.includes('/members?')))).toBe(false);
+  expect(screen.getByRole('link', { name: 'Manage access' }).getAttribute('href')).toBe(`/people?buildingId=${buildingId}`);
+  expect(screen.queryByRole('region', { name: 'Building access' })).toBeNull();
+});
+
+it.each([0, 11, 1.5, null, '2'])('rejects invalid authorized-building floor counts: %j', async floorCount => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/building-control/buildings'
+    ? response(200, [{ ...north, floorCount }]) : response(200, [])));
+  render(<Dashboard account={account} />);
+  await screen.findByText('Buildings could not be loaded. Please try again.');
+  expect(screen.queryByRole('link', { name: 'Lighting Instrumentation' })).toBeNull();
+});
+
+it.each([undefined, 1, 10])('accepts legacy and bounded authorized-building floor counts: %j', async floorCount => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/building-control/buildings'
+    ? response(200, [{ ...north, floorCount }]) : response(200, [])));
+  render(<Dashboard account={account} />);
+  expect(await screen.findByRole('link', { name: 'Lighting Instrumentation' })).toBeTruthy();
+});
+
+it('opens verification only from Save when proof is missing, preserves the draft and never replays it', async () => {
+  let proof = false;
+  let popupStatus: 'pending' | 'completed' = 'pending';
+  let expectedSession = 'A'.repeat(43);
+  const popup = { location: { replace: vi.fn() }, close: vi.fn(), focus: vi.fn(), closed: false };
+  vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/auth/session-context')
+      return response(200, { accountId: account.userId, expectedSession });
+    if (url === '/api/accounts/me') {
+      const requestSession = new Headers(init?.headers).get('X-Expected-Session');
+      return requestSession === expectedSession ? response(200, account)
+        : response(409, { code: 'session_context_mismatch' });
+    }
+    if (url === '/auth/mfa/popup') return response(200, { authorizationUrl: 'https://identity.example.test/authorize' });
+    if (url === '/auth/mfa/popup/status') {
+      if (popupStatus === 'completed') expectedSession = 'B'.repeat(43);
+      return response(200, { status: popupStatus });
+    }
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    if (url.endsWith('/capabilities')) return response(200, {
+      role: 'editor', editorAllowed: true, editorMfaRequired: !proof
+    });
+    if (init?.method === 'PUT') return response(200, north);
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  uninstallSessionBinding = installSessionBinding();
+  render(<AccountBoundary>{current => <Dashboard account={current} />}</AccountBoundary>);
+  await openBuildingMore();
+  fireEvent.click(await findReadyEdit());
+  const name = await screen.findByLabelText('Building name') as HTMLInputElement;
+  expect(name.value).toBe(north.name);
+  expect(window.open).not.toHaveBeenCalled();
+  fireEvent.change(name, { target: { value: 'Save-time draft' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
+  // Synchronous: the window must open inside the explicit Save gesture.
+  expect(window.open).toHaveBeenCalledOnce();
+  expect(await screen.findByText(/Complete verification in the secure sign-in window/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Verify' })).toBeNull();
+  expect((screen.getByLabelText('Building name') as HTMLInputElement).value).toBe('Save-time draft');
+  await waitFor(() => expect(popup.location.replace).toHaveBeenCalledWith('https://identity.example.test/authorize'));
+  proof = true;
+  popupStatus = 'completed';
+  await screen.findByText(/Verification succeeded\. Review your draft, then select Save again/);
+  expect((screen.getByLabelText('Building name') as HTMLInputElement).value).toBe('Save-time draft');
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Save details' }) as HTMLButtonElement).disabled).toBe(false));
+  expect(window.open).toHaveBeenCalledOnce();
+  expect(fetcher.mock.calls.filter(([url, init]) => url.includes('/api/building-control/') &&
+    init?.method && init.method !== 'GET')).toHaveLength(0);
+});
+
+it('opens the editor directly without a verification window when current proof is valid', async () => {
+  vi.spyOn(window, 'open');
+  const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    if (url.endsWith('/capabilities')) return response(200, { role: 'editor', editorAllowed: true });
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  renderBoundDashboard();
+  await openBuildingMore();
+  fireEvent.click(await findReadyEdit());
+  expect(screen.getByLabelText('Building name')).toBeTruthy();
+  expect(window.open).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Verify' })).toBeNull();
+  expect(screen.queryByText(/secure sign-in window/)).toBeNull();
+  expect(fetcher.mock.calls.filter(([, init]) => init?.method !== undefined && init.method !== 'GET')).toHaveLength(0);
+});
+
+it('keeps the edit draft when a Save-time verification popup is blocked', async () => {
+  let allowed = false;
+  let status: 'completed' | 'failed' = 'failed';
+  const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
+    if (url === '/api/accounts/me') return response(200, account);
+    if (url === '/auth/mfa/popup') return response(200, { authorizationUrl: 'https://identity.example.test/authorize' });
+    if (url === '/auth/mfa/popup/status') return response(200, { status });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    if (url.endsWith('/capabilities')) return response(200, {
+      role: 'editor', editorAllowed: true, editorMfaRequired: !allowed
+    });
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<AccountBoundary>{current => <Dashboard account={current} />}</AccountBoundary>);
+  await openBuildingMore();
+  fireEvent.click(await findReadyEdit());
+  const name = await screen.findByLabelText('Building name') as HTMLInputElement;
+  fireEvent.change(name, { target: { value: 'Draft after verification' } });
+  const open = vi.spyOn(window, 'open').mockReturnValue(null);
+  fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
+  expect(open).toHaveBeenCalledOnce();
+  expect(await screen.findByText(/verification window was blocked/)).toBeTruthy();
+  expect((screen.getByLabelText('Building name') as HTMLInputElement).value).toBe('Draft after verification');
+  expect(screen.queryByRole('button', { name: 'Verify' })).toBeTruthy();
+  expect(fetcher.mock.calls.filter(([url, init]) => url.includes('/api/building-control/') &&
+    init?.method && init.method !== 'GET')).toHaveLength(0);
+  void status;
+  void allowed;
+});
+
+it('opens editable details while checking permissions but waits to enable Save', async () => {
+  let release!: (value: ReturnType<typeof response>) => void;
+  vi.spyOn(window, 'open');
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    if (url.endsWith('/capabilities'))
+      return new Promise<ReturnType<typeof response>>(resolve => { release = resolve; });
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+  await openBuildingMore();
+  const edit = await screen.findByRole('button', { name: 'Edit details' }) as HTMLButtonElement;
+  expect(edit.disabled).toBe(false);
+  expect(screen.getByText(/^Checking editing access/).getAttribute('role')).toBe('status');
+  fireEvent.click(edit);
+  expect(window.open).not.toHaveBeenCalled();
+  expect(screen.getByRole('form', { name: 'Edit building details: North Campus' })).toBeTruthy();
+  expect((screen.getByLabelText('Building name') as HTMLInputElement).disabled).toBe(false);
+  expect(screen.queryByRole('button', { name: 'Save details' })).toBeNull();
+  await waitFor(() => expect(release).toBeTypeOf('function'));
+  await act(async () => release(response(200, { role: 'editor', editorAllowed: true, editorMfaRequired: false })));
+  expect(await screen.findByRole('button', { name: 'Save details' })).toBeTruthy();
+  expect(screen.queryByText(/^Checking editing access/)).toBeNull();
+  expect(window.open).not.toHaveBeenCalled();
+});
+
+it('keeps details editable while capability proof is rechecked after an account refresh', async () => {
+  let checks = 0;
+  vi.spyOn(window, 'open');
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    if (url.endsWith('/capabilities')) {
+      checks++;
+      return checks === 1 ? response(200, { role: 'editor', editorAllowed: true, editorMfaRequired: true })
+        : new Promise<ReturnType<typeof response>>(() => {});
+    }
+    return response(200, []);
+  }));
+  render(<RecheckDashboard />);
+  await openBuildingMore();
+  await findReadyEdit();
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  await waitFor(() => expect(checks).toBe(2));
+  const edit = screen.getByRole('button', { name: 'Edit details' }) as HTMLButtonElement;
+  fireEvent.click(edit);
+  expect(window.open).not.toHaveBeenCalled();
+  expect(screen.getByRole('form', { name: 'Edit building details: North Campus' })).toBeTruthy();
+  expect(screen.getByLabelText('Building name')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Save details' })).toBeNull();
+});
+
+it('preserves the details draft through verification cancellation and successful recheck', async () => {
+  let allowed = true;
+  const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
+    if (url === '/api/building-control/buildings') return response(200, [{ ...north, role: 'owner' }]);
+    if (url.endsWith('/capabilities')) return response(200, {
+      role: 'owner', editorAllowed: true, editorMfaRequired: !allowed
+    });
+    if (url.endsWith('/access')) return allowed
+      ? response(200, { role: 'owner' }) : response(403, { type: 'urn:devices:problem:mfa-required' });
+    if (url.includes('/members?')) return response(200, [{ userAccountId: secondBuildingId, role: 'viewer' }]);
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  renderBoundDashboard();
+  await openDetails(false);
+  const name = await screen.findByLabelText('Building name');
+  fireEvent.change(name, { target: { value: 'Keep my building draft' } });
+  allowed = false;
+  act(() => window.dispatchEvent(new Event('devices:authentication-required')));
+  fireEvent.click(await screen.findByRole('button', { name: 'Save details' }));
+  await screen.findByRole('button', { name: 'Verify' });
+  expect(screen.getAllByRole('button', { name: 'Verify' })).toHaveLength(1);
+  const popup = { location: { replace: vi.fn() }, close: vi.fn(), focus: vi.fn(), closed: false };
+  vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+  fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+  await waitFor(() => expect(popup.location.replace).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel verification' }));
+  expect(screen.getByText(/Verification cancelled/)).toBeTruthy();
+  allowed = true;
+  await completeVerification();
+  expect((await screen.findByLabelText('Building name') as HTMLInputElement).value).toBe('Keep my building draft');
+  expect(fetcher.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'PUT')).toHaveLength(0);
+});
+
+it.each(['failed', 'access'] as const)(
+  'does not mount access management when the open editor capability is %s', async result => {
+    let rechecking = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/building-control/buildings') return response(200, [{ ...north, role: 'owner' }]);
+      if (url.endsWith('/capabilities')) return !rechecking
+        ? response(200, { role: 'owner', editorAllowed: true })
+        : result === 'failed' ? response(503) : response(403);
+      if (url.endsWith('/access')) return rechecking
+        ? response(403, { type: 'urn:devices:problem:mfa-required' }) : response(200, { role: 'owner' });
+      return response(200, []);
+    }));
+    render(<RecheckDashboard />);
+    await openDetails(false);
+    rechecking = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+    await screen.findByText(result === 'failed' ? /Could not check editing access/ : /Building access changed/);
+    expect(screen.queryByRole('region', { name: 'Building access' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Verify' })).toBeNull();
+  });
+
+it('reports missing MFA proof after verification without automatically looping the challenge', async () => {
+  const popup = { location: { replace: vi.fn() }, close: vi.fn(), focus: vi.fn(), closed: false };
+  vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/capabilities'))
+      return response(200, { role: 'editor', editorAllowed: true, editorMfaRequired: true });
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    if (url === '/auth/mfa/popup') return response(200, { authorizationUrl: 'https://identity.example.test/authorize' });
+    if (url === '/auth/mfa/popup/status') return response(200, { status: 'completed' });
+    return response(200, []);
+  }));
+  renderBoundDashboard();
+  const fetcher = vi.mocked(fetch);
+  const implementation = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation((input, init) => input === '/auth/mfa/popup/status'
+    ? Promise.resolve(response(200, { status: 'completed' }) as Response)
+    : implementation(input, init));
+  await openBuildingMore();
+  fireEvent.click(await findReadyEdit());
+  expect(screen.getByLabelText('Building name')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
+  await screen.findByText(/Editing could not be verified/);
+  expect(window.open).toHaveBeenCalledOnce();
+  expect(screen.getByLabelText('Building name')).toBeTruthy();
+  expect(vi.mocked(fetch).mock.calls.filter(([url, init]) => typeof url === 'string' &&
+    url.includes('/api/building-control/') && init?.method && init.method !== 'GET')).toHaveLength(0);
+});
+
+it.each([response(503), response(200, { role: 'viewer', editorAllowed: true }), response(200, {})])(
+  'keeps editing blocked on failed or malformed capability responses and permits retry', async invalid => {
+    let result = invalid;
+    vi.spyOn(window, 'open');
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/building-control/buildings') return response(200, [north]);
+      if (url.endsWith('/access')) return response(200, { role: 'editor' });
+      if (url.endsWith('/capabilities')) return result;
+      return response(200, []);
+    }));
+    render(<Dashboard account={account} />);
+    await openBuildingMore();
+    await screen.findByText(/Could not check editing access/);
+    const edit = screen.getByRole('button', { name: 'Edit details' }) as HTMLButtonElement;
+    expect(edit.disabled).toBe(true);
+    fireEvent.click(edit);
+    expect(screen.queryByLabelText('Building name')).toBeNull();
+    result = response(200, { role: 'editor', editorAllowed: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry editing access' }));
+    fireEvent.click(await findReadyEdit());
+    await waitFor(() => expect((screen.getByLabelText('Building name') as HTMLInputElement).disabled).toBe(false));
+    expect(window.open).not.toHaveBeenCalled();
+  }
+);
+
+it('ignores a cancelled capability response from an earlier account', async () => {
+  let first!: (value: ReturnType<typeof response>) => void;
+  let checks = 0;
+  vi.spyOn(window, 'open');
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    if (url.endsWith('/capabilities')) {
+      checks++;
+      if (checks === 1) return new Promise<ReturnType<typeof response>>(resolve => { first = resolve; });
+      return new Promise<ReturnType<typeof response>>(() => {});
+    }
+    return response(200, []);
+  }));
+  const { rerender } = render(<Dashboard account={account} />);
+  await openBuildingMore();
+  await waitFor(() => expect(first).toBeTypeOf('function'));
+  rerender(<Dashboard account={{ ...account, userId: 'user-2' }} />);
+  await openBuildingMore();
+  await waitFor(() => expect(checks).toBeGreaterThanOrEqual(2));
+  await act(async () => first(response(200, { role: 'editor', editorAllowed: true })));
+  const edit = screen.getByRole('button', { name: 'Edit details' }) as HTMLButtonElement;
+  expect(edit.disabled).toBe(false);
+  fireEvent.click(edit);
+  expect(screen.getByLabelText('Building name')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Save details' })).toBeNull();
+  expect(window.open).not.toHaveBeenCalled();
+});
+
+it('does not unlock another building when a cancelled capability check completes', async () => {
+  let first!: (value: ReturnType<typeof response>) => void;
+  vi.spyOn(window, 'open');
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north, { ...south, role: 'editor' }]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    if (url.endsWith(`/buildings/${north.id}/capabilities`))
+      return new Promise<ReturnType<typeof response>>(resolve => { first = resolve; });
+    if (url.endsWith('/capabilities')) return new Promise<ReturnType<typeof response>>(() => {});
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+  await openBuildingMore();
+  await waitFor(() => expect(first).toBeTypeOf('function'));
+  fireEvent.click(screen.getByRole('button', { name: 'Select South Annex' }));
+  await openBuildingMore();
+  await screen.findByText(/^Checking editing access/);
+  await act(async () => first(response(200, { role: 'editor', editorAllowed: true })));
+  const edit = screen.getByRole('button', { name: 'Edit details' }) as HTMLButtonElement;
+  expect(edit.disabled).toBe(false);
+  fireEvent.click(edit);
+  expect(screen.getByLabelText('Building name')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Save details' })).toBeNull();
+  expect(window.open).not.toHaveBeenCalled();
+});
+
+it('retains an invitation draft while owner access needs MFA and recovers', async () => {
+  let deny = false;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [{ ...north, role: 'owner' }]);
+    if (url.endsWith('/access')) return deny
+      ? response(403, { type: 'urn:devices:problem:mfa-required' }) : response(200, { role: 'owner' });
+    if (url.includes('/members?')) return response(200, []);
+    return response(200, []);
+  }));
+  render(<RecheckDashboard members />);
+  fireEvent.change(await screen.findByLabelText('Email address'), { target: { value: 'invite@example.test' } });
+  deny = true;
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  await screen.findByRole('button', { name: 'Verify' });
+  expect(screen.queryByRole('textbox', { name: 'Email address' })).toBeNull();
+  deny = false;
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh access' }));
+  expect((await screen.findByLabelText('Email address') as HTMLInputElement).value).toBe('invite@example.test');
+});
+
+it('retains an owner role draft through MFA recovery after a rejected update', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/building-control/buildings') return response(200, [{ ...north, role: 'owner' }]);
+    if (url.endsWith('/access')) return response(200, { role: 'owner' });
+    if (url.includes('/members?')) return response(200, [{ userAccountId: secondBuildingId, role: 'viewer' }]);
+    if (url.endsWith(`/members/${secondBuildingId}`) && init?.method === 'PUT')
+      return response(403, { type: 'urn:devices:problem:mfa-required' });
+    return response(200, []);
+  }));
+  render(<BuildingMembers buildingId={buildingId} accountId={account.userId} onMembershipChanged={() => {}} />);
+  fireEvent.change(await screen.findByLabelText(`Change role for ${secondBuildingId}`), { target: { value: 'editor' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Change role' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+  await screen.findByRole('button', { name: 'Verify' });
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh access' }));
+  expect((await screen.findByLabelText(`Change role for ${secondBuildingId}`) as HTMLSelectElement).value).toBe('editor');
+});
+
+it.each(['editor', 'denied'])('discards owner drafts after definitive access loss: %s', async loss => {
+  let access = 'owner';
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [{ ...north, role: 'owner' }]);
+    if (url.endsWith('/access')) return access === 'denied'
+      ? response(403) : response(200, { role: access });
+    if (url.includes('/members?')) return response(200, [{ userAccountId: secondBuildingId, role: 'viewer' }]);
+    return response(200, []);
+  }));
+  render(<RecheckDashboard members />);
+  fireEvent.change(await screen.findByLabelText(`Change role for ${secondBuildingId}`), { target: { value: 'editor' } });
+  fireEvent.change(await screen.findByLabelText('Email address'), { target: { value: 'invite@example.test' } });
+  access = loss;
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  if (loss === 'denied') await screen.findByText('Building access is unavailable or no longer permitted.');
+  else await screen.findByText('Role: Editor');
+  access = 'owner';
+  if (loss === 'denied') fireEvent.click(screen.getByRole('button', { name: 'Refresh access' }));
+  else {
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  }
+  expect((await screen.findByLabelText(`Change role for ${secondBuildingId}`) as HTMLSelectElement).value).toBe('viewer');
+  expect((await screen.findByLabelText('Email address') as HTMLInputElement).value).toBe('');
+});
+
+it('preserves an in-flight invitation marker when owner access is lost', async () => {
+  let access = 'owner';
+  let finish!: (value: ReturnType<typeof response>) => void;
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/building-control/buildings') return response(200, [{ ...north, role: 'owner' }]);
+    if (url.endsWith('/access')) return response(200, { role: access });
+    if (url.includes('/members?')) return response(200, []);
+    if (url.endsWith('/invitations') && init?.method === 'POST')
+      return new Promise<ReturnType<typeof response>>(resolve => { finish = resolve; });
+    if (url.includes('/attempts/') && url.endsWith('/reconcile')) return response(200, { status: 'completed' });
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<RecheckDashboard members />);
+  fireEvent.change(await screen.findByLabelText('Email address'), { target: { value: 'invite@example.test' } });
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  access = 'editor';
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  await screen.findByText('Role: Editor');
+  expect(screen.getByText('An invitation update still needs checking by an owner on this browser. You can leave this page.')).toBeTruthy();
+  await act(async () => { finish(response(202)); });
+  access = 'owner';
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  await screen.findByText(/invitation update needs to be checked/i);
+  expect((screen.getByLabelText('Email address') as HTMLInputElement).value).toBe('');
+  fireEvent.click(screen.getByRole('button', { name: 'Check invitation update' }));
+  await screen.findByText(/invitation update was checked/i);
+  expect(fetcher.mock.calls.filter(([url, init]) => url.endsWith('/invitations') && init?.method === 'POST')).toHaveLength(1);
+});
+
+it.each(['editor', 'denied'])('shows a retained invitation warning after reopening as %s', async access => {
+  const store = await PendingBuildingAttempts.forBuilding(buildingId, 'invitation');
+  store.add();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [{ ...north, role: 'editor' }]);
+    if (url.endsWith('/access')) return access === 'denied' ? response(403) : response(200, { role: access });
+    return response(200, []);
+  }));
+  render(<BuildingMembers buildingId={buildingId} accountId={account.userId} onMembershipChanged={() => {}} />);
+  await screen.findByText('An invitation update still needs checking by an owner on this browser. You can leave this page.');
+});
+
+it('moves focus out of owner controls when invitation reconciliation loses access', async () => {
+  const store = await PendingBuildingAttempts.forBuilding(buildingId, 'invitation');
+  store.add();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [{ ...north, role: 'owner' }]);
+    if (url.endsWith('/access')) return response(200, { role: 'owner' });
+    if (url.includes('/attempts/')) return response(403);
+    return response(200, []);
+  }));
+  render(<BuildingMembers buildingId={buildingId} accountId={account.userId} onMembershipChanged={() => {}} />);
+  const check = await screen.findByRole('button', { name: 'Check invitation update' });
+  check.focus();
+  fireEvent.click(check);
+  await screen.findByText('Building access is unavailable or no longer permitted.');
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Building access' }));
+});
+
+it.each([false, true])('handles focus after account recheck denies owner access (user moved: %s)', async moved => {
+  let release!: (value: ReturnType<typeof response>) => void;
+  let accessReads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/accounts/me') return response(200, account);
+    if (url === '/api/building-control/buildings') return response(200, [{ ...north, role: 'owner' }]);
+    if (url.endsWith('/access')) return ++accessReads === 1 ? response(200, { role: 'owner' }) :
+      new Promise<ReturnType<typeof response>>(resolve => { release = resolve; });
+    if (url.includes('/members?')) return response(200, [{ userAccountId: secondBuildingId, role: 'viewer' }]);
+    return response(200, []);
+  }));
+  render(<AccountBoundary>{value => <BuildingMembers buildingId={buildingId} accountId={value.userId}
+    onMembershipChanged={() => {}} />}</AccountBoundary>);
+  const role = await screen.findByLabelText(`Change role for ${secondBuildingId}`);
+  await waitFor(() => expect((role as HTMLSelectElement).disabled).toBe(false));
+  role.focus();
+  fireEvent.focus(window);
+  const home = screen.getByRole('link', { name: 'Building systems' });
+  await waitFor(() => expect(release).toBeTypeOf('function'));
+  if (moved) {
+    screen.getByRole('button', { name: 'Account menu' }).focus();
+    home.focus();
+  }
+  await act(async () => { release(response(403)); });
+  await screen.findByText('Building access is unavailable or no longer permitted.');
+  expect(document.activeElement).toBe(moved ? home : screen.getByRole('heading', { name: 'Building access' }));
+});
+
+it.each([false, true])('waits for the building list before restoring access-loss focus (user moved: %s)', async moved => {
+  let releaseList!: (value: ReturnType<typeof response>) => void;
+  let lists = 0;
+  let accesses = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/accounts/me') return response(200, account);
+    if (url === '/api/building-control/buildings') return ++lists === 1 ? response(200, [{ ...north, role: 'owner' }]) :
+      new Promise<ReturnType<typeof response>>(resolve => { releaseList = resolve; });
+    if (url.endsWith('/access')) return ++accesses === 1 ? response(200, { role: 'owner' }) : response(403);
+    if (url.includes('/members?')) return response(200, [{ userAccountId: secondBuildingId, role: 'viewer' }]);
+    return response(200, []);
+  }));
+  render(<AccountBoundary>{value => <PeopleAccess account={value} />}</AccountBoundary>);
+  const role = await screen.findByLabelText(`Change role for ${secondBuildingId}`);
+  await waitFor(() => expect((role as HTMLSelectElement).disabled).toBe(false));
+  role.focus();
+  fireEvent.focus(window);
+  const home = screen.getByRole('link', { name: 'Building systems' });
+  await waitFor(() => expect(releaseList).toBeTypeOf('function'));
+  expect(screen.queryByRole('button', { name: 'Change role' })).toBeNull();
+  if (moved) {
+    screen.getByRole('button', { name: 'Account menu' }).focus();
+    home.focus();
+  }
+  await act(async () => { releaseList(response(200, [{ ...north, role: 'owner' }])); });
+  await screen.findByText('Building access is unavailable or no longer permitted.');
+  await waitFor(() => expect(document.activeElement)
+    .toBe(moved ? home : screen.getByRole('heading', { name: 'Building access' })));
+});
+
+it('lets a non-owner retry checking unavailable invitation recovery storage', async () => {
+  const store = await PendingBuildingAttempts.forBuilding(buildingId, 'invitation');
+  store.add();
+  const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('storage unavailable'); });
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [{ ...north, role: 'editor' }]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<BuildingMembers buildingId={buildingId} accountId={account.userId} onMembershipChanged={() => {}} />);
+  await screen.findByText(/invitation recovery is unavailable/i);
+  read.mockRestore();
+  const retry = screen.getByRole('button', { name: 'Try again' });
+  retry.focus();
+  fireEvent.click(retry);
+  await screen.findByText(/an invitation update still needs checking by an owner on this browser/i);
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Building access' }));
+});
+
+it('allows leaving an uncertain membership update after access loss and requires an owner check', async () => {
+  let access = 'owner';
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/building-control/buildings') return response(200, [{ ...north, role: 'owner' }]);
+    if (url.endsWith('/access')) return access === 'denied' ? response(403) : response(200, { role: access });
+    if (url.includes('/members?')) return response(200, [{ userAccountId: secondBuildingId, role: 'viewer' }]);
+    if (url.endsWith(`/members/${secondBuildingId}`) && init?.method === 'PUT') {
+      expect(new Headers(init.headers).get('X-Membership-Attempt')).toMatch(/^[a-f0-9-]{36}$/);
+      return response(503);
+    }
+    if (url.includes('/membership/attempts/')) return response(200, { status: 'fenced' });
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<RecheckDashboard members />);
+  const role = await screen.findByLabelText(`Change role for ${secondBuildingId}`);
+  await waitFor(() => expect((role as HTMLSelectElement).disabled).toBe(false));
+  fireEvent.change(role, { target: { value: 'editor' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Change role' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+  await screen.findByText(/membership update could not be confirmed/i);
+  expect(JSON.stringify(window.localStorage)).not.toContain(secondBuildingId);
+  access = 'denied';
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  await screen.findByText('Building access is unavailable or no longer permitted.');
+  await screen.findByText(/membership update needs checking before further membership changes/i);
+  access = 'owner';
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh access' }));
+  const check = await screen.findByRole('button', { name: 'Check membership update' });
+  check.focus();
+  fireEvent.click(check);
+  await screen.findByText(/membership update was checked/i);
+  expect(fetcher.mock.calls.filter(([url, init]) => url.endsWith(`/members/${secondBuildingId}`) && init?.method === 'PUT')).toHaveLength(1);
+  expect(fetcher.mock.calls.filter(([url]) => url.includes('/membership/attempts/'))).toHaveLength(1);
+  await waitFor(() => expect(window.localStorage.length).toBe(0));
+});
+
+it('keeps a membership marker and disables mutations when reconciliation is capacity limited', async () => {
+  const store = await PendingBuildingAttempts.forBuilding(buildingId, 'membership');
+  store.add();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [{ ...north, role: 'owner' }]);
+    if (url.endsWith('/access')) return response(200, { role: 'owner' });
+    if (url.includes('/membership/attempts/')) return response(429, { type: 'urn:devices:problem:membership-attempt-limit' });
+    return response(200, []);
+  }));
+  render(<BuildingMembers buildingId={buildingId} accountId={account.userId} onMembershipChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Check membership update' }));
+  await screen.findByText(/membership recovery capacity was reached/i);
+  expect(window.localStorage.length).toBe(1);
+  expect((screen.getByRole('button', { name: 'Leave building' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it.each(['fenced', 'completed'])('recovers a signed-in user leave after the building disappears (%s)', async status => {
+  const store = await PendingBuildingAttempts.forBuilding(buildingId, 'membership', account.userId);
+  const attempt = store.add(true);
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/building-control/buildings') return response(200, []);
+    if (url === `/api/building-control/membership-attempts/${buildingId}/${attempt}/reconcile` &&
+        init?.method === 'POST') return response(200, { status });
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<Dashboard account={account} />);
+  const check = await screen.findByRole('button', { name: 'Check pending leave' });
+  expect(screen.queryByText(buildingId)).toBeNull();
+  check.focus();
+  fireEvent.click(check);
+  const outcome = await screen.findByText(/building leave was checked/i);
+  await waitFor(() => expect(document.activeElement).toBe(outcome));
+  expect(window.localStorage.length).toBe(0);
+  expect(fetcher.mock.calls.filter(([url]) => url.includes('/membership-attempts/'))).toHaveLength(1);
+});
+
+it('does not expose another account pending leave after an account switch', async () => {
+  const store = await PendingBuildingAttempts.forBuilding(buildingId, 'membership', 'another-account');
+  store.add(true);
+  vi.stubGlobal('fetch', vi.fn(async () => response(200, [])));
+  render(<Dashboard account={account} />);
+  await screen.findByText('No buildings are available.');
+  expect(screen.queryByRole('button', { name: 'Check pending leave' })).toBeNull();
+  expect(window.localStorage.length).toBe(1);
+});
+
+it('discards the add-building draft when the form is closed', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  uninstallNavigation = installNavigation();
+  const confirm = vi.spyOn(window, 'confirm');
+  render(<Dashboard account={{ ...account, permissions: ['buildings:create'] }} />);
+  await openAddBuildingForm();
+  fireEvent.change(screen.getByLabelText('New building name'), { target: { value: 'Draft' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  fireEvent.click(screen.getByRole('link', { name: 'Building Control' }));
+  expect(confirm).not.toHaveBeenCalled();
+  expect(window.location.pathname).toBe('/building-control/');
+});
+
+it('blocks leaving building access while a membership update is pending', async () => {
+  let release!: (value: ReturnType<typeof response>) => void;
+  vi.stubGlobal('alert', vi.fn());
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    if (url.endsWith('/membership') && init?.method === 'DELETE')
+      return new Promise<ReturnType<typeof response>>(resolve => { release = resolve; });
+    return response(200, []);
+  }));
+  uninstallNavigation = installNavigation();
+  render(<><a href="/people">People and access</a>
+    <BuildingMembers buildingId={buildingId} accountId={account.userId} onMembershipChanged={() => {}} /></>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Leave building' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+  await waitFor(() => expect(release).toBeTypeOf('function'));
+  fireEvent.click(screen.getByRole('link', { name: 'People and access' }));
+  expect(window.location.pathname).toBe('/');
+  expect(vi.mocked(window.alert)).toHaveBeenCalledOnce();
+  await act(async () => { release(response(409, { type: 'urn:devices:problem:last-building-owner' })); });
+  expect(await screen.findByText(/retain at least one owner/i)).toBeTruthy();
+});
+
+it('allows More to close when unrelated work is pending', async () => {
+  window.history.replaceState({}, '', `/?buildingId=${buildingId}`);
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  function PendingElsewhere() {
+    useNavigationGuard('pending');
+    return <Dashboard account={account} />;
+  }
+  render(<PendingElsewhere />);
+  await openBuildingMore();
+  const more = screen.getByRole('button', { name: 'More actions for North Campus' });
+  fireEvent.click(more);
+  expect(more.getAttribute('aria-expanded')).toBe('false');
+});
+
+it('automatically loads the configured map and keeps its privacy notice and attribution visible', async () => {
   const fetcher = vi.fn(async (_url: string) => response(200, {
     ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png'
   }));
   vi.stubGlobal('fetch', fetcher);
-  engine.create.mockResolvedValue({ setBuildings: engine.update, resize: vi.fn(), destroy: engine.destroy });
+  engine.create.mockResolvedValue({ setBuildings: engine.update, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy });
   render(<BuildingMap buildings={[north]} selectedId={null} onSelectionChange={vi.fn()}
     renderBuildingActions={actions} />);
 
   expect(await screen.findByText('tiles.example.test')).toBeTruthy();
-  expect(screen.getByText(/approximate area viewed/)).toBeTruthy();
-  expect(engine.create).not.toHaveBeenCalled();
+  const notice = screen.getByRole('complementary', { name: 'Map privacy details' });
+  expect(within(notice).getByText(/provider receives your IP address and approximate viewed area/).closest('details')).toBeNull();
+  expect(within(notice).getAllByText(/queued tile requests may still start or finish/)
+    .some(element => element.closest('details') === null)).toBe(true);
+  expect(within(notice).getByRole('button', { name: 'Continue with list only' })).toBeTruthy();
+  expect(notice.compareDocumentPosition(screen.getByRole('heading', { name: 'Authorized buildings' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const details = screen.getByText('Map privacy details').closest('details');
+  expect(details?.open).toBe(false);
+  fireEvent.click(screen.getByText('Map privacy details'));
+  expect(details?.open).toBe(true);
   expect(fetcher.mock.calls.every(([url]) => url === '/map/config')).toBe(true);
-
-  fireEvent.click(screen.getByRole('button', { name: 'Load map imagery' }));
   await waitFor(() => expect(engine.create).toHaveBeenCalledOnce());
-  expect(screen.getByRole('link', { name: attribution.attributionText }).getAttribute('href'))
+  expect(within(notice).getByRole('link', { name: attribution.attributionText }).getAttribute('href'))
     .toBe(attribution.attributionUrl);
+  expect(screen.getAllByRole('link', { name: attribution.attributionText })).toHaveLength(2);
   expect(screen.queryByRole('link', { name: 'OpenStreetMap' })).toBeNull();
   expect(engine.create.mock.calls[0]?.[1]).toBe('https://tiles.example.test/{z}/{x}/{y}.png');
 });
 
-it('synchronizes map marker selection with the accessible building list', async () => {
+it('suspends map imagery during access rechecks and restores the current selection afterward', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => response(200, {
     ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png'
   })));
-  engine.create.mockResolvedValue({ setBuildings: engine.update, resize: vi.fn(), destroy: engine.destroy });
+  const { rerender } = render(<BuildingMap buildings={[north]} selectedId={north.id}
+    onSelectionChange={vi.fn()} renderBuildingActions={actions} active />);
+  await waitFor(() => expect(engine.update).toHaveBeenLastCalledWith([north], north.id, [north]));
+  rerender(<BuildingMap buildings={[north]} selectedId={north.id}
+    onSelectionChange={vi.fn()} renderBuildingActions={actions} active={false} />);
+  expect(engine.destroy).toHaveBeenCalledOnce();
+  rerender(<BuildingMap buildings={[north]} selectedId={north.id}
+    onSelectionChange={vi.fn()} renderBuildingActions={actions} active />);
+  await waitFor(() => expect(engine.create).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(engine.update).toHaveBeenCalledTimes(2));
+  expect(engine.update).toHaveBeenLastCalledWith([north], north.id, [north]);
+});
+
+it('places dashboard invitations between the introduction and map workspace', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/map/config') return response(200, {
+      ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png'
+    });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  const { container } = render(<Dashboard account={account} />);
+  const notice = await screen.findByRole('complementary', { name: 'Map privacy details' });
+  const invitations = container.querySelector('.dashboard-invitations');
+  expect(invitations).not.toBeNull();
+  const intro = container.querySelector('.dashboard-intro');
+  expect(intro).not.toBeNull();
+  expect(intro?.nextElementSibling).toBe(invitations);
+  expect(invitations!.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it.each([false, true])('suspends dashboard imagery through a failed recheck and preserves list-only=%s', async listOnly => {
+  let listRequests = 0;
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/map/config') return response(200, {
+      ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png'
+    });
+    if (url === '/api/building-control/buildings')
+      return ++listRequests === 2 ? response(503) : response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<RecheckDashboard />);
+  await waitFor(() => expect(engine.update).toHaveBeenCalled());
+  if (listOnly) fireEvent.click(screen.getByRole('button', { name: 'Continue with list only' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  expect(engine.destroy).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  const alert = await screen.findByText(/buildings could not be loaded/i);
+  expect(engine.create).toHaveBeenCalledOnce();
+  fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+  await screen.findByRole('button', { name: 'Select North Campus' });
+  if (listOnly) {
+    expect(screen.getByText(/map is not loaded/i)).toBeTruthy();
+    expect(engine.create).toHaveBeenCalledOnce();
+  } else {
+    await waitFor(() => expect(engine.create).toHaveBeenCalledTimes(2));
+  }
+});
+
+it('keeps the collapsed More actions group hidden in the rendered layout', async () => {
+  injectShellStyles();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+
+  const more = await screen.findByRole('button', { name: 'More actions for North Campus' });
+  const panel = document.getElementById(more.getAttribute('aria-controls')!);
+  expect(panel?.hidden).toBe(true);
+  expect(getComputedStyle(panel!).display).toBe('none');
+
+  fireEvent.click(more);
+  expect(panel?.hidden).toBe(false);
+  expect(getComputedStyle(panel!).display).toBe('grid');
+  fireEvent.keyDown(panel!, { key: 'Escape' });
+  expect(panel?.hidden).toBe(true);
+  expect(getComputedStyle(panel!).display).toBe('none');
+  expect(document.activeElement).toBe(more);
+});
+
+it('compacts the empty invitation state without hiding recovery or invite actions', async () => {
+  injectShellStyles();
+  let invitationRequests = 0;
+  const invitation = {
+    id: '0195b7d0-96d1-7b11-9d8a-7744b0d1c518',
+    buildingId: north.id,
+    buildingName: north.name,
+    email: 'invitee@example.test',
+    role: 'editor',
+    expiresAt: '2025-03-01T12:00:00Z'
+  };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.startsWith('/api/building-control/invitations?')) {
+      invitationRequests++;
+      return invitationRequests === 1 ? response(503) : response(200, [invitation]);
+    }
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+
+  const panel = await screen.findByRole('region', { name: 'Your building invitations' });
+  expect(await screen.findByRole('button', { name: 'Refresh invitations' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh invitations' }));
+  const accept = await screen.findByRole('button', { name: /Accept invitation/ });
+  expect(accept).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Previous invitations' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Next invitations' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Refresh invitations' })).toBeTruthy();
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.startsWith('/api/building-control/invitations?')) return response(200, []);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh invitations' }));
+  expect(await screen.findByText('No pending invitations.')).toBeTruthy();
+  const pagination = panel.querySelector<HTMLElement>('.pagination');
+  expect(pagination).not.toBeNull();
+  expect(getComputedStyle(pagination!).display).toBe('none');
+  expect(screen.queryByRole('button', { name: 'Previous invitations' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Next invitations' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Refresh invitations' })).toBeNull();
+});
+
+it('navigates map markers to instrumentation without replacing accessible list selection', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => response(200, {
+    ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png'
+  })));
+  engine.create.mockResolvedValue({ setBuildings: engine.update, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy });
   const selected = vi.fn();
   render(<BuildingMap buildings={[north, south]} selectedId={null} onSelectionChange={selected}
     renderBuildingActions={actions} />);
   await screen.findByText('tiles.example.test');
-  fireEvent.click(screen.getByRole('button', { name: 'Load map imagery' }));
   await waitFor(() => expect(engine.update).toHaveBeenCalled());
 
   const markerSelected = engine.create.mock.calls[0]?.[2] as ((id: string | null) => void) | undefined;
   expect(markerSelected).toBeTypeOf('function');
-  act(() => markerSelected?.(south.id));
-  expect(selected).toHaveBeenCalledWith(south.id);
+  uninstallNavigation = installNavigation();
+  act(() => markerSelected?.(north.id));
+  expect(window.location.pathname).toBe('/instrumentation/');
+  expect(window.location.search).toBe(`?buildingId=${north.id}`);
+  expect(selected).not.toHaveBeenCalled();
+});
+
+it('restores a filtered-out selected row when clearing it is rejected', async () => {
+  const changes = vi.fn((id: string | null) => id !== null);
+  render(<BuildingMap buildings={[north, south]} selectedId={north.id} onSelectionChange={changes}
+    renderBuildingActions={actions} />);
+
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search buildings' }), { target: { value: 'South' } });
+
+  expect(changes).toHaveBeenCalledWith(null);
+  expect(screen.getByRole('button', { name: 'Select North Campus' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Open building' })).toBeTruthy();
+  expect((screen.getByRole('searchbox', { name: 'Search buildings' }) as HTMLInputElement).value).toBe('');
+});
+
+it('warns for dirty details and keeps their selected row available when the warning is declined', async () => {
+  uninstallNavigation = installNavigation();
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal('confirm', confirm);
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north, south]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+
+  await openDetails();
+  fireEvent.change(screen.getByLabelText('Building name'), { target: { value: 'Uncommitted name' } });
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search buildings' }), { target: { value: 'South' } });
+
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(screen.getByRole('button', { name: 'Select North Campus' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'More actions for North Campus' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Lighting Instrumentation' })).toBeTruthy();
+  expect((screen.getByRole('searchbox', { name: 'Search buildings' }) as HTMLInputElement).value).toBe('');
+});
+
+it('warns before navigating away from a dirty creation draft', async () => {
+  uninstallNavigation = installNavigation();
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal('confirm', confirm);
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={{ ...account, permissions: ['buildings:create'] }} />);
+  await openAddBuildingForm();
+  fireEvent.change(screen.getByLabelText('New building name'), { target: { value: 'Uncommitted building' } });
+
+  fireEvent.click(screen.getByRole('link', { name: 'Lighting Instrumentation' }));
+
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(window.location.pathname).toBe('/');
+});
+
+it('blocks navigation during creation but commits selection after the save completes', async () => {
+  uninstallNavigation = installNavigation();
+  const alert = vi.fn();
+  vi.stubGlobal('alert', alert);
+  let finishCreate!: (result: ReturnType<typeof response>) => void;
+  const created = {
+    id: secondBuildingId, name: 'New building', latitude: null, longitude: null, detailsRevision: '1'
+  };
+  let listRequests = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings')
+      return options?.method === 'POST'
+        ? new Promise<ReturnType<typeof response>>(resolve => { finishCreate = resolve; })
+        : response(200, listRequests++ === 0 ? [north] : [north, { ...created, role: 'owner' }]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={{ ...account, permissions: ['buildings:create'] }} />);
+  await openAddBuildingForm();
+  fireEvent.change(screen.getByLabelText('New building name'), { target: { value: created.name } });
+  fireEvent.submit(screen.getByRole('form', { name: 'Add building' }));
+  await waitFor(() => expect(finishCreate).toBeTypeOf('function'));
+
+  fireEvent.click(screen.getByRole('link', { name: 'Lighting Instrumentation' }));
+  expect(alert).toHaveBeenCalledOnce();
+  expect(window.location.pathname).toBe('/');
+
+  await act(async () => finishCreate(response(201, created)));
+  const selected = await screen.findByRole('button', { name: 'Select New building' });
+  await waitFor(() => expect(selected.getAttribute('aria-pressed')).toBe('true'));
+  fireEvent.click(screen.getByRole('link', { name: 'Lighting Instrumentation' }));
+  expect(window.location.pathname).toBe('/instrumentation/');
+});
+
+it.each([200, 503])('refreshes authoritative floor counts after creation (catalog status: %s)', async status => {
+  const created = {
+    id: secondBuildingId, name: 'New building', latitude: 0, longitude: 0, detailsRevision: '1'
+  };
+  const authorized = { ...created, role: 'owner', floorCount: 4 };
+  let createdOnServer = false;
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') {
+      if (init?.method === 'POST') {
+        createdOnServer = true;
+        return response(201, created);
+      }
+      return createdOnServer ? response(status, [north, authorized]) : response(200, [north]);
+    }
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<Dashboard account={{ ...account, permissions: ['buildings:create'] }} />);
+  await openAddBuildingForm();
+  fireEvent.change(screen.getByLabelText('New building name'), { target: { value: created.name } });
+  fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '0' } });
+  fireEvent.change(screen.getByLabelText('Longitude'), { target: { value: '0' } });
+  fireEvent.submit(screen.getByRole('form', { name: 'Add building' }));
+  if (status === 200) {
+    const row = await screen.findByRole('button', { name: 'Select New building' });
+    await waitFor(() => expect(row.getAttribute('aria-pressed')).toBe('true'));
+    await screen.findByText('4 floors');
+    await waitFor(() => expect(engine.update).toHaveBeenLastCalledWith(
+      expect.arrayContaining([authorized]), secondBuildingId, expect.arrayContaining([authorized])
+    ));
+  } else {
+    await screen.findByText('Buildings could not be loaded. Please try again.');
+    expect(screen.queryByRole('link', { name: 'Lighting Instrumentation' })).toBeNull();
+    expect(screen.getByText('Building created.')).toBeTruthy();
+  }
+  expect(fetcher.mock.calls.filter(([url, init]) =>
+    url === '/api/building-control/buildings' && init?.method === 'POST')).toHaveLength(1);
+  expect(fetcher.mock.calls.filter(([url, init]) =>
+    url === '/api/building-control/buildings' && init?.method !== 'POST')).toHaveLength(2);
+  expect(window.location.search).toBe(`?buildingId=${secondBuildingId}`);
+});
+
+it('blocks navigation while details are uncertain and until reconciliation succeeds', async () => {
+  uninstallNavigation = installNavigation();
+  const alert = vi.fn();
+  vi.stubGlobal('alert', alert);
+  let finishCheck!: (result: ReturnType<typeof response>) => void;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (options?.method === 'PUT') return response(503);
+    if (url === `/api/building-control/buildings/${north.id}/details/reconcile`)
+      return new Promise<ReturnType<typeof response>>(resolve => { finishCheck = resolve; });
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+  await openDetails();
+  fireEvent.change(screen.getByLabelText('Building name'), { target: { value: 'Draft name' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
+  expect(await screen.findByText(/may have been saved/i)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole('link', { name: 'Lighting Instrumentation' }));
+  expect(alert).toHaveBeenCalledOnce();
+  expect(window.location.pathname).toBe('/');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
+  await waitFor(() => expect(finishCheck).toBeTypeOf('function'));
+  fireEvent.click(screen.getByRole('link', { name: 'Lighting Instrumentation' }));
+  expect(alert).toHaveBeenCalledTimes(2);
+  expect(window.location.pathname).toBe('/');
+
+  await act(async () => finishCheck(response(200, {
+    id: north.id, name: north.name, latitude: north.latitude, longitude: north.longitude, detailsRevision: '2'
+  })));
+  await screen.findByText('Current building details loaded. Review them before saving.');
+  fireEvent.click(screen.getByRole('link', { name: 'Lighting Instrumentation' }));
+  expect(window.location.pathname).toBe('/instrumentation/');
 });
 
 it('applies current selection and filters after initialization without recreating the map', async () => {
@@ -93,7 +1261,7 @@ it('applies current selection and filters after initialization without recreatin
     ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png'
   })));
   let complete!: (handle: {
-    setBuildings: typeof engine.update; resize: () => void; destroy: typeof engine.destroy;
+    setBuildings: typeof engine.update; getView: typeof engine.getView; resize: () => void; destroy: typeof engine.destroy;
   }) => void;
   engine.create.mockReturnValue(new Promise(resolve => { complete = resolve; }));
   function Fixture(): React.JSX.Element {
@@ -103,16 +1271,21 @@ it('applies current selection and filters after initialization without recreatin
   }
   render(<Fixture />);
   await screen.findByText('tiles.example.test');
-  fireEvent.click(screen.getByRole('button', { name: 'Load map imagery' }));
   await waitFor(() => expect(engine.create).toHaveBeenCalledOnce());
+  const selectedBadge = screen.getByRole('status', { name: 'Selected: North Campus' });
+  expect(selectedBadge.textContent).toBe('Selected');
+  expect(selectedBadge.parentElement).toBe(screen.getByRole('button', { name: 'Select North Campus' }).parentElement);
+  expect(screen.queryByText('Selected: North Campus')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Select South Annex' }));
+  expect(screen.queryByRole('status', { name: 'Selected: North Campus' })).toBeNull();
+  expect(screen.getByRole('status', { name: 'Selected: South Annex' }).textContent).toBe('Selected');
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'South' } });
   await act(async () => {
-    complete({ setBuildings: engine.update, resize: vi.fn(), destroy: engine.destroy });
+    complete({ setBuildings: engine.update, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy });
   });
-  expect(engine.update).toHaveBeenLastCalledWith([south], south.id);
+  expect(engine.update).toHaveBeenLastCalledWith([south], south.id, [north, south]);
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'North' } });
-  await waitFor(() => expect(engine.update).toHaveBeenLastCalledWith([north], null));
+  await waitFor(() => expect(engine.update).toHaveBeenLastCalledWith([north], null, [north, south]));
   expect(engine.create).toHaveBeenCalledOnce();
   expect(engine.destroy).not.toHaveBeenCalled();
 });
@@ -131,15 +1304,18 @@ it('supports explicit list-only choice and keeps selection and search synchroniz
       setSelectedId(id);
     }} renderBuildingActions={actions} />;
   }
-  engine.create.mockResolvedValue({ setBuildings: engine.update, resize: vi.fn(), destroy: engine.destroy });
+  engine.create.mockResolvedValue({ setBuildings: engine.update, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy });
   render(<Fixture />);
   await screen.findByText('tiles.example.test');
-  fireEvent.click(screen.getByRole('button', { name: 'Show map' }));
+  await waitFor(() => expect(engine.update).toHaveBeenCalled());
   expect(screen.getByRole('button', { name: 'Hide map' }).getAttribute('aria-expanded')).toBe('true');
-  fireEvent.click(screen.getByRole('button', { name: 'Hide map' }));
   fireEvent.click(screen.getByRole('button', { name: 'Continue with list only' }));
   expect(screen.getByText(/map is not loaded/i)).toBeTruthy();
-  expect(engine.create).not.toHaveBeenCalled();
+  expect(engine.destroy).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: 'Show map' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Load map imagery' }));
+  await waitFor(() => expect(engine.create).toHaveBeenCalledTimes(2));
+  fireEvent.click(screen.getByRole('button', { name: 'Continue with list only' }));
   expect(screen.getByRole('button', { name: 'Select North Campus' }).getAttribute('aria-pressed')).toBe('true');
   expect(screen.getByText('Location not set')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Select South Annex' }));
@@ -153,6 +1329,29 @@ it('supports explicit list-only choice and keeps selection and search synchroniz
   fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
   expect(screen.getByRole('button', { name: 'Select North Campus' }).getAttribute('aria-pressed')).toBe('false');
   expect(screen.getByRole('button', { name: 'Select South Annex' }).getAttribute('aria-pressed')).toBe('false');
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search buildings' }), { target: { value: south.id.toUpperCase() } });
+  expect(screen.getByRole('button', { name: 'Select South Annex' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Select North Campus' })).toBeNull();
+});
+
+it('switches selected building and direct actions through the dashboard without map coordinates', async () => {
+  uninstallNavigation = installNavigation();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north, south]);
+    if (url.endsWith('/access')) return response(200, { role: 'viewer' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+  const first = await screen.findByRole('button', { name: 'Select North Campus' });
+  expect(first.getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByRole('link', { name: 'Edit design' }).getAttribute('href'))
+    .toBe(`/building-control/?editDesign=1&buildingId=${north.id}`);
+  fireEvent.click(screen.getByRole('button', { name: 'Select South Annex' }));
+  expect(screen.getByRole('button', { name: 'Select South Annex' }).getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByRole('link', { name: 'Building Control' }).getAttribute('href'))
+    .toBe(`/building-control/?buildingId=${south.id}`);
+  expect(screen.queryByRole('link', { name: 'Edit design' })).toBeNull();
+  expect(new URLSearchParams(window.location.search).get('buildingId')).toBe(south.id);
 });
 
 it('reports map settings and renderer failures with retry while preserving the list', async () => {
@@ -161,18 +1360,24 @@ it('reports map settings and renderer failures with retry while preserving the l
     .mockResolvedValueOnce(response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' }));
   vi.stubGlobal('fetch', fetcher);
   engine.create.mockRejectedValueOnce(new Error('WebGL unavailable'))
-    .mockResolvedValueOnce({ setBuildings: engine.update, resize: vi.fn(), destroy: engine.destroy });
+    .mockResolvedValueOnce({ setBuildings: engine.update, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy });
   render(<BuildingMap buildings={[north, south]} selectedId={null} onSelectionChange={vi.fn()}
     renderBuildingActions={actions} />);
 
   expect((await screen.findByRole('alert')).textContent).toContain('Map settings could not be loaded');
   expect(screen.getByRole('button', { name: 'Select North Campus' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Retry map settings' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Hide map' }));
+  const retrySettings = within(screen.getByRole('complementary', { name: 'Map privacy details' }))
+    .getByRole('button', { name: 'Retry map settings' });
+  retrySettings.focus();
+  fireEvent.click(retrySettings);
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('status')));
   await screen.findByText('tiles.example.test');
-  fireEvent.click(screen.getByRole('button', { name: 'Load map imagery' }));
   expect((await screen.findByRole('alert')).textContent).toContain('list and its actions are still available');
   expect(screen.getByRole('button', { name: 'Select South Annex' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Try loading the map again' }));
+  const notice = screen.getByRole('complementary', { name: 'Map privacy details' });
+  fireEvent.click(within(notice).getByRole('button', { name: 'Try loading the map again' }));
+  expect(document.activeElement).toBe(within(notice).getByRole('button', { name: 'Continue with list only' }));
   await waitFor(() => expect(engine.create).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(engine.update).toHaveBeenCalled());
 });
@@ -196,12 +1401,14 @@ it('displays authorized roles, exposes edit only to editors, and handles MFA ste
     return response(200, []);
   });
   vi.stubGlobal('fetch', fetcher);
-  render(<Dashboard account={account} />);
+  renderBoundDashboard();
+  installDefaultCapability();
 
+  await openBuildingMore();
   expect(await screen.findByRole('button', { name: 'Edit details' })).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Edit design' }).getAttribute('href'))
     .toBe(`/building-control/?editDesign=1&buildingId=${north.id}`);
-  fireEvent.click(screen.getByRole('button', { name: 'Edit details' }));
+  await openDetails();
   const form = screen.getByRole('form', { name: 'Edit building details: North Campus' });
   fireEvent.change(screen.getByLabelText('Building name'), { target: { value: 'Updated Campus' } });
   fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '91' } });
@@ -212,15 +1419,23 @@ it('displays authorized roles, exposes edit only to editors, and handles MFA ste
 
   fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '45' } });
   fireEvent.submit(form);
-  const stepUp = await screen.findByRole('link', { name: 'Verify with multi-factor authentication' });
-  expect(stepUp.getAttribute('href')).toContain('stepUp=mfa');
-  expect((screen.getByLabelText('Building name') as HTMLInputElement).value).toBe('Updated Campus');
+  await screen.findByRole('button', { name: 'Verify' });
+  expect(screen.getByLabelText('Building name')).toBeTruthy();
   const [updateUrl, updateOptions] = fetcher.mock.calls.find(([, options]) => options?.method === 'PUT') ?? [];
   expect(updateUrl).toBe(`/api/building-control/buildings/${north.id}`);
   expect(new Headers(updateOptions?.headers).get('X-CSRF')).toBe('1');
   expect(JSON.parse(String(updateOptions?.body))).toEqual({
     name: 'Updated Campus', latitude: 45, longitude: -122, detailsRevision: '1'
   });
+  expect(screen.getByRole('button', { name: 'Save details' })).toBeTruthy();
+  expect(updateRequests).toBe(1);
+  await completeVerification();
+  await screen.findByLabelText('Building name');
+  expect((screen.getByLabelText('Building name') as HTMLInputElement).value).toBe('Updated Campus');
+  expect((screen.getByLabelText('Latitude') as HTMLInputElement).value).toBe('45');
+  expect((screen.getByLabelText('Longitude') as HTMLInputElement).value).toBe('-122');
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Save details' }) as HTMLButtonElement).disabled).toBe(false));
+  expect(updateRequests).toBe(1);
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   expect(await screen.findByText('Building details updated.')).toBeTruthy();
 });
@@ -244,7 +1459,7 @@ it('requires a current details check after an invalid successful update response
   }));
   render(<Dashboard account={account} />);
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.change(screen.getByLabelText('Building name'), { target: { value: 'Updated Campus' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   expect(await screen.findByText(/may have been saved/i)).toBeTruthy();
@@ -276,12 +1491,12 @@ it('requires checking current details after an uncertain 503 even if editing is 
   }));
   render(<Dashboard account={account} />);
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.change(screen.getByLabelText('Building name'), { target: { value: 'My draft' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   expect(await screen.findByText(/may have been saved/i)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect((screen.getByRole('button', { name: 'Save details' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
   expect(await screen.findByText(/could not check current details/i)).toBeTruthy();
@@ -306,11 +1521,14 @@ it('treats a failed request as uncertain but allows retry after a typed MFA reje
     if (url.endsWith('/access')) return response(200, { role: 'editor' });
     return response(200, []);
   }));
-  render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  renderBoundDashboard();
+  await openDetails();
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
-  expect(await screen.findByRole('link', { name: 'Verify with multi-factor authentication' })).toBeTruthy();
-  expect((screen.getByRole('button', { name: 'Save details' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(await screen.findByRole('button', { name: 'Verify' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Save details' })).toBeTruthy();
+  await completeVerification();
+  await screen.findByRole('button', { name: 'Save details' });
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Save details' }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   expect(await screen.findByText(/may have been saved/i)).toBeTruthy();
   expect((screen.getByRole('button', { name: 'Save details' }) as HTMLButtonElement).disabled).toBe(true);
@@ -346,6 +1564,54 @@ function saveBlocked(): boolean {
   return (screen.getByRole('button', { name: 'Save details' }) as HTMLButtonElement).disabled;
 }
 
+it.each(['verified', 'blocked'] as const)(
+  'clears save verification feedback on editor cancellation after verification is %s', async outcome => {
+    let updates = 0;
+    let checks = 0;
+    const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
+      if (url === '/api/building-control/buildings') return response(200, [north]);
+      if (url.endsWith('/access')) return response(200, { role: 'editor' });
+      if (url.endsWith('/capabilities')) return response(200, { role: 'editor', editorAllowed: true });
+      if (url.endsWith('/details/reconcile')) {
+        checks++;
+        return response(200, { ...north, detailsRevision: '2' });
+      }
+      if (options?.method === 'PUT') {
+        updates++;
+        return response(403, { type: 'urn:devices:problem:mfa-required' });
+      }
+      return response(200, []);
+    });
+    vi.stubGlobal('fetch', fetcher);
+    renderBoundDashboard();
+    await openDetails(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
+    await screen.findByRole('button', { name: 'Verify' });
+    const key = addPending(attemptOne, '1');
+    storageChanged(key);
+    await screen.findByText(/may have been saved/i);
+    if (outcome === 'verified') {
+      await completeVerification();
+      await screen.findByLabelText('Building name');
+    } else {
+      vi.spyOn(window, 'open').mockReturnValue(null);
+      fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+      await screen.findByText(/verification window was blocked/i);
+    }
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('button', { name: 'Verify' })).toBeNull();
+    expect(screen.queryByText(/Editing could not be verified/i)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Check current details' })).toBeTruthy();
+    expect(pendingKeys()).toEqual([key]);
+    expect(updates).toBe(1);
+    expect(checks).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
+    await screen.findByText('Current building details loaded. Review them before saving.');
+    expect(checks).toBe(1);
+    expect(pendingKeys()).toEqual([]);
+    expect(updates).toBe(1);
+  });
+
 it('records the original revision before dispatch and recovers after reload while PUT is pending', async () => {
   let finishPut!: (result: ReturnType<typeof response>) => void;
   const revisions: string[] = [];
@@ -360,7 +1626,7 @@ it('records the original revision before dispatch and recovers after reload whil
   });
   vi.stubGlobal('fetch', fetcher);
   const first = render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.change(screen.getByLabelText('Building name'), { target: { value: 'Private draft name' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   expect(finishPut).toBeTypeOf('function');
@@ -370,7 +1636,7 @@ it('records the original revision before dispatch and recovers after reload whil
   expect(window.localStorage.getItem(pendingKeys()[0]!)).not.toContain('Private draft');
   first.unmount();
   render(<Dashboard account={{ ...account, userId: 'different-authorized-account' }} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect(await screen.findByText(/may have been saved/i)).toBeTruthy();
   expect(saveBlocked()).toBe(true);
   fireEvent.submit(screen.getByRole('form', { name: 'Edit building details: North Campus' }));
@@ -388,7 +1654,7 @@ it('records the original revision before dispatch and recovers after reload whil
 it('recovers the persisted attempt after a deterministic request timeout and reload', async () => {
   vi.stubGlobal('fetch', detailsFetcher(async () => new Promise(() => {})));
   const first = render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   vi.useFakeTimers();
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   expect(pendingKeys()).toHaveLength(1);
@@ -397,7 +1663,7 @@ it('recovers the persisted attempt after a deterministic request timeout and rel
   expect(await screen.findByText(/may have been saved/i)).toBeTruthy();
   first.unmount();
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect(saveBlocked()).toBe(true);
   expect(screen.getByRole('button', { name: 'Check current details' })).toBeTruthy();
   expect(pendingKeys()).toHaveLength(1);
@@ -406,13 +1672,13 @@ it('recovers the persisted attempt after a deterministic request timeout and rel
 it.each([400, 408, 409, 429, 502])('keeps an ambiguous %i response pending across reload', async status => {
   vi.stubGlobal('fetch', detailsFetcher(async () => response(status)));
   const first = render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   await screen.findByText(/may have been saved/i);
   expect(pendingKeys()).toHaveLength(1);
   first.unmount();
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect(saveBlocked()).toBe(true);
 });
 
@@ -429,7 +1695,7 @@ it('reconciles every marker independently, retaining only failures for the next 
     return revision === '1' && fail ? response(503) : response(200, { ...north, detailsRevision: '3' });
   }));
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect(saveBlocked()).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
   await screen.findByText(/could not check current details/i);
@@ -447,7 +1713,7 @@ it('reconciles every marker independently, retaining only failures for the next 
 it('observes tab additions and never unblocks a stale draft just because another tab removed a marker', async () => {
   vi.stubGlobal('fetch', detailsFetcher(async () => response(200, { ...north, detailsRevision: '2' })));
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.change(screen.getByLabelText('Building name'), { target: { value: 'Keep my draft' } });
   expect(saveBlocked()).toBe(false);
   const key = addPending(attemptOne, '1');
@@ -472,7 +1738,7 @@ it('keeps markers added during reconciliation blocked until they too have been r
     return response(200, { ...north, detailsRevision: '4' });
   }));
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
   await waitFor(() => expect(completeCheck).toBeTypeOf('function'));
   const addedKey = addPending(attemptTwo, '2');
@@ -491,7 +1757,7 @@ it.each(['throw', 'silent'])('does not dispatch a PUT when durable registration 
   const fetcher = detailsFetcher(async () => response(200, { ...north, detailsRevision: '2' }));
   vi.stubGlobal('fetch', fetcher);
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
     if (mode === 'throw') throw new Error('Storage unavailable');
   });
@@ -519,7 +1785,7 @@ it.each(['invalid-json', 'invalid-revision', 'invalid-key', 'unavailable'])('fai
   const fetcher = detailsFetcher(async () => response(200, { ...north, detailsRevision: '2' }));
   vi.stubGlobal('fetch', fetcher);
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect(await screen.findByText(/pending building saves could not be safely read or recorded/i)).toBeTruthy();
   expect(saveBlocked()).toBe(true);
   fireEvent.submit(screen.getByRole('form', { name: 'Edit building details: North Campus' }));
@@ -533,7 +1799,7 @@ it('retains a successfully fenced marker when its storage removal fails', async 
   const key = addPending(attemptOne, '1');
   vi.stubGlobal('fetch', detailsFetcher(async () => response(200, { ...north, detailsRevision: '2' })));
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   const remove = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('Storage unavailable'); });
   fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
   await screen.findByText(/pending building saves could not be safely read or recorded/i);
@@ -550,10 +1816,10 @@ it('guards account changes while preserving origin-scoped pending attempts for t
     ? new Promise(resolve => { finishPut = resolve; })
     : response(200, { ...north, name: 'Current account details', detailsRevision: '3' })));
   const view = render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   view.rerender(<Dashboard account={{ ...account, userId: 'new-account' }} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect(saveBlocked()).toBe(true);
   await act(async () => finishPut(response(200, { ...north, name: 'Old account response', detailsRevision: '2' })));
   expect(screen.queryByText('Building details updated.')).toBeNull();
@@ -568,7 +1834,7 @@ it('does not let pending markers for another building block or get removed by th
   vi.stubGlobal('fetch', detailsFetcher(async () => response(200, { ...north, detailsRevision: '2' }),
     [north, { ...south, role: 'editor' }]));
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect(saveBlocked()).toBe(false);
   const ownKey = addPending(attemptOne, '1');
   storageChanged(ownKey);
@@ -588,7 +1854,7 @@ it('shows pending outcomes in the list and offers an explicit check after reload
   expect(screen.getByRole('button', { name: 'Check current details' })).toBeTruthy();
   expect(screen.queryByRole('form', { name: 'Edit building details: South Annex' })).toBeNull();
   expect(screen.queryByText(/this draft/i)).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect(screen.getByText(/replaces this draft/i)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   expect(screen.queryByText(/this draft/i)).toBeNull();
@@ -622,11 +1888,354 @@ it('keeps the pending outcome visible when an authorized editor needs MFA to rec
   expect(screen.getByText('Save outcome pending; listed details may be out of date.')).toBeTruthy();
   expect(screen.queryByText(/this draft/i)).toBeNull();
   fireEvent.click(check);
-  await screen.findByRole('link', { name: 'Verify with multi-factor authentication' });
+  await screen.findByRole('button', { name: 'Verify' });
   expect(pendingKeys()).toEqual([key]);
   expect(screen.getByText('Save outcome pending; listed details may be out of date.')).toBeTruthy();
   expect(screen.queryByText('Current building details loaded. Review them before saving.')).toBeNull();
-  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Check current details' }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Check current details' })));
+});
+
+it.each([false, true])('invalidates preflight after outside-editor reconciliation requires MFA (in flight: %s)', async held => {
+  const key = addPending(attemptOne, '1');
+  let release!: (value: ReturnType<typeof response>) => void;
+  let capabilities = 0;
+  let checks = 0;
+  const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    if (url.endsWith('/capabilities')) {
+      capabilities++;
+      return capabilities === 1 ? response(200, { role: 'editor', editorAllowed: true })
+        : new Promise<ReturnType<typeof response>>(resolve => { release = resolve; });
+    }
+    if (url.endsWith('/details/reconcile')) {
+      checks++;
+      return response(403, { type: 'urn:devices:problem:mfa-required' });
+    }
+    if (options?.method === 'PUT') throw new Error('Unexpected save');
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  renderBoundDashboard();
+  await openBuildingMore();
+  await findReadyEdit();
+  if (held) {
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for North Campus' }));
+    await openBuildingMore();
+    await waitFor(() => expect(release).toBeTypeOf('function'));
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
+  await screen.findByRole('button', { name: 'Verify' });
+  if (held) await act(async () => release(response(200, { role: 'editor', editorAllowed: true })));
+  const popup = vi.spyOn(window, 'open').mockReturnValue(null);
+  fireEvent.click(await findReadyEdit());
+  expect(popup).not.toHaveBeenCalled();
+  expect(screen.getByLabelText('Building name')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Save details' })).toBeTruthy();
+  expect(checks).toBe(1);
+  expect(pendingKeys()).toEqual([key]);
+  expect(fetcher.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(0);
+});
+
+it.each([[403, false], [403, true], [404, false], [404, true]])(
+  'fences editing access after reconciliation returns %s (in flight: %s)', async (status, held) => {
+  const key = addPending(attemptOne, '1');
+  let release!: (value: ReturnType<typeof response>) => void;
+  let capabilities = 0;
+  let checks = 0;
+  const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    if (url.endsWith('/capabilities')) {
+      capabilities++;
+      return capabilities === 1 ? response(200, { role: 'editor', editorAllowed: true })
+        : new Promise<ReturnType<typeof response>>(resolve => { release = resolve; });
+    }
+    if (url.endsWith('/details/reconcile')) {
+      checks++;
+      return response(status);
+    }
+    if (options?.method === 'PUT') throw new Error('Unexpected save');
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<Dashboard account={account} />);
+  await openBuildingMore();
+  await findReadyEdit();
+  if (held) {
+    fireEvent.click(screen.getByRole('button', { name: 'More actions for North Campus' }));
+    await openBuildingMore();
+    await waitFor(() => expect(release).toBeTypeOf('function'));
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
+  await screen.findByText(/Building access changed/i);
+  if (held) await act(async () => release(response(200, { role: 'editor', editorAllowed: true })));
+  expect((screen.getByRole('button', { name: 'Edit details' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getAllByText(/Building access changed/i)).toHaveLength(1);
+  expect(screen.queryByRole('form', { name: 'Edit building details: North Campus' })).toBeNull();
+  expect(pendingKeys()).toEqual([key]);
+  expect(checks).toBe(1);
+  expect(fetcher.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(0);
+});
+
+it.each([false, true])('preserves MFA reconciliation denial over access denial (MFA first: %s)', async mfaFirst => {
+  const keys = [addPending(attemptOne, '1'), addPending(attemptTwo, '1')].sort();
+  let checks = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    if (url.endsWith('/capabilities')) return response(200, { role: 'editor', editorAllowed: true });
+    if (url.endsWith('/details/reconcile')) {
+      checks++;
+      return (checks === 1) === mfaFirst
+        ? response(403, { type: 'urn:devices:problem:mfa-required' }) : response(404);
+    }
+    return response(200, []);
+  }));
+  renderBoundDashboard();
+  await openBuildingMore();
+  await findReadyEdit();
+  fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
+  await screen.findByRole('button', { name: 'Verify' });
+  expect(checks).toBe(2);
+  expect(screen.queryByText(/Building access changed/i)).toBeNull();
+  expect((screen.getByRole('button', { name: 'Edit details' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(pendingKeys()).toEqual(keys);
+});
+
+it('does not carry a reconciliation MFA denial to another building', async () => {
+  const key = addPending(attemptOne, '1');
+  let checks = 0;
+  const popup = vi.spyOn(window, 'open');
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north, { ...south, role: 'editor' }]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    if (url.endsWith('/capabilities')) return response(200, { role: 'editor', editorAllowed: true });
+    if (url.endsWith('/details/reconcile')) {
+      checks++;
+      return response(403, { type: 'urn:devices:problem:mfa-required' });
+    }
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+  await openBuildingMore();
+  await findReadyEdit();
+  fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
+  await screen.findByRole('button', { name: 'Verify' });
+  act(() => {
+    window.history.replaceState({}, '', `/?buildingId=${secondBuildingId}`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await openBuildingMore();
+  fireEvent.click(await findReadyEdit());
+  expect(screen.getByLabelText('Building name')).toBeTruthy();
+  expect(popup).not.toHaveBeenCalled();
+  expect(checks).toBe(1);
+  expect(pendingKeys()).toEqual([key]);
+});
+
+it('shows one access alert after outside-editor verification without mounting member verification', async () => {
+  const key = addPending(attemptOne, '1');
+  let verified = false;
+  let checks = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(403, { type: 'urn:devices:problem:mfa-required' });
+    if (url.endsWith('/capabilities')) return verified
+      ? response(403) : response(200, { role: 'editor', editorAllowed: true });
+    if (url.endsWith('/details/reconcile')) {
+      checks++;
+      return response(403, { type: 'urn:devices:problem:mfa-required' });
+    }
+    return response(200, []);
+  }));
+  renderBoundDashboard();
+  await openBuildingMore();
+  await findReadyEdit();
+  fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
+  await waitFor(() => expect(checks).toBe(1));
+  verified = true;
+  await completeVerification();
+  await waitFor(() => {
+    expect(screen.getAllByText(/Building access changed/i)).toHaveLength(1);
+    expect((screen.getByRole('button', { name: 'Edit details' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Check current details' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Verify' })).toBeNull();
+  });
+  expect(screen.queryByRole('region', { name: 'Building access' })).toBeNull();
+  expect(checks).toBe(1);
+  expect(pendingKeys()).toEqual([key]);
+});
+
+it.each(['allowed', 'mfa', 'access', 'failed'] as const)(
+  'rechecks outside-editor reconciliation capability after verification: %s', async result => {
+    const key = addPending(attemptOne, '1');
+    let verified = false;
+    let checks = 0;
+    let capabilities = 0;
+    const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
+      if (url === '/api/building-control/buildings') return response(200, [north]);
+      if (url.endsWith('/access')) return response(200, { role: 'editor' });
+      if (url.endsWith('/capabilities')) {
+        capabilities++;
+        if (result === 'failed') return response(503);
+        if (result === 'access') return response(200, { role: 'viewer', editorAllowed: false });
+        return response(200, {
+          role: 'editor', editorAllowed: true, editorMfaRequired: result === 'mfa'
+        });
+      }
+      if (url.endsWith('/details/reconcile')) {
+        checks++;
+        return verified ? response(200, { ...north, detailsRevision: '2' })
+          : response(403, { type: 'urn:devices:problem:mfa-required' });
+      }
+      if (options?.method === 'PUT') throw new Error('Unexpected save');
+      return response(200, []);
+    });
+    vi.stubGlobal('fetch', fetcher);
+    renderBoundDashboard();
+    fireEvent.click(await screen.findByRole('button', { name: 'Check current details' }));
+    await screen.findByRole('button', { name: 'Verify' });
+    verified = true;
+    await completeVerification();
+    await waitFor(() => expect(capabilities).toBeGreaterThan(0));
+    if (result === 'allowed') {
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Verify' })).toBeNull());
+      expect(screen.queryByText(/Editing could not be verified/)).toBeNull();
+    } else if (result === 'mfa') {
+      await screen.findByText(/Editing could not be verified/);
+      expect(screen.getAllByRole('button', { name: 'Verify' })).toHaveLength(1);
+    } else if (result === 'access') {
+      await screen.findByText(/Building access changed/i);
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Verify' })).toBeNull());
+    } else {
+      await screen.findByText(/could not check current details/i);
+      expect(screen.queryByRole('button', { name: 'Verify' })).toBeNull();
+    }
+    expect(checks).toBe(1);
+    expect(pendingKeys()).toEqual([key]);
+    if (result === 'allowed') {
+      fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
+      await screen.findByText('Current building details loaded. Review them before saving.');
+      expect(checks).toBe(2);
+      expect(pendingKeys()).toEqual([]);
+    }
+    expect(fetcher.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(0);
+  });
+
+it('shows only one verification control when outside-editor reconciliation requires MFA', async () => {
+  const key = addPending(attemptOne, '1');
+  let checks = 0;
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access') || url.endsWith('/details/reconcile')) {
+      if (url.endsWith('/details/reconcile')) checks++;
+      return response(403, { type: 'urn:devices:problem:mfa-required' });
+    }
+    if (url.endsWith('/capabilities'))
+      return response(200, { role: 'editor', editorAllowed: true, editorMfaRequired: true });
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  renderBoundDashboard();
+  await openBuildingMore();
+  fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
+  await waitFor(() => expect(checks).toBe(1));
+  expect(screen.getAllByRole('button', { name: 'Verify' })).toHaveLength(1);
+  await completeVerification();
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'Verify' })).toHaveLength(1));
+  expect(screen.getByText(/Editing could not be verified/)).toBeTruthy();
+  expect(checks).toBe(1);
+  expect(pendingKeys()).toEqual([key]);
+});
+
+it('clears verification when details access is confirmed without loading members', async () => {
+  const key = addPending(attemptOne, '1');
+  let checks = 0;
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(403, { type: 'urn:devices:problem:mfa-required' });
+    if (url.endsWith('/details/reconcile')) {
+      checks++;
+      return response(403, { type: 'urn:devices:problem:mfa-required' });
+    }
+    if (url.endsWith('/capabilities')) return response(200, { role: 'editor', editorAllowed: true });
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  renderBoundDashboard();
+  await openBuildingMore();
+  fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
+  await waitFor(() => expect(checks).toBe(1));
+  expect(screen.getAllByRole('button', { name: 'Verify' })).toHaveLength(1);
+  await completeVerification();
+  await screen.findByText(/Verification succeeded\. Review your draft, then select Save again/);
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Verify' })).toBeNull());
+  expect(screen.queryByRole('region', { name: 'Building access' })).toBeNull();
+  expect(screen.queryByText(/Editing could not be verified/)).toBeNull();
+  expect(checks).toBe(1);
+  expect(pendingKeys()).toEqual([key]);
+});
+
+it('retains the pending marker and reports a role lost during verification', async () => {
+  const key = addPending(attemptOne, '1');
+  let role: 'editor' | 'viewer' = 'editor';
+  let checks = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [{ ...north, role }]);
+    if (url.endsWith('/access')) return response(200, { role });
+    if (url.endsWith('/details/reconcile')) {
+      checks++;
+      return response(403, { type: 'urn:devices:problem:mfa-required' });
+    }
+    return response(200, []);
+  }));
+  renderBoundDashboard();
+  fireEvent.click(await screen.findByRole('button', { name: 'Check current details' }));
+  await screen.findByRole('button', { name: 'Verify' });
+  role = 'viewer';
+  await completeVerification();
+  await screen.findByText(/Building access changed/i);
+  expect(screen.getByText(/An editor or owner must check current details/i)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Verify' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Check current details' })).toBeNull();
+  expect(checks).toBe(1);
+  expect(pendingKeys()).toEqual([key]);
+});
+
+it('does not apply verification to a different account or replay pending reconciliation', async () => {
+  const key = addPending(attemptOne, '1');
+  let currentAccount = account;
+  let checks = 0;
+  let capabilities = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/accounts/me') return response(200, currentAccount);
+    if (url === '/auth/mfa/popup') return response(200, { authorizationUrl: 'https://identity.example.test/authorize' });
+    if (url === '/auth/mfa/popup/status') return response(200, { status: 'completed' });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    if (url.endsWith('/capabilities')) {
+      capabilities++;
+      return response(200, { role: 'editor', editorAllowed: true });
+    }
+    if (url.endsWith('/details/reconcile')) {
+      checks++;
+      return response(403, { type: 'urn:devices:problem:mfa-required' });
+    }
+    return response(200, []);
+  }));
+  render(<AccountBoundary>{current => <Dashboard account={current} />}</AccountBoundary>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Check current details' }));
+  await screen.findByRole('button', { name: 'Verify' });
+  currentAccount = { ...account, userId: 'user-2', name: 'Jordan' };
+  await completeVerification();
+  await screen.findByRole('button', { name: 'Account menu' });
+  await screen.findByText('Jordan');
+  await screen.findByRole('button', { name: 'Check current details' });
+  expect(screen.queryByRole('button', { name: 'Verify' })).toBeNull();
+  expect(capabilities).toBe(0);
+  expect(checks).toBe(1);
+  expect(pendingKeys()).toEqual([key]);
 });
 
 it('clears only its own successful attempt when another tab registered a unique concurrent attempt', async () => {
@@ -640,12 +2249,12 @@ it('clears only its own successful attempt when another tab registered a unique 
     return response(200, { ...north, detailsRevision: '2' });
   }));
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   await screen.findByText('Building details updated.');
   expect(ownKey).not.toBe(otherKey);
   expect(pendingKeys()).toEqual([otherKey]);
-  fireEvent.click(screen.getByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect(saveBlocked()).toBe(true);
 });
 
@@ -653,7 +2262,7 @@ it('requires an advancing reconciliation revision before removing a marker that 
   const key = addPending(attemptOne, '1');
   vi.stubGlobal('fetch', detailsFetcher(async () => response(200, north)));
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
   await screen.findByText(/could not check current details/i);
   expect(pendingKeys()).toEqual([key]);
@@ -664,7 +2273,7 @@ it('rechecks storage before saving even when another tab storage event has not a
   const fetcher = detailsFetcher(async () => response(200, { ...north, detailsRevision: '2' }));
   vi.stubGlobal('fetch', fetcher);
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   addPending(attemptOne, '1');
   expect(saveBlocked()).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
@@ -677,7 +2286,7 @@ it('fails closed when a storage event reveals a malformed concurrent marker', as
   const fetcher = detailsFetcher(async () => response(200, { ...north, detailsRevision: '2' }));
   vi.stubGlobal('fetch', fetcher);
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   const key = addPending(attemptOne, '1');
   window.localStorage.setItem(key, '{"detailsRevision":"invalid"}');
   storageChanged(key);
@@ -693,7 +2302,7 @@ it('retains unmatched hashed markers until another authorized account can resolv
   const unmatched = addPending(attemptThree, '1', secondBuildingId);
   vi.stubGlobal('fetch', detailsFetcher(async () => response(200, { ...north, detailsRevision: '2' })));
   const first = render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect(saveBlocked()).toBe(false);
   expect(screen.queryByText('Save outcome pending; listed details may be out of date.')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
@@ -721,7 +2330,7 @@ it.each(['rejected', 'missing', 'malformed'])('fails closed when building identi
   const fetcher = detailsFetcher(async () => response(200, { ...north, detailsRevision: '2' }));
   vi.stubGlobal('fetch', fetcher);
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect(screen.getByText(/Pending building saves could not be safely read or recorded/i)).toBeTruthy();
   expect(saveBlocked()).toBe(true);
   fireEvent.submit(screen.getByRole('form', { name: 'Edit building details: North Campus' }));
@@ -742,7 +2351,7 @@ it('does not reconcile a stale list revision while hashing is unavailable and re
   });
   vi.stubGlobal('fetch', fetcher);
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect(saveBlocked()).toBe(true);
   expect(pendingKeys()).toEqual([key]);
   fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
@@ -765,14 +2374,20 @@ it('rejects a superseded check hash mapping when creation publishes a different 
   const createdKey = addPending(attemptTwo, '1', secondBuildingId);
   const created = { id: secondBuildingId, name: 'New building', latitude: null, longitude: null, detailsRevision: '1' };
   let finishCreate!: (result: ReturnType<typeof response>) => void;
+  let listRequests = 0;
   const fetcher = detailsFetcher(async () => response(200, { ...north, detailsRevision: '3' }));
-  const requests = vi.fn(async (url: string, options?: RequestInit) =>
-    url === '/api/building-control/buildings' && options?.method === 'POST'
-      ? new Promise<ReturnType<typeof response>>(resolve => { finishCreate = resolve; })
-      : fetcher(url, options));
+  const requests = vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === '/api/building-control/buildings') {
+      if (options?.method === 'POST')
+        return new Promise<ReturnType<typeof response>>(resolve => { finishCreate = resolve; });
+      if (listRequests++ > 0) return response(200, [north, { ...created, role: 'owner' }]);
+    }
+    return fetcher(url, options);
+  });
   vi.stubGlobal('fetch', requests);
   render(<Dashboard account={{ ...account, permissions: ['buildings:create'] }} />);
   await waitFor(() => expect((screen.getByRole('button', { name: 'Add building' }) as HTMLButtonElement).disabled).toBe(false));
+  await openAddBuildingForm();
   fireEvent.change(screen.getByLabelText('New building name'), { target: { value: created.name } });
   fireEvent.submit(screen.getByRole('form', { name: 'Add building' }));
   const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
@@ -792,7 +2407,7 @@ it('rejects a superseded check hash mapping when creation publishes a different 
   expect(screen.queryByText('Current building details loaded. Review them before saving.')).toBeNull();
   storageChanged(createdKey);
   expect(screen.getAllByText('Save outcome pending; listed details may be out of date.')).toHaveLength(2);
-  fireEvent.click(screen.getByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect(saveBlocked()).toBe(true);
 });
 
@@ -800,13 +2415,19 @@ it('retries superseded creation hashing and preserves checked details and the ne
   addPending(attemptOne, '2');
   const createdKey = addPending(attemptTwo, '1', secondBuildingId);
   const created = { id: secondBuildingId, name: 'New building', latitude: null, longitude: null, detailsRevision: '1' };
+  let listRequests = 0;
+  let checked = false;
   vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
     if (url === '/map/config')
       return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
     if (url === '/api/building-control/buildings')
-      return options?.method === 'POST' ? response(201, created) : response(200, [north]);
-    if (url.endsWith('/details/reconcile'))
+      return options?.method === 'POST' ? response(201, created) : response(200, listRequests++ === 0 ? [north] : [
+        checked ? { ...north, name: 'Checked Campus', detailsRevision: '3' } : north, { ...created, role: 'owner' }
+      ]);
+    if (url.endsWith('/details/reconcile')) {
+      checked = true;
       return response(200, { ...north, name: 'Checked Campus', detailsRevision: '3' });
+    }
     if (url.endsWith('/access')) return response(200, { role: 'editor' });
     return response(200, []);
   }));
@@ -824,6 +2445,7 @@ it('retries superseded creation hashing and preserves checked details and the ne
     }
     return originalDigest(algorithm, data);
   });
+  await openAddBuildingForm();
   fireEvent.change(screen.getByLabelText('New building name'), { target: { value: created.name } });
   fireEvent.submit(screen.getByRole('form', { name: 'Add building' }));
   await waitFor(() => expect(releaseHash).toBeTypeOf('function'));
@@ -836,24 +2458,26 @@ it('retries superseded creation hashing and preserves checked details and the ne
   expect(pendingKeys()).toEqual([createdKey]);
   storageChanged(createdKey);
   expect(screen.getByText('Save outcome pending; listed details may be out of date.')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect(saveBlocked()).toBe(true);
 });
 
 it('keeps saving disabled while a new authorized building hash mapping is incomplete', async () => {
   const createdKey = addPending(attemptTwo, '1', secondBuildingId);
   const created = { id: secondBuildingId, name: 'New building', latitude: null, longitude: null, detailsRevision: '1' };
+  let listRequests = 0;
   const requests = vi.fn(async (url: string, options?: RequestInit) => {
     if (url === '/map/config')
       return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
     if (url === '/api/building-control/buildings')
-      return options?.method === 'POST' ? response(201, created) : response(200, [north]);
+      return options?.method === 'POST' ? response(201, created) :
+        response(200, listRequests++ === 0 ? [north] : [north, { ...created, role: 'owner' }]);
     if (url.endsWith('/access')) return response(200, { role: 'editor' });
     return response(200, []);
   });
   vi.stubGlobal('fetch', requests);
   render(<Dashboard account={{ ...account, permissions: ['buildings:create'] }} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect(saveBlocked()).toBe(false);
   const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
   let releaseHash!: () => Promise<void>;
@@ -861,6 +2485,7 @@ it('keeps saving disabled while a new authorized building hash mapping is incomp
     new Promise<ArrayBuffer>(resolve => {
       releaseHash = async () => { resolve(await originalDigest(algorithm, data)); };
     }));
+  await openAddBuildingForm();
   fireEvent.change(screen.getByLabelText('New building name'), { target: { value: created.name } });
   fireEvent.submit(screen.getByRole('form', { name: 'Add building' }));
   await waitFor(() => expect(releaseHash).toBeTypeOf('function'));
@@ -871,18 +2496,22 @@ it('keeps saving disabled while a new authorized building hash mapping is incomp
   await screen.findByRole('button', { name: 'Select New building' });
   expect(pendingKeys()).toEqual([createdKey]);
   expect(screen.getByText('Save outcome pending; listed details may be out of date.')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Edit details' }));
+  await openDetails();
   expect(saveBlocked()).toBe(true);
 });
 
 it('retains a completed details update when an earlier building creation completes', async () => {
   let finishCreate!: (result: ReturnType<typeof response>) => void;
+  let listRequests = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
     if (url === '/map/config')
       return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
     if (url === '/api/building-control/buildings' && options?.method === 'POST')
       return new Promise<ReturnType<typeof response>>(resolve => { finishCreate = resolve; });
-    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url === '/api/building-control/buildings') return response(200, listRequests++ === 0 ? [north] : [
+      { ...north, name: 'Updated Campus', detailsRevision: '2' },
+      { id: secondBuildingId, name: 'New building', latitude: null, longitude: null, detailsRevision: '1', role: 'owner' }
+    ]);
     if (options?.method === 'PUT')
       return response(200, { id: north.id, name: 'Updated Campus', latitude: 0, longitude: 0, detailsRevision: '2' });
     if (url.endsWith('/access')) return response(200, { role: 'editor' });
@@ -891,10 +2520,11 @@ it('retains a completed details update when an earlier building creation complet
   render(<Dashboard account={{ ...account, permissions: ['buildings:create'] }} />);
 
   await waitFor(() => expect((screen.getByRole('button', { name: 'Add building' }) as HTMLButtonElement).disabled).toBe(false));
+  await openAddBuildingForm();
   fireEvent.change(screen.getByLabelText('New building name'), { target: { value: 'New building' } });
   fireEvent.submit(screen.getByRole('form', { name: 'Add building' }));
   await waitFor(() => expect(finishCreate).toBeTypeOf('function'));
-  fireEvent.click(screen.getByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.change(screen.getByLabelText('Building name'), { target: { value: 'Updated Campus' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   await screen.findByText('Building details updated.');
@@ -933,7 +2563,7 @@ it('rechecks a revision conflict after an uncertain save and retries with the ch
     return response(200, []);
   }));
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   await screen.findByText(/may have been saved/i);
   fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
@@ -969,11 +2599,11 @@ it('reconciles an uncertain save using its original revision before allowing ano
     return response(200, []);
   }));
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   await screen.findByText(/may have been saved/i);
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
   await waitFor(() => expect((screen.getByRole('button', { name: 'Save details' }) as HTMLButtonElement).disabled).toBe(false));
   expect(reconcileBody).toEqual({ detailsRevision: '1' });
@@ -992,7 +2622,7 @@ it('keeps saving blocked when the checked details have no valid revision', async
     return response(200, []);
   }));
   render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   await screen.findByText(/may have been saved/i);
   fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
@@ -1016,17 +2646,43 @@ it('requires explicit MFA verification and retry when reconciliation is denied',
     if (url.endsWith('/access')) return response(200, { role: 'editor' });
     return response(200, []);
   }));
-  render(<Dashboard account={account} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  renderBoundDashboard();
+  await openDetails();
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   await screen.findByText(/may have been saved/i);
   fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
-  expect(await screen.findByRole('link', { name: 'Verify with multi-factor authentication' })).toBeTruthy();
-  expect((screen.getByRole('button', { name: 'Save details' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(await screen.findByRole('button', { name: 'Verify' })).toBeTruthy();
+  expect(saveBlocked()).toBe(true);
+  expect(checks).toBe(1);
+  await completeVerification();
+  await screen.findByRole('button', { name: 'Save details' });
   expect(checks).toBe(1);
   fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
   await waitFor(() => expect((screen.getByRole('button', { name: 'Save details' }) as HTMLButtonElement).disabled).toBe(false));
   expect(checks).toBe(2);
+});
+
+it('retains reconciliation verification and the pending marker when the editor is cancelled', async () => {
+  const key = addPending(attemptOne, '1');
+  let checks = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    if (url.endsWith('/details/reconcile')) {
+      checks++;
+      return response(403, { type: 'urn:devices:problem:mfa-required' });
+    }
+    return response(200, []);
+  }));
+  renderBoundDashboard();
+  await openDetails();
+  fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
+  await screen.findByRole('button', { name: 'Verify' });
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(screen.getByRole('button', { name: 'Verify' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Check current details' })).toBeTruthy();
+  expect(pendingKeys()).toEqual([key]);
+  expect(checks).toBe(1);
 });
 
 it('keeps the original draft revision when the building list refreshes during editing', async () => {
@@ -1049,14 +2705,16 @@ it('keeps the original draft revision when the building list refreshes during ed
     return response(200, []);
   }));
   render(<Dashboard account={{ ...account, permissions: ['buildings:create'] }} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.change(screen.getByLabelText('Building name'), { target: { value: 'My draft' } });
+  await openAddBuildingForm();
   fireEvent.change(screen.getByLabelText('New building name'), { target: { value: 'New building' } });
   fireEvent.submit(screen.getByRole('form', { name: 'Add building' }));
   await screen.findByText(/Building creation could not be confirmed/);
   fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
   await screen.findByRole('button', { name: 'Select Changed elsewhere' });
-  expect((screen.getByLabelText('Building name') as HTMLInputElement).value).toBe('My draft');
+  expect((await screen.findByLabelText('Building name') as HTMLInputElement).value).toBe('My draft');
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Save details' }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   await screen.findByText(/changed since you opened or checked/i);
   expect(sentRevision).toBe('1');
@@ -1085,10 +2743,11 @@ it('refreshes the whole catalog when creation completes during a list refresh', 
   }));
   render(<Dashboard account={{ ...account, permissions: ['buildings:create'] }} />);
   await waitFor(() => expect((screen.getByRole('button', { name: 'Add building' }) as HTMLButtonElement).disabled).toBe(false));
+  await openAddBuildingForm();
   fireEvent.change(screen.getByLabelText('New building name'), { target: { value: created.name } });
   fireEvent.submit(screen.getByRole('form', { name: 'Add building' }));
   await waitFor(() => expect(finishCreate).toBeTypeOf('function'));
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   await screen.findByText(/Building access changed/);
   fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
@@ -1123,10 +2782,11 @@ it('refreshes the whole catalog when details finish saving during a list refresh
     return response(200, []);
   }));
   render(<Dashboard account={{ ...account, permissions: ['buildings:create'] }} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Edit details' }));
+  await openDetails();
   fireEvent.change(screen.getByLabelText('Building name'), { target: { value: updated.name } });
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   await waitFor(() => expect(finishSave).toBeTypeOf('function'));
+  await openAddBuildingForm();
   fireEvent.change(screen.getByLabelText('New building name'), { target: { value: 'New building' } });
   fireEvent.submit(screen.getByRole('form', { name: 'Add building' }));
   await screen.findByText(/Building creation could not be confirmed/);
@@ -1149,15 +2809,96 @@ it('moves focus into details editing and restores it after cancel', async () => 
     return response(200, []);
   }));
   render(<Dashboard account={account} />);
-  const edit = await screen.findByRole('button', { name: 'Edit details' });
+  installDefaultCapability();
+  await openBuildingMore();
+  const edit = await findReadyEdit();
   edit.focus();
   fireEvent.click(edit);
-  expect(document.activeElement).toBe(screen.getByLabelText('Building name'));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Building name')));
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit details' }));
+  const more = screen.getByRole('button', { name: 'More actions for North Campus' });
+  expect(document.activeElement).toBe(more);
+  expect(more.getAttribute('aria-expanded')).toBe('true');
+  fireEvent.keyDown(more, { key: 'Escape' });
+  expect(more.getAttribute('aria-expanded')).toBe('false');
+  expect(document.activeElement).toBe(more);
 });
 
-it('returns focus to the visible map control after choosing list-only', async () => {
+it('returns focus to search and announces when a saved rename no longer matches the filter', async () => {
+  const updated = { id: north.id, name: 'West Campus', latitude: 0, longitude: 0, detailsRevision: '2' };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (options?.method === 'PUT') return response(200, updated);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+
+  const search = await screen.findByRole('searchbox', { name: 'Search buildings' });
+  fireEvent.change(search, { target: { value: 'North' } });
+  await openDetails();
+  fireEvent.change(screen.getByLabelText('Building name'), { target: { value: updated.name } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
+
+  expect(await screen.findByText('Building details updated.')).toBeTruthy();
+  expect(await screen.findByText(/selected building no longer matches the search/i)).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(search));
+  expect(screen.queryByRole('button', { name: 'Select West Campus' })).toBeNull();
+});
+
+it('waits for reconciled building names before restoring focus when the current name is filtered out', async () => {
+  const checked = { id: north.id, name: 'West Campus', latitude: 0, longitude: 0, detailsRevision: '2' };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (options?.method === 'PUT') return response(503);
+    if (url === `/api/building-control/buildings/${north.id}/details/reconcile`)
+      return response(200, checked);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+
+  const search = await screen.findByRole('searchbox', { name: 'Search buildings' });
+  fireEvent.change(search, { target: { value: 'North' } });
+  await openDetails();
+  fireEvent.change(screen.getByLabelText('Building name'), { target: { value: 'My draft' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
+  await screen.findByText(/may have been saved/i);
+  fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
+
+  expect(await screen.findByText('Current building details loaded. Review them before saving.')).toBeTruthy();
+  expect(await screen.findByText(/selected building no longer matches the search/i)).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(search));
+  expect(screen.queryByRole('form', { name: 'Edit building details: North Campus' })).toBeNull();
+});
+
+it('keeps a reconciled building selected when the search matches its ID', async () => {
+  const checked = { id: north.id, name: 'West Campus', latitude: 0, longitude: 0, detailsRevision: '2' };
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === '/map/config') return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (options?.method === 'PUT') return response(503);
+    if (url === `/api/building-control/buildings/${north.id}/details/reconcile`) return response(200, checked);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+  fireEvent.change(await screen.findByRole('searchbox', { name: 'Search buildings' }), { target: { value: north.id } });
+  await openDetails();
+  fireEvent.change(screen.getByLabelText('Building name'), { target: { value: 'My draft' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
+  await screen.findByText(/may have been saved/i);
+  fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
+  await screen.findByText('Current building details loaded. Review them before saving.');
+  expect(screen.getByRole('button', { name: 'Select West Campus' }).getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByRole('form', { name: 'Edit building details: West Campus' })).toBeTruthy();
+});
+
+it('confirms list-only and returns focus to the nearby reload control on mobile', async () => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 760px)' }));
   vi.stubGlobal('fetch', vi.fn(async () => response(200, {
     ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png'
@@ -1165,14 +2906,17 @@ it('returns focus to the visible map control after choosing list-only', async ()
   render(<BuildingMap buildings={[north]} selectedId={null} onSelectionChange={vi.fn()}
     renderBuildingActions={actions} />);
   await screen.findByText('tiles.example.test');
-  fireEvent.click(screen.getByRole('button', { name: 'Show map' }));
   const listOnly = screen.getByRole('button', { name: 'Continue with list only' });
   listOnly.focus();
   fireEvent.click(listOnly);
-  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show map' }));
+  expect(screen.getByText(/map is not loaded/i)).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Load map imagery' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Load map imagery' }));
+  expect(screen.getByRole('button', { name: 'Hide map' }).getAttribute('aria-expanded')).toBe('true');
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Continue with list only' }));
 });
 
-it('focuses map options after choosing list-only on desktop', async () => {
+it('focuses the reload control after choosing list-only on desktop', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
   vi.stubGlobal('fetch', vi.fn(async () => response(200, {
     ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png'
@@ -1180,8 +2924,10 @@ it('focuses map options after choosing list-only on desktop', async () => {
   render(<BuildingMap buildings={[north]} selectedId={null} onSelectionChange={vi.fn()}
     renderBuildingActions={actions} />);
   await screen.findByText('tiles.example.test');
-  fireEvent.click(screen.getByRole('button', { name: 'Continue with list only' }));
-  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Review map options' }));
+  const listOnly = screen.getByRole('button', { name: 'Continue with list only' });
+  listOnly.focus();
+  fireEvent.click(listOnly);
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Load map imagery' }));
 });
 
 it('keeps site navigation available to viewers without showing editor actions', async () => {
@@ -1199,6 +2945,25 @@ it('keeps site navigation available to viewers without showing editor actions', 
   expect(screen.getByRole('link', { name: 'Lighting Instrumentation' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Edit details' })).toBeNull();
   expect(screen.queryByRole('link', { name: 'Edit design' })).toBeNull();
+  await openBuildingMore();
+  expect(screen.queryByRole('link', { name: 'Manage access' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Leave building' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Edit details' })).toBeNull();
+});
+
+it.each(['viewer', 'operator', 'editor'])('links a %s membership to central Building access', async role => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) =>
+    url === '/api/building-control/buildings' ? response(200, [{ ...north, role }]) : response(200, [])));
+  uninstallNavigation = installNavigation();
+  render(<Dashboard account={account} />);
+  await openBuildingMore();
+  const access = screen.getByRole('link', { name: 'Building access' });
+  expect(access.getAttribute('href')).toBe(`/people?buildingId=${buildingId}`);
+  expect(screen.queryByRole('link', { name: 'Manage access' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Leave building' })).toBeNull();
+  fireEvent.click(access);
+  expect(window.location.pathname).toBe('/people');
+  expect(window.location.search).toBe(`?buildingId=${buildingId}`);
 });
 
 it('validates creation coordinates locally and sends a complete optional pair', async () => {
@@ -1212,17 +2977,25 @@ it('validates creation coordinates locally and sends a complete optional pair', 
         id: secondBuildingId, name: 'New building', latitude: 0, longitude: 0, detailsRevision: '1'
       });
     }
-    if (url === '/api/building-control/buildings') return response(200, []);
+    if (url === '/api/building-control/buildings') return response(200, createBody === undefined ? [] : [{
+      id: secondBuildingId, name: 'New building', latitude: 0, longitude: 0, detailsRevision: '1', role: 'owner', floorCount: 2
+    }]);
     if (url.endsWith('/access')) return response(200, { role: 'owner' });
     return response(200, []);
   });
   vi.stubGlobal('fetch', fetcher);
   render(<Dashboard account={{ ...account, permissions: ['buildings:create'] }} />);
   await screen.findByRole('button', { name: 'Add building' });
+  await openAddBuildingForm();
   fireEvent.change(screen.getByLabelText('New building name'), { target: { value: 'New building' } });
   fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '0' } });
+  const location = screen.getByRole('group', { name: 'Optional location' });
+  expect(location.contains(screen.getByLabelText('Latitude'))).toBe(true);
+  expect(location.contains(screen.getByLabelText('Longitude'))).toBe(true);
   fireEvent.submit(screen.getByRole('form', { name: 'Add building' }));
   expect(await screen.findByText('Enter both latitude and longitude, or leave both empty.')).toBeTruthy();
+  expect(screen.getByLabelText('Latitude').getAttribute('aria-describedby')).toContain('create-validation-error');
+  expect(screen.getByLabelText('Longitude').getAttribute('aria-describedby')).toContain('create-validation-error');
   expect(createBody).toBeUndefined();
 
   fireEvent.change(screen.getByLabelText('Longitude'), { target: { value: '0' } });
@@ -1230,6 +3003,116 @@ it('validates creation coordinates locally and sends a complete optional pair', 
   await screen.findByRole('button', { name: 'Select New building' });
   expect(createBody).toEqual({ name: 'New building', latitude: 0, longitude: 0 });
   expect(screen.queryByText('Location not set')).toBeNull();
+});
+
+it('retains a details draft when the selected building is chosen again and associates coordinate errors', async () => {
+  uninstallNavigation = installNavigation();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+  await openDetails();
+  fireEvent.change(screen.getByLabelText('Building name'), { target: { value: 'Draft name' } });
+  fireEvent.change(screen.getByLabelText('Longitude'), { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Select North Campus' }));
+  expect((screen.getByLabelText('Building name') as HTMLInputElement).value).toBe('Draft name');
+  fireEvent.submit(screen.getByRole('form', { name: 'Edit building details: North Campus' }));
+  expect(await screen.findByText('Enter both latitude and longitude, or leave both empty.')).toBeTruthy();
+  expect(screen.getByLabelText('Latitude').getAttribute('aria-describedby')).toContain('edit-validation-error');
+  expect(screen.getByLabelText('Longitude').getAttribute('aria-describedby')).toContain('edit-validation-error');
+});
+
+it('opens the separate add-building form only for authorized callers and restores focus on cancel', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  const { unmount } = render(<Dashboard account={account} />);
+  expect(screen.queryByRole('button', { name: 'Add building' })).toBeNull();
+  unmount();
+
+  render(<Dashboard account={{ ...account, permissions: ['buildings:create'] }} />);
+  const trigger = await screen.findByRole('button', { name: 'Add building' });
+  await waitFor(() => expect((trigger as HTMLButtonElement).disabled).toBe(false));
+  expect(screen.queryByRole('form', { name: 'Add building' })).toBeNull();
+  fireEvent.click(trigger);
+  const form = await screen.findByRole('form', { name: 'Add building' });
+  expect(form).toBeTruthy();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('New building name')));
+  fireEvent.keyDown(form, { key: 'Escape' });
+  expect(screen.queryByRole('form', { name: 'Add building' })).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
+
+  await openAddBuildingForm();
+  const reopenedForm = await screen.findByRole('form', { name: 'Add building' });
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByRole('form', { name: 'Add building' })).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
+  expect(reopenedForm).toBeTruthy();
+});
+
+it('keeps the add-building form open when Escape is pressed during creation', async () => {
+  let finishCreate!: (result: ReturnType<typeof response>) => void;
+  let listRequests = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings' && options?.method === 'POST')
+      return new Promise<ReturnType<typeof response>>(resolve => { finishCreate = resolve; });
+    if (url === '/api/building-control/buildings') return response(200, listRequests++ === 0 ? [north] : [
+      north, { id: secondBuildingId, name: 'New building', latitude: null, longitude: null, detailsRevision: '1', role: 'owner' }
+    ]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={{ ...account, permissions: ['buildings:create'] }} />);
+  await openAddBuildingForm();
+  fireEvent.change(screen.getByLabelText('New building name'), { target: { value: 'New building' } });
+  const form = screen.getByRole('form', { name: 'Add building' });
+  fireEvent.submit(form);
+  await waitFor(() => expect(finishCreate).toBeTypeOf('function'));
+  fireEvent.keyDown(form, { key: 'Escape' });
+  expect(screen.getByRole('form', { name: 'Add building' })).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true);
+
+  await act(async () => finishCreate(response(201, {
+    id: secondBuildingId, name: 'New building', latitude: null, longitude: null, detailsRevision: '1'
+  })));
+  await screen.findByRole('button', { name: 'Select New building' });
+  expect(screen.queryByRole('form', { name: 'Add building' })).toBeNull();
+});
+
+it('respects explicit cleared selection and preserves invalid building recovery', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+
+  window.history.replaceState({}, '', '/?buildingSelection=none');
+  const { unmount } = render(<Dashboard account={account} />);
+  const building = await screen.findByRole('button', { name: 'Select North Campus' });
+  expect(building.getAttribute('aria-pressed')).toBe('false');
+  expect(screen.queryByText('Selected: North Campus')).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Building Control' })).toBeNull();
+  unmount();
+
+  window.history.replaceState({}, '', '/?buildingId=not-a-building&buildingSelection=none');
+  render(<Dashboard account={account} />);
+  expect(await screen.findByText(/selected building is unavailable/i)).toBeTruthy();
+  const recovered = await screen.findByRole('button', { name: 'Select North Campus' });
+  expect(recovered.getAttribute('aria-pressed')).toBe('false');
+  fireEvent.click(recovered);
+  await waitFor(() => expect(recovered.getAttribute('aria-pressed')).toBe('true'));
+  expect(screen.getByRole('link', { name: 'Building Control' }).getAttribute('href'))
+    .toBe(`/building-control/?buildingId=${north.id}`);
 });
 
 it('rejects unsafe tile config schemes and exposes the configured host', () => {

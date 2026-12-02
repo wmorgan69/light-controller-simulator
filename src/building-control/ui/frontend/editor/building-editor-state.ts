@@ -341,7 +341,10 @@ export class EditorSession {
           this.pendingSaves.remove(item.key);
         result = current;
       }
-      if (result) return result;
+      if (result) {
+        this.pendingSaves.removeLegacyFenced(this.requireRevision(result));
+        return result;
+      }
       const current = parseEditorState(await this.request('', 'GET', undefined, signal));
       if (signal.aborted) throw signal.reason;
       this.ensureCurrent(version);
@@ -351,7 +354,15 @@ export class EditorSession {
 
   async open(): Promise<void> {
     const version = this.requestVersion;
-    const result = await this.reconciledState(version);
+    const { result, pending } = await this.withPendingLock(version, async signal => {
+      this.pendingSaves.adoptLegacy();
+      const current = parseEditorState(await this.request('', 'GET', undefined, signal));
+      if (signal.aborted) throw signal.reason;
+      this.ensureCurrent(version);
+      const pendingSaves = this.pendingSaves.list();
+      if (!this.pendingSaves.initialized()) this.pendingSaves.initialize();
+      return { result: current, pending: pendingSaves };
+    });
     this.ensureCurrent(version);
     this.editRevision = this.requireRevision(result);
     this.saved = copy(result.design);
@@ -361,6 +372,11 @@ export class EditorSession {
     this.activationStatus = result.activationStatus;
     this.activeDesign = copy(result.activeDesign);
     this.cleanup = copy(result.cleanup);
+    if (pending.length) {
+      this.conflict = true;
+      this.saveUncertain = true;
+      this.uncertainRevision = Math.min(...pending.map(item => item.expectedRevision));
+    }
     this.changed();
   }
 

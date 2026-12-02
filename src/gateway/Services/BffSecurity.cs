@@ -73,6 +73,7 @@ public static class BffCookieConfiguration
         options.Cookie.HttpOnly = true;
         options.Cookie.SameSite = SameSiteMode.Lax;
         options.Cookie.Path = "/";
+        options.CookieManager = new FencedSessionCookieManager(new ChunkingCookieManager());
     }
 
     public static void ConfigureOpenIdConnectCookies(
@@ -103,18 +104,61 @@ public sealed class Auth0OidcEvents(
 {
     private const string FailureKindItem = "devices.signin.failure.kind";
     private const string RefreshedTokensItem = "devices.signin.refreshed.tokens";
+    public const string PreviousSessionItem = "devices.signin.previous.session";
+    internal const string PreviousAccountItem = "devices.signin.previous.account";
+    internal const string PreviousSubjectItem = "devices.signin.previous.subject";
+    private const string BoundStateItem = "devices.signin.bound";
 
-    public override Task RedirectToIdentityProvider(RedirectContext context)
+    public override async Task RedirectToIdentityProvider(RedirectContext context)
     {
+        var browser = BrowserSignIn.ReadBrowser(context.HttpContext) ??
+            context.HttpContext.Items[BrowserSignIn.BrowserItem] as string ??
+            throw new InvalidOperationException("The browser sign-in cookie must be established before authorization.");
+        var generation = BrowserSignIn.NewId();
+        context.Properties.Items[BrowserSignIn.BrowserItem] = browser;
+        context.Properties.Items[BrowserSignIn.GenerationItem] = generation;
+        context.Properties.Items.Remove(PreviousSessionItem);
+        context.Properties.Items.Remove(PreviousAccountItem);
+        context.Properties.Items.Remove(PreviousSubjectItem);
+        context.Properties.Items.Remove(BrowserSignIn.RecoverySessionItem);
+        context.Properties.Items[BoundStateItem] = "1";
+        if (context.HttpContext.User.Identity?.IsAuthenticated == true &&
+            context.HttpContext.User.FindFirst(PostgresTicketStore.SessionKeyClaimType)?.Value is { } key)
+        {
+            context.Properties.Items[PreviousSessionItem] = key;
+            context.Properties.Items[PreviousAccountItem] =
+                context.HttpContext.User.FindFirst("user_account_id")?.Value;
+            context.Properties.Items[PreviousSubjectItem] =
+                context.HttpContext.User.FindFirst("sub")?.Value;
+        }
         context.ProtocolMessage.SetParameter(
             "audience",
             configuration["Security:Audience"]
                 ?? throw new InvalidOperationException("Security:Audience must be configured."));
-        return Task.CompletedTask;
+        if (context.Properties.Parameters.TryGetValue("acr_values", out var acr) &&
+            acr is string acrValues)
+            context.ProtocolMessage.AcrValues = acrValues;
+        try
+        {
+            await context.HttpContext.RequestServices.GetRequiredService<IBrowserSignInStore>().BeginAsync(
+                browser, generation, new AuthenticationTicket(context.HttpContext.User, context.Properties, context.Scheme.Name),
+                context.HttpContext.RequestAborted);
+        }
+        catch (BrowserFlowCapacityException)
+        {
+            context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+            context.HandleResponse();
+        }
     }
 
     public override async Task TokenValidated(TokenValidatedContext context)
     {
+        if (context.Properties!.Items.TryGetValue(PreviousSubjectItem, out var previousSubject) &&
+            !string.Equals(previousSubject, context.Principal?.FindFirst("sub")?.Value, StringComparison.Ordinal))
+        {
+            context.Fail("Verification must use the existing account.");
+            return;
+        }
         var accessToken = context.TokenEndpointResponse?.AccessToken;
         if (string.IsNullOrWhiteSpace(accessToken))
         {
@@ -128,6 +172,12 @@ public sealed class Auth0OidcEvents(
             if (account is null || !MatchesIdentity(account, context.Principal))
             {
                 context.Fail("The account synchronization response was invalid.");
+                return;
+            }
+            if (context.Properties.Items.TryGetValue(PreviousAccountItem, out var previousAccount) &&
+                (!Guid.TryParse(previousAccount, out var previousId) || previousId != account.UserId))
+            {
+                context.Fail("Verification must use the existing account.");
                 return;
             }
 
@@ -190,8 +240,19 @@ public sealed class Auth0OidcEvents(
         }
     }
 
-    public override Task TicketReceived(TicketReceivedContext context)
+    public override async Task TicketReceived(TicketReceivedContext context)
     {
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers["Referrer-Policy"] = "no-referrer";
+        if (!context.Properties!.Items.TryGetValue(BrowserSignIn.BrowserItem, out var browser) ||
+            !HostedMfaPopup.IsRequestId(browser) ||
+            !context.Properties.Items.TryGetValue(BrowserSignIn.GenerationItem, out var generation) ||
+            !HostedMfaPopup.IsRequestId(generation) ||
+            !IsValidReplacement(context.Properties!, context.Principal!, null))
+        {
+            context.Fail("The browser session changed. Start sign-in again.");
+            return;
+        }
         if (context.HttpContext.Items[RefreshedTokensItem] is SignInRefreshResponse refreshed)
         {
             var properties = context.Properties!;
@@ -206,7 +267,51 @@ public sealed class Auth0OidcEvents(
                 Value = pair.Value
             }));
         }
-        return Task.CompletedTask;
+        var ticket = new AuthenticationTicket(context.Principal!, context.Properties!, context.Scheme.Name);
+        var store = context.HttpContext.RequestServices.GetRequiredService<IBrowserSignInStore>();
+        ticket.Properties.RedirectUri = OpenRedirectProtection.TryGetLocalReturnUrl(context.ReturnUri, out var returnUrl)
+            ? returnUrl : "/";
+        if (!await store.StageAsync(browser!, generation!, ticket, context.HttpContext.RequestAborted))
+        {
+            context.Fail("The browser sign-in changed. Start sign-in again.");
+            return;
+        }
+        if (HostedMfaPopup.IsPopup(context.Properties))
+        {
+            await HostedMfaPopup.CompleteAsync(context.HttpContext, context.Properties, completed: true);
+            context.HandleResponse();
+            return;
+        }
+        // A same-origin navigation restores Lax cookies before checking the actual browser session.
+        context.Response.Redirect(QueryHelpers.AddQueryString("/auth/complete", "flow", generation!));
+        context.HandleResponse();
+    }
+
+    public static bool IsValidReplacement(
+        AuthenticationProperties properties, ClaimsPrincipal incoming, ClaimsPrincipal? current)
+    {
+        if (!properties.Items.TryGetValue(BoundStateItem, out var bound) || bound != "1")
+            return false;
+        var hasPredecessor = properties.Items.TryGetValue(PreviousSessionItem, out var previousKey);
+        var currentKey = current?.FindFirst(PostgresTicketStore.SessionKeyClaimType)?.Value;
+        var recovery = properties.Items.TryGetValue(BrowserSignIn.RecoverySessionItem, out var recoveryValue) &&
+            recoveryValue == "1";
+        if (!hasPredecessor)
+            return current?.Identity?.IsAuthenticated != true &&
+                !properties.Items.ContainsKey(HostedMfaPopup.RequestItem);
+        if (string.IsNullOrWhiteSpace(previousKey) ||
+            !properties.Items.TryGetValue(PreviousAccountItem, out var account) ||
+            !Guid.TryParse(account, out var accountId) || accountId == Guid.Empty ||
+            !properties.Items.TryGetValue(PreviousSubjectItem, out var subject) ||
+            string.IsNullOrWhiteSpace(subject) ||
+            account != incoming.FindFirst("user_account_id")?.Value ||
+            subject != incoming.FindFirst("sub")?.Value)
+            return false;
+        if (current is null) return true;
+        if (current.Identity?.IsAuthenticated != true) return recovery;
+        return currentKey == previousKey &&
+            account == current.FindFirst("user_account_id")?.Value &&
+            subject == current.FindFirst("sub")?.Value;
     }
 
     private async Task<AccountSyncResponse?> SyncAsync(TokenValidatedContext context, string accessToken)
@@ -236,8 +341,20 @@ public sealed class Auth0OidcEvents(
         !string.IsNullOrWhiteSpace(account.Subject) &&
         string.Equals(account.Subject, principal?.FindFirst("sub")?.Value, StringComparison.Ordinal);
 
-    public override Task RemoteFailure(RemoteFailureContext context)
+    public override async Task RemoteFailure(RemoteFailureContext context)
     {
+        if (HostedMfaPopup.IsPopup(context.Properties))
+        {
+            if (context.Properties!.Items.TryGetValue(BrowserSignIn.BrowserItem, out var browser) &&
+                HostedMfaPopup.IsRequestId(browser) &&
+                context.Properties.Items.TryGetValue(BrowserSignIn.GenerationItem, out var generation) &&
+                HostedMfaPopup.IsRequestId(generation))
+                await context.HttpContext.RequestServices.GetRequiredService<IBrowserSignInStore>().FailAsync(
+                    browser!, generation!, context.HttpContext.RequestAborted);
+            await HostedMfaPopup.CompleteAsync(context.HttpContext, context.Properties!, completed: false);
+            context.HandleResponse();
+            return;
+        }
         var denied = string.Equals(
                 context.HttpContext.Request.Query["error"].ToString(),
                 "access_denied",
@@ -249,7 +366,6 @@ public sealed class Auth0OidcEvents(
         context.Response.Redirect(SignInFailureRedirect.Build(
             denied, context.Properties?.RedirectUri));
         context.HandleResponse();
-        return Task.CompletedTask;
     }
 
     private sealed record AccountSyncResponse(
@@ -372,12 +488,26 @@ public sealed class TokenRefreshService(
         [property: JsonPropertyName("expires_in")] int ExpiresIn);
 }
 
-public sealed class BffCookieEvents(ITokenRefreshService refresh) : CookieAuthenticationEvents
+public sealed class BffCookieEvents(ITokenRefreshService refresh, IBrowserSignInStore? browserSessions = null) : CookieAuthenticationEvents
 {
     public override async Task ValidatePrincipal(CookieValidatePrincipalContext context)
     {
+        if (!SpaSessionBinding.EnsureExpectedSession(context.Principal))
+        {
+            context.RejectPrincipal();
+            return;
+        }
+
         var sessionKey = context.Principal?.FindFirst(PostgresTicketStore.SessionKeyClaimType)?.Value;
         if (string.IsNullOrWhiteSpace(sessionKey))
+        {
+            context.RejectPrincipal();
+            return;
+        }
+        if (!context.Properties.Items.TryGetValue(BrowserSignIn.BrowserItem, out var browser) ||
+            !HostedMfaPopup.IsRequestId(browser) ||
+            BrowserSignIn.ReadBrowser(context.HttpContext) != browser || browserSessions is null ||
+            !await browserSessions.IsCurrentAsync(browser!, sessionKey, context.HttpContext.RequestAborted))
         {
             context.RejectPrincipal();
             return;
@@ -385,6 +515,14 @@ public sealed class BffCookieEvents(ITokenRefreshService refresh) : CookieAuthen
         if (!await refresh.RefreshIfNeededAsync(
                 sessionKey, context.Properties, context.HttpContext.RequestAborted))
         {
+            if (!Guid.TryParse(
+                    context.Principal?.FindFirst(BrowserSignIn.FamilyClaimType)?.Value, out var family))
+            {
+                context.RejectPrincipal();
+                return;
+            }
+            await browserSessions.RevokeFailedRefreshAsync(
+                browser!, sessionKey, family, context.HttpContext.RequestAborted);
             context.RejectPrincipal();
             return;
         }
@@ -394,7 +532,13 @@ public sealed class BffCookieEvents(ITokenRefreshService refresh) : CookieAuthen
     public override Task RedirectToLogin(RedirectContext<CookieAuthenticationOptions> context)
     {
         if (context.Request.Path.StartsWithSegments("/api") ||
-            context.Request.Path.StartsWithSegments("/auth/logout"))
+            SpaSessionBinding.IsLogoutPath(context.Request.Path) ||
+            string.Equals(context.Request.Path.Value?.TrimEnd('/'),
+                "/auth/mfa/popup", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(context.Request.Path.Value?.TrimEnd('/'),
+                "/auth/mfa/popup/status", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(context.Request.Path.Value?.TrimEnd('/'),
+                "/auth/session-context", StringComparison.OrdinalIgnoreCase))
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             return Task.CompletedTask;

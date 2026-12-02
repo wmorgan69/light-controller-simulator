@@ -37,6 +37,40 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function stubEmptyTelemetry(): void {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+    status: 200,
+    ok: true,
+    json: async () => url === apiPath('/api/status')
+      ? { mqttConnected: true, httpAvailable: true, lastMqttConnectedAt: null, message: '' }
+      : []
+  })));
+}
+
+it('keeps the instrumentation product header and page title in standalone mode', async () => {
+  stubEmptyTelemetry();
+  render(<Dashboard showLegacyAccountNavigation={false} />);
+
+  await screen.findByText('Waiting for simulator telemetry');
+  expect(screen.getByRole('banner')).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Lighting instrumentation home' }).getAttribute('href'))
+    .toBe(`/instrumentation/?buildingId=${buildingId}`);
+  expect(screen.getByRole('heading', { name: 'Lighting overview', level: 1 })).toBeTruthy();
+});
+
+it('uses the building-site heading hierarchy and keeps status visible when embedded', async () => {
+  stubEmptyTelemetry();
+  render(<Dashboard embedded showLegacyAccountNavigation={false} />);
+
+  await screen.findByText('Waiting for simulator telemetry');
+  expect(screen.queryByRole('banner')).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Lighting instrumentation home' })).toBeNull();
+  expect(screen.queryByRole('heading', { name: 'Lighting overview', level: 1 })).toBeNull();
+  expect(screen.getByRole('heading', { name: 'Lighting overview', level: 2 })).toBeTruthy();
+  expect(screen.getByRole('status').textContent).toBe('Waiting for simulator telemetry');
+  expect(screen.getByText('Updates automatically')).toBeTruthy();
+});
+
 it('pauses telemetry polling during an account recheck and resumes after recovery', async () => {
   let release!: (response: FetchResponseFixture) => void;
   let accountChecks = 0;
@@ -205,8 +239,9 @@ it('marks cached telemetry as last observed when both transports fail and recove
   })));
   render(<Dashboard />);
   await screen.findByText('Last observed: Healthy');
-  expect(screen.getByRole('link', { name: 'Lighting instrumentation home' }).getAttribute('href')).toBe('.');
-  expect(screen.getByRole('link', { name: 'All applications' }).getAttribute('href')).toBe('/');
+  expect(screen.getByRole('link', { name: 'Lighting instrumentation home' }).getAttribute('href'))
+    .toBe(`/instrumentation/?buildingId=${buildingId}`);
+  expect(screen.getByRole('link', { name: 'Buildings' }).getAttribute('href')).toBe('/');
   expect(screen.getByRole('status').textContent).toBe('Live telemetry unavailable');
   expect(screen.getByRole('status').classList.contains('is-connected')).toBe(false);
   expect(screen.getByText('Last observed online')).toBeTruthy();

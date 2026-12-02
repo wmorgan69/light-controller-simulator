@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1440" viewBox="0 0 1440 1440" role="img" aria-labelledby="title desc">
+  <title id="title">Option B: compact workspace heading</title>
+  <desc id="desc">Proposed Building Control and Lighting Instrumentation desktop views plus a mobile Control example. The main heading combines building name and current view, with a Switch view menu instead of persistent tabs.</desc>
+  <rect width="1440" height="1440" fill="#eaf0f6"/>
+  <g font-family="Segoe UI, sans-serif">
+    <text x="44" y="52" fill="#17243a" font-size="26" font-weight="700">B · Compact workspace</text>
+    <text x="44" y="80" fill="#52657d" font-size="15">One header · building and view together · Switch view menu</text>
+    <!-- Control -->
+    <rect x="44" y="106" width="1352" height="485" rx="14" fill="#f3f6fa" stroke="#d3dfeb"/>
+    <path d="M58 106h1324a14 14 0 0 1 14 14v46H44v-46a14 14 0 0 1 14-14z" fill="#fff"/>
+    <text x="72" y="143" fill="#17243a" font-size="16" font-weight="700">Building systems</text><text x="245" y="143" fill="#1759b1" font-size="14">Buildings</text>
+    <rect x="1266" y="115" width="104" height="42" rx="8" fill="#fff" stroke="#cbd8e6"/><text x="1283" y="141" fill="#17243a" font-size="14">Account ▾</text>
+    <text x="76" y="205" fill="#1759b1" font-size="14">← All buildings</text>
+    <text x="76" y="250" fill="#17243a" font-size="26" font-weight="700">North Campus</text><text x="269" y="250" fill="#8a9bae" font-size="26">/</text><text x="290" y="250" fill="#17243a" font-size="26" font-weight="700">Building Control</text>
+    <text x="76" y="280" fill="#52657d" font-size="14">Simulated connection · MQTT connected</text>
+    <rect x="1039" y="218" width="148" height="44" rx="8" fill="#fff" stroke="#9eafbf"/><text x="1060" y="246" fill="#1759b1" font-size="14" font-weight="700">Edit design</text>
+    <rect x="1200" y="218" width="170" height="44" rx="8" fill="#fff" stroke="#9eafbf"/><text x="1221" y="246" fill="#1759b1" font-size="14" font-weight="700">Switch view  ▾</text>
+    <rect x="76" y="303" width="226" height="250" rx="10" fill="#fff" stroke="#dbe5ef"/><text x="92" y="330" fill="#17243a" font-size="15" font-weight="700">Floors &amp; scenarios</text>
+    <rect x="92" y="346" width="194" height="42" rx="7" fill="#eaf3ff" stroke="#9fc1eb"/><text x="106" y="373" fill="#1759b1" font-size="13" font-weight="700">All floors</text>
+    <g fill="#52657d" font-size="13"><text x="106" y="417">Floor 4 · Healthy</text><text x="106" y="447">Floor 3 · Healthy</text><text x="106" y="477">Floor 2 · Healthy</text><text x="106" y="507">Floor 1 · Healthy</text></g>
+    <rect x="322" y="303" width="1048" height="250" rx="10" fill="#111827"/>
+    <g transform="translate(650 343)" stroke="#97abc1" stroke-width="2"><path d="M0 65l180-48 200 59-180 56z" fill="#5b708d"/><path d="M0 65v36l200 66v-35z" fill="#43536e"/><path d="M200 132l180-56v35l-180 56z" fill="#35445c"/><path d="M32 44l148-38 169 50-150 46z" fill="#7e8faa"/><path d="M32 44v20l167 51v-13z" fill="#536681"/></g>
+    <text x="343" y="331" fill="#e2e8f0" font-size="13">3D scene · sample</text>
+    <!-- Instrumentation -->
+    <rect x="44" y="615" width="1352" height="439" rx="14" fill="#f3f6fa" stroke="#d3dfeb"/>
+    <path d="M58 615h1324a14 14 0 0 1 14 14v46H44v-46a14 14 0 0 1 14-14z" fill="#fff"/>
+    <text x="72" y="652" fill="#17243a" font-size="16" font-weight="700">Building systems</text><text x="245" y="652" fill="#1759b1" font-size="14">Buildings</text>
+    <rect x="1266" y="624" width="104" height="42" rx="8" fill="#fff" stroke="#cbd8e6"/><text x="1283" y="650" fill="#17243a" font-size="14">Account ▾</text>
+    <text x="76" y="714" fill="#1759b1" font-size="14">← All buildings</text>
+    <text x="76" y="759" fill="#17243a" font-size="26" font-weight="700">North Campus</text><text x="269" y="759" fill="#8a9bae" font-size="26">/</text><text x="290" y="759" fill="#17243a" font-size="26" font-weight="700">Lighting Instrumentation</text>
+    <text x="76" y="789" fill="#52657d" font-size="14">Live monitoring · Updates automatically</text>
+    <rect x="1200" y="727" width="170" height="44" rx="8" fill="#fff" stroke="#9eafbf"/><text x="1221" y="755" fill="#1759b1" font-size="14" font-weight="700">Switch view  ▾</text>
+    <g fill="#fff" stroke="#dbe5ef"><rect x="76" y="819" width="300" height="109" rx="10"/><rect x="389" y="819" width="300" height="109" rx="10"/><rect x="702" y="819" width="300" height="109" rx="10"/><rect x="1015" y="819" width="355" height="109" rx="10"/></g>
+    <g fill="#52657d" font-size="13"><text x="95" y="848">Controllers online</text><text x="408" y="848">Active faults</text><text x="721" y="848">Lights on</text><text x="1034" y="848">Occupied rooms</text></g>
+    <g fill="#17243a" font-size="25" font-weight="700"><text x="95" y="888">4</text><text x="408" y="888">0</text><text x="721" y="888">6</text><text x="1034" y="888">1</text></g>
+    <text x="76" y="979" fill="#52657d" font-size="14">Illustrative values · telemetry and error states remain available</text>
+    <!-- Mobile -->
+    <text x="44" y="1102" fill="#17243a" font-size="18" font-weight="700">Mobile · heading wraps naturally</text>
+    <rect x="44" y="1120" width="390" height="275" rx="14" fill="#f3f6fa" stroke="#d3dfeb"/>
+    <path d="M58 1120h362a14 14 0 0 1 14 14v41H44v-41a14 14 0 0 1 14-14z" fill="#fff"/>
+    <text x="60" y="1153" fill="#17243a" font-size="13" font-weight="700">Building systems</text><text x="223" y="1153" fill="#1759b1" font-size="13">Buildings</text><text x="322" y="1153" fill="#17243a" font-size="13">Account ▾</text>
+    <text x="60" y="1205" fill="#17243a" font-size="20" font-weight="700">North Campus</text><text x="60" y="1231" fill="#17243a" font-size="18" font-weight="700">Building Control</text>
+    <text x="60" y="1250" fill="#52657d" font-size="13">Simulated · MQTT connected</text>
+    <rect x="60" y="1261" width="166" height="44" rx="7" fill="#fff" stroke="#9eafbf"/><text x="86" y="1289" fill="#1759b1" font-size="13" font-weight="700">Edit design</text>
+    <rect x="238" y="1261" width="180" height="44" rx="7" fill="#fff" stroke="#9eafbf"/><text x="257" y="1289" fill="#1759b1" font-size="13" font-weight="700">Switch view ▾</text>
+    <rect x="60" y="1317" width="358" height="56" rx="8" fill="#111827"/><text x="76" y="1351" fill="#e2e8f0" font-size="13">3D scene and floor controls continue below</text>
+    <text x="482" y="1170" fill="#17243a" font-size="18" font-weight="700">Why this works</text>
+    <text x="482" y="1203" fill="#52657d" font-size="15">Building and current view are clearly paired in the main heading.</text>
+    <text x="482" y="1232" fill="#52657d" font-size="15">Dashboard buttons open sites directly; the menu offers a quick switch.</text>
+    <text x="482" y="1261" fill="#52657d" font-size="15">The menu requires one extra click but leaves the header uncluttered.</text>
+    <text x="44" y="1420" fill="#52657d" font-size="12">DESIGN CONCEPT · Fictional building and status · Not implemented</text>
+  </g>
+</svg>

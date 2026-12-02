@@ -1,0 +1,118 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+    app.kubernetes.io/name: nginx
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: nginx
+  ports:
+    - name: http
+      port: 5080
+      targetPort: 5080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+    app.kubernetes.io/name: nginx
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: nginx
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: devices-kubernetes
+        app.kubernetes.io/part-of: devices-kubernetes
+        app.kubernetes.io/name: nginx
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nginx
+          image: devices-k8s/proxy:placeholder
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 5080
+          env:
+            - name: DEV_CONTROL_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: devices-settings
+                  key: DEV_CONTROL_PORT
+            - name: DEV_GATEWAY_INGRESS_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: DEV_GATEWAY_INGRESS_SECRET
+            - name: NGINX_ENVSUBST_FILTER
+              value: ^(DEV_CONTROL_PORT|DEV_GATEWAY_INGRESS_SECRET)$
+          startupProbe:
+            tcpSocket:
+              port: 5080
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            tcpSocket:
+              port: 5080
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 5080
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: template
+              mountPath: /etc/nginx/templates/default.conf.template
+              subPath: default.conf.template
+              readOnly: true
+            - name: config
+              mountPath: /etc/nginx/conf.d
+            - name: cache
+              mountPath: /var/cache/nginx
+            - name: run
+              mountPath: /var/run
+      volumes:
+        - name: template
+          configMap:
+            name: nginx-template
+            defaultMode: 0444
+        - name: config
+          emptyDir:
+            medium: Memory
+        - name: cache
+          emptyDir:
+            medium: Memory
+        - name: run
+          emptyDir:
+            medium: Memory

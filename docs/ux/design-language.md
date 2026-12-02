@@ -15,7 +15,7 @@
 
 Use this baseline for new or changed interfaces in both applications. It defines shared design targets; it does **not** assert that existing screens already meet every target or require an immediate redesign. The application-specific guides describe what the current CSS actually implements.
 
-Preserve the simulator's dark, scene-focused presentation and instrumentation's light, dashboard-focused presentation. Use the same interaction and accessibility principles across both without forcing the same palette, font stack, or component geometry.
+Use light surrounding surfaces for the shell, Building Control and Instrumentation while retaining the simulator's dark, scene-focused viewport. Apply the same interaction and accessibility principles across the sites without forcing identical component geometry. The [Building Control workspace](building-control/main/design-language.md#proposed-shared-workspace) illustrates this direction.
 
 ## Foundations
 

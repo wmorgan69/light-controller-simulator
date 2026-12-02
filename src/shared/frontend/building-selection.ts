@@ -1,3 +1,5 @@
+import { navigate, navigationEvent } from './navigation.js';
+
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const selectionChangedEvent = 'devices:building-selection-changed';
 export const buildingUnavailableEvent = 'devices:building-unavailable';
@@ -17,35 +19,42 @@ export function selectedBuildingId(search = window.location.search): string | nu
 
 export function withBuildingSelection(path: string, buildingId: string): string {
   const url = new URL(path, window.location.origin);
+  url.searchParams.delete('buildingSelection');
   url.searchParams.set('buildingId', buildingId);
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
-export function setBuildingSelection(buildingId: string, mode: 'push' | 'replace' = 'push'): void {
+export function setBuildingSelection(buildingId: string, mode: 'push' | 'replace' = 'push'): boolean {
   if (!isBuildingId(buildingId)) throw new TypeError('A valid building ID is required.');
   const url = new URL(window.location.href);
   const normalized = buildingId.toLowerCase();
-  if (url.searchParams.get('buildingId')?.toLowerCase() === normalized) return;
+  if (url.searchParams.get('buildingId')?.toLowerCase() === normalized) return true;
   url.searchParams.set('buildingId', normalized);
+  url.searchParams.delete('buildingSelection');
+  url.searchParams.delete('editDesign');
   const stateUrl = `${url.pathname}${url.search}${url.hash}`;
-  if (mode === 'replace') window.history.replaceState(window.history.state, '', stateUrl);
-  else window.history.pushState(window.history.state, '', stateUrl);
+  if (!navigate(stateUrl, mode)) return false;
   window.dispatchEvent(new Event(selectionChangedEvent));
+  return true;
 }
 
-export function clearBuildingSelection(): void {
+export function clearBuildingSelection(): boolean {
   const url = new URL(window.location.href);
-  if (!url.searchParams.has('buildingId')) return;
+  if (!url.searchParams.has('buildingId') && url.searchParams.get('buildingSelection') === 'none') return true;
   url.searchParams.delete('buildingId');
-  window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+  url.searchParams.set('buildingSelection', 'none');
+  if (!navigate(`${url.pathname}${url.search}${url.hash}`, 'replace')) return false;
   window.dispatchEvent(new Event(selectionChangedEvent));
+  return true;
 }
 
 export function subscribeToBuildingSelectionChanges(listener: () => void): () => void {
   window.addEventListener('popstate', listener);
   window.addEventListener(selectionChangedEvent, listener);
+  window.addEventListener(navigationEvent, listener);
   return () => {
     window.removeEventListener('popstate', listener);
     window.removeEventListener(selectionChangedEvent, listener);
+    window.removeEventListener(navigationEvent, listener);
   };
 }

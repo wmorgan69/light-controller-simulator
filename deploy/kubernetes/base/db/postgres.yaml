@@ -1,0 +1,181 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-data
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 8Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+    app.kubernetes.io/name: postgres
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
+    app.kubernetes.io/name: postgres
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: devices-kubernetes
+        app.kubernetes.io/part-of: devices-kubernetes
+        app.kubernetes.io/name: postgres
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: devices-k8s/postgres:placeholder
+          imagePullPolicy: Never
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: devices
+            - name: POSTGRES_USER
+              value: postgres
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: POSTGRES_PASSWORD
+            - name: CONTROL_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: CONTROL_DB_PASSWORD
+            - name: CONTROL_MIGRATIONS_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: CONTROL_MIGRATIONS_DB_PASSWORD
+            - name: TELEMETRY_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: TELEMETRY_DB_PASSWORD
+            - name: TELEMETRY_MIGRATIONS_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: TELEMETRY_MIGRATIONS_DB_PASSWORD
+            - name: ACCOUNTS_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: ACCOUNTS_DB_PASSWORD
+            - name: GATEWAY_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: GATEWAY_DB_PASSWORD
+            - name: ACCOUNTS_MIGRATIONS_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: ACCOUNTS_MIGRATIONS_DB_PASSWORD
+            - name: GATEWAY_MIGRATIONS_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: devices-secrets
+                  key: GATEWAY_MIGRATIONS_DB_PASSWORD
+          startupProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -ec
+                - pg_isready -U postgres -d devices
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  PGPASSWORD="$CONTROL_DB_PASSWORD" psql -h 127.0.0.1 -U control_app -d devices -tAc "SELECT to_regnamespace('control') IS NOT NULL AND to_regnamespace('telemetry') IS NOT NULL AND to_regnamespace('accounts') IS NOT NULL AND to_regnamespace('gateway') IS NOT NULL" | grep -qx t
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - postgres
+                - -d
+                - devices
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+            - name: bootstrap
+              mountPath: /docker-entrypoint-initdb.d/10-dev.sql
+              subPath: 10-dev.sql
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: runtime
+              mountPath: /var/run/postgresql
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: postgres-data
+        - name: bootstrap
+          configMap:
+            name: postgres-bootstrap
+            defaultMode: 0444
+        - name: tmp
+          emptyDir: {}
+        - name: runtime
+          emptyDir: {}

@@ -1,49 +1,75 @@
 # Building Control
 
-A .NET building control application with an interactive 3D lighting simulation and editor, plus a separate telemetry and instrumentation dashboard. A fresh installation starts with an empty building catalog; authorized users can create buildings with a four-floor initial design and edit their layouts. The shell selects among a deployment-limited set of buildings (10 by default), with per-building membership and invitations. The current connector simulates devices; physical IoT integration is not implemented.
+A multi-user, multi-building control application built with .NET and React. Auth0 sign-in opens a searchable building dashboard with an interactive map, giving each user access to their buildings' 3D lighting controls, floor-plan editor and live instrumentation. Owners can share buildings through invitations and manage viewer, operator, editor and owner roles, with access enforced by the APIs.
 
-## Agentic workflow
+The local Docker Compose stack includes PostgreSQL and a TLS-secured Mosquitto MQTT broker, with MQTT enabled for Building Control and Instrumentation. A fresh installation starts with no buildings; authorized users can create buildings with a four-floor initial design and customize their layouts. The deployment supports up to 10 buildings by default. Devices are currently simulated; physical IoT integration is not implemented.
 
-This repository uses an agentic build-review-rebuild workflow with independent reviews and pull request checks:
+## Purpose and evolution
 
-![Agentic workflow showing implementation, validation, independent reviews, pull request, and feedback loops for fixes before merge](docs/assets/diagrams/agentic-workflow.svg)
+This project is a practical exploration of evolving software through AI-assisted, agent-driven development. Building lighting provides a working domain for demonstrating architectural decisions, infrastructure, testing and independent review, not just isolated code examples.
 
-**Workflow process:**
-1. Agent plans, implements, and runs applicable validation, including lint, type-checking, formatting, builds, and tests where relevant
-2. Changes remain available for review; staging and grouping by scope are optional
-3. Required reviewers (code, security if applicable, UX if applicable) independently evaluate the changes
-4. Pull request is created or updated with implementation, build validation, test results, and review evidence
-5. Actionable findings return to implementation; repeat validation and affected reviews after fixes
-6. Report any review that could not be completed rather than treating it as passed
-7. Human approves, requests changes, or merges when ready
-8. Repository rules, when configured, enforce required checks and approvals before merge
+Starting with a building-lighting simulator, the project has evolved to demonstrate:
 
-Agent customization:
+- **Specifications and UX/UI design:** evolving requirements through written specifications, user journeys, interface concepts and architecture diagrams, then refining implementation through testing, independent reviews and feedback.
+- **Service boundaries:** separate Accounts, Building Control and Instrumentation APIs behind a gateway/BFF.
+- **Microsites:** a shared application shell with separately built frontends.
+- **Authentication and authorization:** Auth0, OIDC, JWT-protected APIs, MFA and per-building access.
+- **Persistence evolution:** replacing SQLite-backed storage with PostgreSQL and separately owned schemas, not an automated import of existing SQLite data.
+- **Local infrastructure:** Docker Compose and an isolated Kubernetes/Kiri deployment option.
+- **Agent workflows:** planning, implementation, automated validation, independent reviews, corrective iterations and human oversight.
 
-- [AGENTS.md](AGENTS.md) defines repository-wide clean-code, testing, documentation, review, and merge requirements.
-- [Build/review/rebuild agent](.github/agents/build-review-rebuild.agent.md) coordinates implementation and validation.
-- [Code reviewer](.github/agents/code-reviewer.agent.md) independently checks correctness, clean code, tests, documentation accuracy, and applicable coverage evidence. The CI threshold alone does not establish overall coverage or non-regression.
-- [Security reviewer](.github/agents/security-reviewer.agent.md) independently checks applicable OWASP and supply-chain risks. Review is required for changes to external inputs, APIs, authentication or authorization, sensitive data handling, security controls, dependencies, or security workflows.
-- [UX reviewer](.github/agents/ux-reviewer.agent.md) independently checks UI clarity, accessibility, responsive behavior, and state rendering.
-- [Pull-request template](.github/PULL_REQUEST_TEMPLATE.md) records validation and reviewer evidence.
-- [CI workflow](.github/workflows/ci.yml) checks frontend lint and types, .NET formatting, GitHub Actions workflows, builds and tests, Node.js logic, and Docker Compose. Its 50% coverage gate checks the first collected .NET report, not combined coverage.
-- [Security workflow](.github/workflows/security.yml) runs dependency audits, pull-request dependency review, and CodeQL scans. Whether these checks are required for merge depends on repository rules and feature availability.
+Explore the [design evolution](docs/ux/design-evolution.md) and [architectural evolution](docs/technical/architecture-evolution.md) through historical evidence, design decisions and current implementation.
 
-**Branch protection:** The intended workflow uses pull requests, CI, and human review. Enforcement depends on the repository's branch protection or rulesets; the workflow and agent instructions alone do not enforce approvals or prevent direct pushes.
+The emphasis is on understanding the engineering journey and its trade-offs. Devices remain simulated, and local deployment options are not production reference architectures. Verification of a complete authenticated Kubernetes application deployment remains outstanding; see [local deployment infrastructure](#local-deployment-infrastructure).
 
 ## Overview
 
-The project demonstrates:
+Current functionality includes:
 
-- Device-style controller, room, sensor, light, fault, telemetry, and command state.
-- HTTP APIs for inspecting and changing simulator state.
-- Optional MQTT state publication, command handling, acknowledgements, retained state, and reconnect behavior.
-- HTTP fallback telemetry for use without an MQTT broker.
-- An interactive Three.js building with floor selection and room-level controls.
-- A building editor with blank and default starting layouts, plan tools, drag-to-move, and save and activation.
-- React and TypeScript frontends using Material UI and Vite.
-- Live controller health, occupancy, lighting activity, faults, events, and PostgreSQL persistence.
-- Unit-tested state transitions, revision handling, stale/offline behavior, and event persistence.
+- **Authentication and accounts:** invite-only Auth0 sign-in through a YARP backend-for-frontend, server-side sessions, administrator account management and JWT-protected APIs.
+- **Multi-building dashboard and map:** a searchable, membership-filtered building list, authorized building creation, optional latitude/longitude, floor-aware map markers and direct navigation to lighting instrumentation.
+- **Sharing and access control:** users can belong to multiple buildings with a different viewer, operator, editor or owner role in each. Owners invite users, change roles and remove access through People and access. Application invitations and building invitations have separate scopes; global administration does not grant building membership.
+- **Interactive lighting control:** a Three.js building view with floor selection, room controls, occupancy and sensor-fault scenarios, and simulated controller, sensor and light state.
+- **Building design:** blank and default starting layouts, floor-plan tools, drag-to-move, undo/redo, and saving and activating designs. Editors and owners can prepare drafts before MFA; protected saves require server-verified MFA and an explicit save.
+- **Live instrumentation:** controller health, occupancy, lighting activity, faults and events for the selected building, with stale/offline status and persisted history.
+- **MQTT-enabled local environment:** the Docker Compose stack runs Mosquitto with TLS, per-application credentials and topic access controls. Building Control publishes state and acknowledgements and handles commands; Instrumentation subscribes to telemetry. Retained state and reconnect handling are implemented.
+- **HTTP snapshots and recovery:** authenticated service-to-service snapshot polling runs alongside MQTT and provides fallback telemetry when the broker is unavailable.
+- **Application architecture:** a React, TypeScript, Material UI and Vite shell with separately built Building Control and Instrumentation frontends, separate APIs, and PostgreSQL persistence for accounts, sessions, building designs, simulator state and telemetry.
+
+## Screenshots and demo
+
+Select an image to view it at full size. These captures use real services and simulated devices in an isolated test stack with a synthetic administrator, not live Auth0 password entry or MFA. The dashboard uses public OpenStreetMap imagery for an illustrative Carrigaline, Cork location.
+
+<table width="100%">
+  <tr>
+    <th width="50%" scope="col">Landing and sign-in</th>
+    <th width="50%" scope="col">Building dashboard and map</th>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/assets/screenshots/landing-page.png"><img src="docs/assets/screenshots/landing-page.png" width="640" alt="Signed-out landing page with Sign in and building systems overview"></a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/assets/screenshots/building-dashboard.png"><img src="docs/assets/screenshots/building-dashboard.png" width="640" alt="Signed-in dashboard with the Carrigaline map, four-floor building marker and selected building actions"></a>
+    </td>
+  </tr>
+  <tr>
+    <th scope="col">Building Control</th>
+    <th scope="col">Lighting Instrumen<wbr>tation</th>
+  </tr>
+  <tr>
+    <td valign="top">
+      <a href="docs/assets/screenshots/building-control.png"><img src="docs/assets/screenshots/building-control.png" width="640" alt="Four-floor Building Control overview with Collaboration Space occupied"></a>
+    </td>
+    <td valign="top">
+      <a href="docs/assets/screenshots/lighting-instrumentation.png"><img src="docs/assets/screenshots/lighting-instrumentation.png" width="640" alt="Lighting Instrumentation with four controllers, six lights on, one occupied room and no active faults"></a>
+    </td>
+  </tr>
+</table>
+
+[Watch the demos](https://wmorgan69.github.io/light-controller-simulator/demo.html) for sign-in and default-building creation, live lighting and instrumentation, and creating a one-floor warehouse with two offices from scratch. The gallery also includes editor and selected-floor screenshots.
+
+## Architecture
 
 ```mermaid
 ---
@@ -60,23 +86,28 @@ config:
 ---
 flowchart LR
   Browser("Local browser") -->|localhost:5080| Proxy("NGINX<br/>loopback ingress")
-  Proxy --> Gateway("YARP gateway")
-  Gateway -->|/ and /users| Shell("Shell and account management")
+  Proxy --> Gateway("YARP gateway / BFF")
+  Gateway -->|/ · /people · /users| Shell("Shell: sign-in, dashboard,<br/>map, People and users")
   Gateway -->|/building-control/| ControlSite("Building Control site")
   Gateway -->|/instrumentation/| InstrumentationSite("Instrumentation site")
   Gateway -->|/api/building-control/*| Control("Building Control API")
   Gateway -->|/api/instrumentation/*| Instrumentation("Instrumentation API")
-  Instrumentation -->|HTTP snapshot polling| Control
-  Control -->|control_app| Database[("PostgreSQL 18+ · devices<br/>control + telemetry schemas")]
+  Instrumentation -->|M2M HTTP snapshot polling| Control
+  Gateway <-->|OIDC| Auth0("Auth0 tenant")
+  Gateway -->|/api/accounts/* and status checks| Accounts("Accounts API")
+  Accounts -->|Management API| Auth0
+  Gateway -->|encrypted sessions| Database[("PostgreSQL 18+ · devices<br/>control · telemetry · accounts · gateway")]
+  Accounts -->|accounts_app| Database
+  Control -->|control_app| Database
   Instrumentation -->|telemetry_app| Database
-  Control -->|TLS + control credentials| Broker("MQTT broker<br/>topic ACLs")
+  Control <-->|TLS + control credentials| Broker("Mosquitto MQTT<br/>enabled in Compose · topic ACLs")
   Broker -->|TLS + telemetry credentials| Instrumentation
   classDef default fill:#1E293B,stroke:#60A5FA,color:#F8FAFC;
 ```
 
-The two applications share one PostgreSQL database with separate `control` and `telemetry` schemas and least-privilege runtime/initialization roles. Fresh current schemas include building-scoped state and durable version markers; startup verifies rather than upgrades or resets them. PostgreSQL UUIDv7 primary keys are distinct from stable protocol IDs. Instrumentation polls Building Control over HTTP and can also ingest authenticated MQTT telemetry. Both schemas and the broker state use Compose volumes.
+The three APIs and gateway share one PostgreSQL database with separate `control`, `telemetry`, `accounts` and `gateway` schemas and least-privilege runtime/initialization roles. Fresh current schemas include building-scoped state and durable version markers; startup verifies rather than upgrades or resets them. PostgreSQL UUIDv7 primary keys are distinct from stable protocol IDs. In local Compose, Instrumentation ingests authenticated MQTT telemetry and polls Building Control over HTTP using its own machine-to-machine credentials; HTTP polling remains available during MQTT outages. Database, broker state and gateway encryption keys use Compose volumes.
 
-For a proposed production deployment connected to physical IoT devices, see the [production infrastructure proposal](docs/infrastructure/production-iot-architecture.md). It is not implemented. Invite-only accounts, Auth0 sign-in, account management, and JWT permission enforcement in Building Control and Instrumentation are implemented for the local Compose stack; building roles and production identity operations remain future work.
+For a proposed production deployment connected to physical IoT devices, see the [production infrastructure proposal](docs/infrastructure/production-iot-architecture.md). It is not implemented. Invite-only accounts, Auth0 sign-in, account management, building roles, and JWT permission enforcement in Building Control and Instrumentation are implemented for the local Compose stack; production identity operations remain future work.
 
 The applications currently use English localization resources. There is no language selector or automatic language switching.
 
@@ -84,33 +115,48 @@ The applications currently use English localization resources. There is no langu
 
 | Application | URL | Purpose |
 |---|---|---|
-| Shell | `http://localhost:5080/` | Sign-in, permission-aware applications and administrator user management |
+| Shell | `http://localhost:5080/` | Landing/sign-in, building dashboard, People and access, and administrator user management |
 | Building Control | `http://localhost:5080/building-control/` | 3D building view, room controls, faults, scenarios, and simulated device state |
 | Lighting Instrumentation | `http://localhost:5080/instrumentation/` | Controller health, occupancy, lighting activity, faults, and events |
 
-Sign in through the shell at `http://localhost:5080/`. The shell dashboard can create buildings when the account has `buildings:create` and select the active building for either site. Administrators can manage users at `/users`; role assignment remains in Auth0. The Auth0 tenant and initial-administrator setup are documented in the [development environment guide](docs/technical/development-environment.md#auth0-setup-and-first-administrator).
+Sign in through the shell at `http://localhost:5080/`. The dashboard can create buildings when the account has `buildings:create`, optionally set latitude/longitude, and select a building for either site. Map markers reflect the active floor count and open Lighting Instrumentation. People and access is at `/people`: owners manage building memberships and invitations, and members can leave their buildings. Administrators manage application accounts at `/users`; an application invitation alone does not grant building access. Global account permissions are assigned in Auth0; owners manage per-building roles through People and access. Editors and owners can prepare design drafts without an upfront MFA challenge; protected saves and owner actions still require server-verified MFA. The Auth0 tenant and initial-administrator setup are documented in the [development environment guide](docs/technical/development-environment.md#auth0-setup-and-first-administrator).
 
-## Screenshots and demo
+## Local deployment infrastructure
 
-The demo page contains two walkthroughs: building navigation and live instrumentation, and creating a three-floor building from a blank design. The screenshots are separate examples captured at different times.
+Both deployment options are local development environments, not production or
+high-availability hosting. Select a diagram to view it at full size.
 
-### Building Control
+### Docker Compose
 
-![Building Control showing the All floors overview with all four floors visible](docs/assets/screenshots/building-control.png)
+[![Docker Compose infrastructure with localhost port 5080, a private service network, NGINX, gateway, three APIs, PostgreSQL, TLS MQTT and separate database, broker and gateway-key volumes.](docs/assets/diagrams/infrastructure-compose.svg)](docs/assets/diagrams/infrastructure-compose.svg)
 
-![Building Control showing Floor 3 Collaboration Space selected with a sensor fault](docs/assets/screenshots/building-control-selected-floor.png)
+Compose remains the existing setup. Start it with
+[`docker-dev-start.sh`](deploy/docker-dev-start.sh) after provisioning credentials
+and MQTT certificates. Its base browser entry point is `http://localhost:5080/`.
 
-[View the selected-floor screenshot at full size](docs/assets/screenshots/building-control-selected-floor.png)
+### Kubernetes on Kiri
 
-### Building editor
+[![Kiri Kubernetes infrastructure with localhost port 5082 forwarded into namespace devices-local, single-replica workloads, private ClusterIP services, initialization Jobs, NetworkPolicies and isolated persistent volume claims.](docs/assets/diagrams/infrastructure-kubernetes.svg)](docs/assets/diagrams/infrastructure-kubernetes.svg)
 
-![Building editor showing the Floor 1 plan with Open Workspace, Reception Office and Support Office](docs/assets/screenshots/building-editor.png)
+The Kubernetes option uses a portable Kustomize base and a Kiri-specific overlay.
+Its separate deployment entry point is
+[`kubernetes-dev-start.sh`](deploy/kubernetes-dev-start.sh); configuration and
+manifests remain under [`deploy/kubernetes/`](deploy/kubernetes/README.md).
+The default browser URL is `http://localhost:5082/`, reached through an explicit
+loopback port-forward. It uses separate credentials, PostgreSQL/MQTT data and
+gateway keys, and does not replace or stop Compose.
 
-### Lighting Instrumentation
+The [Kubernetes configuration helper](deploy/kubernetes/init-secrets.sh) can
+explicitly import allow-listed Auth0/settings fields using `--auth0-env-file`;
+it never executes `.env` or reuses Compose's database, MQTT or ingress passwords.
 
-![Lighting Instrumentation using HTTP fallback with four controllers, no active faults, six lights on, and one occupied room](docs/assets/screenshots/lighting-instrumentation.png)
-
-[Watch both demos on GitHub Pages](https://wmorgan69.github.io/light-controller-simulator/demo.html) or download the [lighting walkthrough](docs/assets/videos/building-lighting-demo.webm) and [editor walkthrough](docs/assets/videos/building-editor-demo.webm).
+Kiri platform checks for image import, DNS, storage persistence and NetworkPolicy
+enforcement passed. The deployment script completed with all seven deployments
+ready and both schema Jobs successful; the localhost landing page and login
+redirect to Auth0 were verified. A complete authenticated session, MFA and
+application recovery are **not yet verified**.
+See the [infrastructure comparison](docs/technical/development-environment.md#infrastructure-diagrams)
+and [Kubernetes operating guide](deploy/kubernetes/README.md) for setup and limitations.
 
 ## Quick start
 
@@ -134,8 +180,17 @@ Open `http://localhost:5080/` and sign in with the bootstrapped Auth0 administra
 - Plans
   - [Project plan](docs/plans/plan.md)
   - [Development environment specification](docs/plans/development-environment-spec.md)
+  - [Kubernetes deployment specification](docs/plans/kubernetes-deployment-spec.md)
   - [Building editor specification](docs/plans/building-editor-spec.md)
   - [Accounts and sign-in specification](docs/plans/accounts-and-sign-in-spec.md)
+  - [Multi-building dashboard specification](docs/plans/multi-building-dashboard-spec.md)
+  - [SPA shell and microsite integration](docs/plans/microsite-spa-spec.md)
+  - [Self-service sign-up, building allowance and map consent (proposed)](docs/plans/self-service-signup-spec.md)
+  - [OpenAPI and gateway documentation (proposed)](docs/plans/openapi-gateway-spec.md)
+  - [Scaling and availability plan (proposed)](docs/plans/scaling-plan.md)
+- [Accounts and gateway](docs/technical/accounts-and-gateway.md)
+- [SPA shell and microsites](docs/technical/spa-shell.md)
+- [Building dashboard UX](docs/ux/building-dashboard/ux.md)
 - [Building Control](docs/technical/building-control.md)
 - [Simulated device connector](docs/technical/simulated-device-connector.md)
 - [Building Instrumentation guide](docs/technical/building-instrumentation.md)
@@ -146,10 +201,11 @@ Open `http://localhost:5080/` and sign in with the bootstrapped Auth0 administra
 
 ```text
 Dockerfile                       Release-build, development, and proxy container stages
-database/                        PostgreSQL control and telemetry initial schemas/ERDs
+database/                        PostgreSQL control, telemetry, accounts and gateway schemas/ERDs
 deploy/auth0/                    Auth0 development setup and Actions
 deploy/docker/                   Compose stack, live-development overlay and local service setup
-deploy/kubernetes/               Placeholder for a future Kubernetes deployment
+deploy/kubernetes/               Portable manifests, Kiri overlay and Kubernetes operating guide
+deploy/kubernetes-dev-start.sh    Isolated local Kubernetes deployment entry point
 deploy/docker-dev-setup.sh       Local development credential setup
 deploy/mqtt-tls-setup.sh         Development-only MQTT certificates
 deploy/docker-dev-start.sh       Build and start the local Compose stack
@@ -181,7 +237,7 @@ tests/
   instrumentation/ui/            Instrumentation browser and component tests
   shell/ui/                      Shell dashboard and user-management tests
   gateway/                       Gateway tests
-  deployment/                    Docker setup and Compose tests
+  deployment/                    Docker, Compose and Kubernetes deployment tests
   shared/                        Cross-service and tooling tests
   test-oidc/                     Test-only OIDC simulator
 docs/                            Project and application documentation
@@ -200,3 +256,32 @@ node --import tsx --test tests\building-control\ui\building-access.test.ts tests
 ```
 
 The PostgreSQL persistence tests require isolated PostgreSQL 18 test databases and connection-string environment variables; never point them at development data. See the [contributor guide](docs/contributing/contributor-guide.md#working-on-code-changes) for the variable names and isolation requirements.
+
+## Agentic workflow
+
+This repository uses an agentic build-review-rebuild workflow with independent reviews and pull request checks:
+
+![Agentic workflow showing implementation, validation, independent reviews, pull request, and feedback loops for fixes before merge](docs/assets/diagrams/agentic-workflow.svg)
+
+**Workflow process:**
+1. Agent plans, implements, and runs applicable validation, including lint, type-checking, formatting, builds, and tests where relevant
+2. Changes remain available for review; staging and grouping by scope are optional
+3. Required reviewers (code, security if applicable, UX if applicable) independently evaluate the changes
+4. Pull request is created or updated with implementation, build validation, test results, and review evidence
+5. Actionable findings return to implementation; repeat validation and affected reviews after fixes
+6. Report any review that could not be completed rather than treating it as passed
+7. Human approves, requests changes, or merges when ready
+8. Repository rules, when configured, enforce required checks and approvals before merge
+
+Agent customization:
+
+- [AGENTS.md](AGENTS.md) defines repository-wide clean-code, testing, documentation, review, and merge requirements.
+- [Build/review/rebuild agent](.github/agents/build-review-rebuild.agent.md) coordinates implementation and validation.
+- [Code reviewer](.github/agents/code-reviewer.agent.md) independently checks correctness, clean code, tests, documentation accuracy, and applicable coverage evidence. The CI threshold alone does not establish overall coverage or non-regression.
+- [Security reviewer](.github/agents/security-reviewer.agent.md) independently checks applicable OWASP and supply-chain risks. Review is required for changes to external inputs, APIs, authentication or authorization, sensitive data handling, security controls, dependencies, or security workflows.
+- [UX reviewer](.github/agents/ux-reviewer.agent.md) independently checks UI clarity, accessibility, responsive behavior, and state rendering.
+- [Pull-request template](.github/PULL_REQUEST_TEMPLATE.md) records validation and reviewer evidence.
+- [CI workflow](.github/workflows/ci.yml) checks frontend lint and types, .NET formatting, GitHub Actions workflows, builds and tests, Node.js logic, and Docker Compose. Its 50% coverage gate checks the first collected .NET report, not combined coverage.
+- [Security workflow](.github/workflows/security.yml) runs dependency audits, pull-request dependency review, and CodeQL scans. Whether these checks are required for merge depends on repository rules and feature availability.
+
+**Branch protection:** The intended workflow uses pull requests, CI, and human review. Enforcement depends on the repository's branch protection or rulesets; the workflow and agent instructions alone do not enforce approvals or prevent direct pushes.

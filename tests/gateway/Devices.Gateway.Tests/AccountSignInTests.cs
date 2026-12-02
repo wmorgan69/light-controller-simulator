@@ -4,9 +4,12 @@ using System.Text;
 using System.Text.Json;
 using Devices.Gateway.Services;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
@@ -37,6 +40,11 @@ public sealed class AccountSignInTests
         using var provider = new Handler(_ => Json(HttpStatusCode.OK,
             """{"access_token":"new-access","refresh_token":"new-refresh","expires_in":600}"""));
         var (events, context) = Create(accounts, provider);
+        await events.RedirectToIdentityProvider(new RedirectContext(
+            context.HttpContext, context.Scheme, context.Options, context.Properties!)
+        {
+            ProtocolMessage = new OpenIdConnectMessage()
+        });
         await events.TokenValidated(context);
         Assert.Null(context.Result);
         Assert.Equal("initial", context.TokenEndpointResponse!.AccessToken);
@@ -50,6 +58,14 @@ public sealed class AccountSignInTests
             new AuthenticationToken { Name = "id_token", Value = "id-token" }
         ]);
         var ticket = new AuthenticationTicket(context.Principal!, properties, context.Scheme.Name);
+        using var services = new ServiceCollection().AddLogging()
+            .AddSingleton<IBrowserSignInStore, TestBrowserSignInStore>()
+            .AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider())
+            .AddAuthentication().AddCookie(CookieAuthenticationDefaults.AuthenticationScheme)
+            .Services.BuildServiceProvider();
+        using var scope = services.CreateScope();
+        context.HttpContext.RequestServices = scope.ServiceProvider;
+        context.HttpContext.Request.Headers.Cookie = "devices_flow=" + properties.Items[BrowserSignIn.BrowserItem];
         await events.TicketReceived(new TicketReceivedContext(context.HttpContext, context.Scheme, context.Options, ticket));
         Assert.Equal("new-access", properties.GetTokenValue("access_token"));
         Assert.Equal("new-refresh", properties.GetTokenValue("refresh_token"));
@@ -111,10 +127,36 @@ public sealed class AccountSignInTests
         Assert.Null(context.Principal!.FindFirst("user_account_id"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExistingSessionCannotSwitchProviderIdentityOrLocalAccount(bool differentSubject)
+    {
+        using var accounts = new Handler(_ => Sync(false));
+        using var provider = new Handler(_ => throw new InvalidOperationException("Unexpected refresh"));
+        var (events, context) = Create(accounts, provider);
+        context.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim("sub", differentSubject ? "auth0|other" : "auth0|user"),
+             new Claim("user_account_id", Guid.NewGuid().ToString()),
+             new Claim(Devices.Gateway.Persistence.PostgresTicketStore.SessionKeyClaimType, "previous")], "cookie"));
+        await events.RedirectToIdentityProvider(new RedirectContext(
+            context.HttpContext, context.Scheme, context.Options, context.Properties!)
+        {
+            ProtocolMessage = new OpenIdConnectMessage()
+        });
+
+        await events.TokenValidated(context);
+
+        Assert.NotNull(context.Result?.Failure);
+        Assert.Null(context.Principal!.FindFirst("user_account_id"));
+        Assert.Equal(differentSubject ? 0 : 1, accounts.Calls);
+    }
+
     private static (Auth0OidcEvents Events, TokenValidatedContext Context) Create(Handler accounts, Handler provider)
     {
         var config = new ConfigurationManager();
         config["Accounts:BaseUrl"] = "http://accounts";
+        config["Security:Audience"] = "https://api.example";
         var events = new Auth0OidcEvents(new ClientFactory(accounts), config, NullLogger<Auth0OidcEvents>.Instance);
         var options = new OpenIdConnectOptions
         {
@@ -130,6 +172,9 @@ public sealed class AccountSignInTests
         {
             TokenEndpointResponse = new OpenIdConnectMessage { AccessToken = "initial", RefreshToken = "old-refresh" }
         };
+        context.HttpContext.RequestServices = new ServiceCollection()
+            .AddSingleton<IBrowserSignInStore, TestBrowserSignInStore>().BuildServiceProvider();
+        context.HttpContext.Items[BrowserSignIn.BrowserItem] = BrowserSignIn.NewId();
         return (events, context);
     }
 

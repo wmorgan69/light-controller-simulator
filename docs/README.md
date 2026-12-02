@@ -3,12 +3,21 @@
 ## Table of contents
 
 - [Architecture overview](#architecture-overview)
+- [Architectural evolution](technical/architecture-evolution.md)
 - [Production IoT architecture proposal](infrastructure/production-iot-architecture.md)
 - [Project plan](plans/plan.md)
 - [Development environment specification](plans/development-environment-spec.md)
+- [Kubernetes deployment: isolated Kiri development stack](../deploy/kubernetes/README.md)
+- [Kubernetes deployment specification](plans/kubernetes-deployment-spec.md)
 - [Building editor specification](plans/building-editor-spec.md)
 - [Accounts and sign-in specification](plans/accounts-and-sign-in-spec.md)
-- [Multi-building and dashboard specification (implemented; validation pending)](plans/multi-building-dashboard-spec.md)
+- [Self-service sign-up, building allowance and map consent (proposed)](plans/self-service-signup-spec.md)
+- [OpenAPI and gateway documentation (proposed)](plans/openapi-gateway-spec.md)
+- [Scaling and availability plan (proposed)](plans/scaling-plan.md)
+- [Multi-building and dashboard specification (locally deployed; live validation gaps documented)](plans/multi-building-dashboard-spec.md)
+- [SPA shell and microsite integration](plans/microsite-spa-spec.md)
+- [SPA shell and microsite technical guide](technical/spa-shell.md)
+- [Accounts and gateway technical guide](technical/accounts-and-gateway.md)
 - [Building editor technical guide](technical/building-editor.md)
 - [Development environment: setup and recovery](technical/development-environment.md)
 - [Simulated device connector](technical/simulated-device-connector.md)
@@ -18,8 +27,10 @@
 - [Running the system](#running-the-system)
 - [Screenshots and demo](#screenshots-and-demo)
 - [UX design references](ux/README.md)
+- [Design evolution](ux/design-evolution.md)
 - [Shell and account management UX](ux/shell/ux.md)
 - [Building dashboard UX and concepts](ux/building-dashboard/ux.md)
+- [Building editing verification design](ux/building-dashboard/mfa-editing.md)
 - [Frontend build and tests](#frontend-build-and-tests)
 - [Quality and security](#quality-and-security)
 - [Cost-aware agent workflow](contributing/contributor-guide.md#bounded-agent-workflow)
@@ -28,7 +39,7 @@
 
 ## Architecture overview
 
-The solution has three web sites, three APIs and a YARP backend-for-frontend gateway connected by shared contracts and optional MQTT telemetry. The shell offers sign-in, membership-aware navigation and administrator account management. Invite-only Accounts and Auth0 OIDC sign-in are implemented. Building Control and Instrumentation validate JWTs through `Devices.Security` and enforce hierarchical per-building roles; editor and owner actions also require MFA. Building Control uses a separate in-process simulator connector; it does not yet connect to physical devices.
+The solution has three separately built frontends, three APIs and a YARP backend-for-frontend gateway connected by shared contracts and optional MQTT telemetry. The shell offers sign-in, membership-aware navigation and administrator account management. Invite-only Accounts and Auth0 OIDC sign-in are implemented. Building Control and Instrumentation validate JWTs through `Devices.Security` and enforce hierarchical per-building roles; protected editor mutations and owner actions also require MFA. Role-authorized editor reads and local drafts do not. Building Control uses a separate in-process simulator connector; it does not yet connect to physical devices.
 
 ```mermaid
 ---
@@ -52,7 +63,8 @@ flowchart LR
   Gateway -->|/api/building-control/*| Control("Building Control API")
   Gateway -->|/api/instrumentation/*| Instrumentation("Instrumentation API")
   Instrumentation -->|HTTP snapshot polling| Control
-  Gateway <-->|OIDC / Management API| Auth0("Auth0 tenant")
+  Gateway <-->|OIDC| Auth0("Auth0 tenant")
+  AccountsApi -->|Management API and M2M| Auth0
   Gateway -->|Bearer token / account status| AccountsApi("Accounts API")
   Gateway -->|gateway_app encrypted tickets| Database[("PostgreSQL 18+ · devices<br/>control · telemetry · accounts · gateway")]
   AccountsApi -->|accounts_app| Database
@@ -63,9 +75,9 @@ flowchart LR
   classDef default fill:#1E293B,stroke:#60A5FA,color:#F8FAFC;
 ```
 
-Both web applications use shared contracts. The APIs share one PostgreSQL database with separate `control`, `telemetry`, `accounts` and `gateway` schemas and least-privilege runtime roles. Application-owned primary keys use PostgreSQL UUIDv7; protocol IDs remain separate. Instrumentation polls Building Control over HTTP and can also ingest MQTT telemetry. PostgreSQL and broker data use persistent Compose volumes. Auth0 is used only for the interactive local development sign-in; the test issuer is not in the default Compose stack.
+Both device applications use shared contracts. The APIs share one PostgreSQL database with separate `control`, `telemetry`, `accounts` and `gateway` schemas and least-privilege runtime roles. Application-owned primary keys use PostgreSQL UUIDv7; protocol IDs remain separate. Instrumentation polls Building Control over HTTP and can also ingest MQTT telemetry. PostgreSQL, broker data and gateway encryption keys use persistent Compose volumes. Auth0 supplies interactive sign-in, JWT metadata, provider administration and M2M tokens; the test issuer is not in the default Compose stack.
 
-The browser frontends are React applications written in strict TypeScript; the two device sites use Material UI. Vite builds all three sites into `wwwroot/dist` directories, with the shell assets in the gateway's `wwwroot/dist`. Docker copies the site assets to the gateway image, which serves them; the API projects do not serve static sites.
+The browser frontends are React applications written in strict TypeScript; the two device sites use Material UI. Vite builds all three sites into `wwwroot/dist` directories, with the shell assets in the gateway's `wwwroot/dist`. Docker copies the site assets to the gateway image, which serves them; the API projects do not serve static sites. The shell loads the separately built site modules for same-tab SPA navigation; see the [integration notes](plans/microsite-spa-spec.md#implementation-notes) for the contract and validation status.
 
 ```mermaid
 ---
@@ -104,6 +116,8 @@ flowchart TD
 - [Simulated device connector](technical/simulated-device-connector.md) - In-process simulator boundary, state, activation, and limitations.
 - [Building editor](technical/building-editor.md) - Local editing, validation, API, persistence and recovery.
 - [Lighting Instrumentation](technical/building-instrumentation.md) - Live controller health, room/lighting state, events, PostgreSQL persistence, and MQTT/HTTP transport status.
+- [SPA shell and microsites](technical/spa-shell.md) - Frontend modules, same-tab routing, session binding, draft guards and lifecycle cleanup.
+- [Accounts and gateway](technical/accounts-and-gateway.md) - Invite-only identity, Auth0 sign-in, server sessions, account administration, MFA and revocation.
 
 ## Directory structure
 
@@ -118,6 +132,8 @@ flowchart TD
 |-- deploy/
 |   |-- auth0/                Auth0 development setup and Actions
 |   |-- docker-dev-setup.sh
+|   |-- docker-dev-start.sh  Build and start the local Compose stack
+|   |-- kubernetes-dev-start.sh
 |   |-- mqtt-tls-setup.sh
 |   |-- docker/
 |   |   |-- compose.yaml
@@ -175,17 +191,21 @@ Generated `bin/`, `obj/`, `wwwroot/dist/`, database volume contents, and local s
 
 ## Running the system
 
-Follow the [development environment guide](technical/development-environment.md) for database/Auth0 credential provisioning, Auth0 application and MFA setup, first-administrator bootstrap, Compose commands and shutdown. The release-build mode uses `deploy/docker/compose.yaml`; the live-development overlay adds `compose.dev.yaml`. Both modes use PostgreSQL 18+, MQTT credentials, NGINX, the YARP gateway and the same persistent volumes. Sign in at `/auth/login?returnUrl=%2F` through the local gateway; Building Control is at `/building-control/` and Instrumentation at `/instrumentation/`. Port `5081` is retired. The single published port can be overridden. The [Kubernetes directory](../deploy/kubernetes/README.md) is a placeholder, not a deployment.
+Follow the [development environment guide](technical/development-environment.md) for database/Auth0 credential provisioning, Auth0 application and MFA setup, first-administrator bootstrap, Compose commands and shutdown. The release-build mode uses `deploy/docker/compose.yaml`; the live-development overlay adds `compose.dev.yaml`. Both modes use PostgreSQL 18+, MQTT credentials, NGINX, the YARP gateway and the same persistent volumes. Sign in at `/auth/login?returnUrl=%2F` through the local gateway; Building Control is at `/building-control/` and Instrumentation at `/instrumentation/`. Port `5081` is retired. The single published port can be overridden. An optional isolated Kiri/Kubernetes deployment is documented in the [Kubernetes guide](../deploy/kubernetes/README.md); authenticated application acceptance remains outstanding.
 
-The direct-host applications are not a self-contained alternative: each requires configured PostgreSQL connections and JWT validation. Building access and actions require the appropriate membership role; editor actions also require MFA. Browser sign-in is provided by the gateway and is not a direct-host authentication mechanism. Do not expose direct listeners, Compose ports, database or broker outside the local machine. Local users and processes share the environment's trust boundary; development credentials are not production secret storage.
+The direct-host applications are not a self-contained alternative: each requires configured PostgreSQL connections and JWT validation. Building access and actions require the appropriate membership role; editor mutations and owner actions also require MFA, while role-authorized editor reads and local drafts do not. Browser sign-in is provided by the gateway and is not a direct-host authentication mechanism. Do not expose direct listeners, Compose ports, database or broker outside the local machine. Local users and processes share the environment's trust boundary; development credentials are not production secret storage.
 
 ## Screenshots and demo
 
-The [root README](../README.md#screenshots-and-demo) includes screenshots of both applications and the editor. The [demo page](demo.html) and its [GitHub Pages version](https://wmorgan69.github.io/light-controller-simulator/demo.html) present two short videos with text summaries: orbit, pan and zoom in the default building and its floor views, presence, sensor fault, the occupancy demo and dashboard updates; and a blank-to-three-floor editor walkthrough. A recording-only address strip shows the actual local site URL in the lighting walkthrough. The editor example contains two offices on Floor 1, a large and a small office on Floor 2, and a meeting room on Floor 3, with 20 lights in total. Screenshots are in [`assets/screenshots/`](assets/screenshots/) and videos in [`assets/videos/`](assets/videos/). Diagrams are in [`assets/diagrams/`](assets/diagrams/).
+The [root README](../README.md#screenshots-and-demo) has one 2-by-2 gallery of the landing/sign-in page, building dashboard, Building Control and Lighting Instrumentation, followed by one demo link. The [demo page](demo.html) and its [GitHub Pages version](https://wmorgan69.github.io/light-controller-simulator/demo.html) contain the editor and selected-floor screenshots and three VP9 WebM videos with text summaries: sign-in and creating a Carrigaline building at latitude `51.8139`, longitude `-8.3986`, including Start blank and the editor's Start with default building action to generate and activate four demo floors; building navigation, presence, sensor fault and live instrumentation; and constructing a one-floor warehouse with two offices from scratch. Each video is under a minute and has no audio.
+
+The captures use real services, persistence and simulated-device telemetry in an isolated Compose stack, with the repository's test OIDC issuer and a synthetic administrator. They do not prove live Auth0 login, password entry or an interactive MFA challenge. Public OpenStreetMap imagery is loaded for the illustrative location; the marker is not a surveyed footprint. Initial-design screenshots show four floors; the warehouse editor example has one floor, three rooms and 12 lights: eight in the warehouse and two in each office. Screenshots are in [`assets/screenshots/`](assets/screenshots/) and videos in [`assets/videos/`](assets/videos/). Diagrams are in [`assets/diagrams/`](assets/diagrams/).
 
 The GitHub Pages deployment publishes this `docs/` directory when changes are pushed to `main`. Enable **Settings > Pages > Build and deployment > Source > GitHub Actions** in the repository to activate the deployment workflow.
 
-An alternative main walkthrough and baseline screenshots can be captured with [record-demo.mjs](assets/record-demo.mjs). This helper records a different scenario from the published lighting video: it uses Floor 2's Meeting Office for presence and the sensor fault, with a baseline occupied room on Floor 1. Install the frontend dependencies with `npm ci` and use a Playwright environment supporting local module imports and `page.screencast`: import `captureBuildingLightingDemo` and call `await captureBuildingLightingDemo(page, outputDirectory)` with a visible page. The helper uses `tsx` to load TypeScript camera presets; the Integrated Browser's code runner may not support importing local modules directly. Its defaults use the single gateway origin at `http://localhost:5080/building-control/` and `/instrumentation/`; pass `simulatorUrl` and `instrumentationUrl` in the optional third argument to use other instances. The output directory must contain writable `screenshots/` and `videos/` subdirectories. The helper resets the building and restores a baseline occupancy/fault state when it finishes; use isolated instances and databases to avoid changing other users' state. The checked-in walkthroughs, selected-floor screenshot and editor screenshot were captured separately, not by this helper.
+An alternative, longer main walkthrough and baseline screenshots can be captured with [record-demo.mjs](assets/record-demo.mjs). This helper uses Floor 2's Meeting Office for presence and the sensor fault, with a baseline occupied room on Floor 1; it requires the four-floor initial design. Install the frontend dependencies with `npm ci` and use a Playwright environment supporting local module imports and `page.screencast`. Import `captureBuildingLightingDemo` and call `await captureBuildingLightingDemo(page, outputDirectory, { simulatorUrl, instrumentationUrl })` with a visible page. Supply URLs such as `http://localhost:5082/building-control/?buildingId=<UUID>` and `http://localhost:5082/instrumentation/?buildingId=<same-UUID>` for the same isolated building. Requests target that building's API; unscoped URLs are not a supported recording target. The helper waits for each scenario control to become visible and paint before displaying its chapter so the preceding instrumentation result is not mislabeled.
+
+The helper uses `tsx` to load TypeScript camera presets; the Integrated Browser's code runner may not support importing local modules directly. The output directory must contain writable `screenshots/` and `videos/` subdirectories. The helper resets the building and restores a baseline occupancy/fault state when it finishes; use isolated instances and databases to avoid changing other users' state. The published short walkthroughs use separate scenario scripts; the selected-floor and editor screenshots are also separate captures.
 
 If the process or browser is terminated, cleanup may not run: check the simulator state and reset it if needed. Verify that the recording completed before publishing it; an interrupted output may be incomplete.
 
@@ -263,17 +283,23 @@ The CI workflow also checks GitHub Actions files with a checksum-verified, pinne
 
 | Document | Covers |
 |---|---|
+| [Architectural evolution](technical/architecture-evolution.md) | Historical SQLite/two-app baseline, PostgreSQL/Compose, Auth0/API boundaries, current SPA and multi-building ownership, and proposed cloud options |
 | [Building Control](technical/building-control.md) | 3D model, controls, state model, APIs, MQTT commands, scenarios, source map |
 | [Simulated device connector](technical/simulated-device-connector.md) | Connector contracts, in-process state, activation and limitations |
 | [Building editor](technical/building-editor.md) | Editing, validation, editor API, persistence and recovery |
 | [Building Instrumentation](technical/building-instrumentation.md) | Lighting dashboard design, telemetry flow, persistence, stale/offline behavior, source map |
 | [Development environment](technical/development-environment.md) | Compose setup, local access, release-build and live-development modes, PostgreSQL backup and restore limitations |
-| [Production IoT architecture proposal](infrastructure/production-iot-architecture.md) | Proposed AWS and Azure deployments, user accounts and sign-in, IoT integration, phased scaling approach and security |
+| [SPA shell and microsites](technical/spa-shell.md) | Routes, separately built module contract, session rechecks, navigation guards, dashboard and map privacy |
+| [Accounts and gateway](technical/accounts-and-gateway.md) | Identity and account APIs, OIDC sessions, MFA claim policies, invitations, revocation and configuration |
+| [Production IoT architecture proposal](infrastructure/production-iot-architecture.md) | Implemented Auth0/BFF/Accounts baseline, proposed AWS and Azure deployments, optional Cognito migration, IoT integration, phased scaling and security |
 | [UX design references](ux/README.md) | Shared design baseline, app-specific design guides, and desktop and mobile references |
+| [Design evolution](ux/design-evolution.md) | Historical interfaces, UX/UI explorations and current shared-workspace screenshots, with implementation-status labels |
 | [Project plan](plans/plan.md) | Goals, delivery phases, implementation decisions, acceptance criteria |
 | [Development environment specification](plans/development-environment-spec.md) | Requirements and remaining validation for the local Compose environment; see the [implementation guide](technical/development-environment.md) for current behavior |
 | [Building editor specification](plans/building-editor-spec.md) | Current editor workflow, validation, storage, access limits, and remaining gaps |
 | [Accounts and sign-in specification](plans/accounts-and-sign-in-spec.md) | Accounts API, Auth0 sign-in, session security and audit behavior; implementation status and later phases |
+| [Self-service sign-up specification (proposed)](plans/self-service-signup-spec.md) | Self-registration, 10 created buildings per user, shared access and optional map consent |
+| [Scaling and availability plan (proposed)](plans/scaling-plan.md) | Phased health checks, replica safety, ingestion, ownership, heartbeats and production availability |
 | [Multi-building and dashboard specification](plans/multi-building-dashboard-spec.md) | Building-scoped runtime, membership, invitations and implemented map dashboard; remaining validation |
 | [Changelog](CHANGELOG.md) | Project history, recorded commits, and upcoming changes |
 | [Contributor Guide](contributing/contributor-guide.md) | Cost-aware scoped agent workflow, diff-first review, shared evidence, code coverage, testing, and security review |

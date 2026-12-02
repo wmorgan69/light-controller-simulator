@@ -1,9 +1,11 @@
 using System.ComponentModel.DataAnnotations;
 using Devices.Security;
 using Npgsql;
+using NpgsqlTypes;
 
-public enum BuildingInvitationCreateStatus { Created, Duplicate, RateLimited, NotAuthorized }
-public enum BuildingInvitationChangeStatus { Changed, Unavailable, NotAuthorized }
+public enum BuildingInvitationCreateStatus { Created, Duplicate, RateLimited, NotAuthorized, AttemptCompleted, AttemptFenced, AttemptConflict, AttemptRateLimited }
+public enum BuildingInvitationChangeStatus { Changed, Unavailable, NotAuthorized, AttemptCompleted, AttemptFenced, AttemptConflict, AttemptRateLimited }
+public enum BuildingInvitationReconcileStatus { Completed, Fenced, NotAuthorized, AttemptConflict, AttemptRateLimited }
 public enum ProvisioningAttemptStatus { None, Completed, Skipped, Failed }
 
 public sealed class BuildingInvitationProvisioningException()
@@ -15,25 +17,37 @@ public sealed record BuildingInvitation(
 public sealed class BuildingInvitationStore(string connectionString)
 {
     public BuildingInvitationCreateStatus Create(
-        Guid buildingId, Guid ownerId, string email, BuildingRole role, ControlAuditEvent audit)
+        Guid buildingId, Guid ownerId, string email, BuildingRole role, ControlAuditEvent audit, Guid? attemptId = null)
     {
         ValidateActor(ownerId, audit);
         if (buildingId == Guid.Empty || !Enum.IsDefined(role))
             throw new ArgumentException("A building and valid role are required.");
-        using var connection = Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT control.create_building_invitation(@building, @actor, @email, @role, @subject, @correlation)";
-        command.Parameters.AddWithValue("building", buildingId);
-        command.Parameters.AddWithValue("actor", ownerId);
-        command.Parameters.AddWithValue("email", NormalizeEmail(email));
-        command.Parameters.AddWithValue("role", role.ToString().ToLowerInvariant());
-        AddAudit(command, audit);
-        return (command.ExecuteScalar() as string) switch
+        email = NormalizeEmail(email);
+        string? result;
+        if (attemptId is { } attempt)
+            result = ExecuteAttempt(buildingId, ownerId, attempt, "create", null, email, role, audit);
+        else
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT control.create_building_invitation(@building, @actor, @email, @role, @subject, @correlation)";
+            command.Parameters.AddWithValue("building", buildingId);
+            command.Parameters.AddWithValue("actor", ownerId);
+            command.Parameters.AddWithValue("email", email);
+            command.Parameters.AddWithValue("role", role.ToString().ToLowerInvariant());
+            AddAudit(command, audit);
+            result = command.ExecuteScalar() as string;
+        }
+        return result switch
         {
             "created" => BuildingInvitationCreateStatus.Created,
             "duplicate" => BuildingInvitationCreateStatus.Duplicate,
             "rate_limited" => BuildingInvitationCreateStatus.RateLimited,
             "not_authorized" => BuildingInvitationCreateStatus.NotAuthorized,
+            "attempt_completed" => BuildingInvitationCreateStatus.AttemptCompleted,
+            "attempt_fenced" => BuildingInvitationCreateStatus.AttemptFenced,
+            "attempt_conflict" => BuildingInvitationCreateStatus.AttemptConflict,
+            "attempt_rate_limited" => BuildingInvitationCreateStatus.AttemptRateLimited,
             _ => throw new InvalidDataException("Invalid invitation creation result.")
         };
     }
@@ -102,25 +116,75 @@ public sealed class BuildingInvitationStore(string connectionString)
     }
 
     public BuildingInvitationChangeStatus Revoke(
-        Guid buildingId, Guid invitationId, Guid ownerId, ControlAuditEvent audit)
+        Guid buildingId, Guid invitationId, Guid ownerId, ControlAuditEvent audit, Guid? attemptId = null)
     {
         ValidateActor(ownerId, audit);
         if (buildingId == Guid.Empty || invitationId == Guid.Empty)
             throw new ArgumentException("Building and invitation IDs are required.");
-        using var connection = Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = "SELECT control.revoke_building_invitation(@building, @invitation, @actor, @subject, @correlation)";
-        command.Parameters.AddWithValue("building", buildingId);
-        command.Parameters.AddWithValue("invitation", invitationId);
-        command.Parameters.AddWithValue("actor", ownerId);
-        AddAudit(command, audit);
-        return (command.ExecuteScalar() as string) switch
+        string? result;
+        if (attemptId is { } attempt)
+            result = ExecuteAttempt(buildingId, ownerId, attempt, "revoke", invitationId, null, null, audit);
+        else
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT control.revoke_building_invitation(@building, @invitation, @actor, @subject, @correlation)";
+            command.Parameters.AddWithValue("building", buildingId);
+            command.Parameters.AddWithValue("invitation", invitationId);
+            command.Parameters.AddWithValue("actor", ownerId);
+            AddAudit(command, audit);
+            result = command.ExecuteScalar() as string;
+        }
+        return result switch
         {
             "changed" => BuildingInvitationChangeStatus.Changed,
             "unavailable" => BuildingInvitationChangeStatus.Unavailable,
             "not_authorized" => BuildingInvitationChangeStatus.NotAuthorized,
+            "attempt_completed" => BuildingInvitationChangeStatus.AttemptCompleted,
+            "attempt_fenced" => BuildingInvitationChangeStatus.AttemptFenced,
+            "attempt_conflict" => BuildingInvitationChangeStatus.AttemptConflict,
+            "attempt_rate_limited" => BuildingInvitationChangeStatus.AttemptRateLimited,
             _ => throw new InvalidDataException("Invalid invitation revocation result.")
         };
+    }
+
+    public BuildingInvitationReconcileStatus Reconcile(
+        Guid buildingId, Guid ownerId, Guid attemptId, ControlAuditEvent audit) =>
+        ExecuteAttempt(buildingId, ownerId, attemptId, "reconcile", null, null, null, audit) switch
+        {
+            "completed" => BuildingInvitationReconcileStatus.Completed,
+            "fenced" => BuildingInvitationReconcileStatus.Fenced,
+            "not_authorized" => BuildingInvitationReconcileStatus.NotAuthorized,
+            "attempt_conflict" => BuildingInvitationReconcileStatus.AttemptConflict,
+            "attempt_rate_limited" => BuildingInvitationReconcileStatus.AttemptRateLimited,
+            _ => throw new InvalidDataException("Invalid invitation reconciliation result.")
+        };
+
+    private string ExecuteAttempt(
+        Guid buildingId, Guid ownerId, Guid attemptId, string operation, Guid? invitationId,
+        string? email, BuildingRole? role, ControlAuditEvent audit)
+    {
+        ValidateActor(ownerId, audit);
+        if (buildingId == Guid.Empty || attemptId == Guid.Empty)
+            throw new ArgumentException("Building and attempt IDs are required.");
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        using var command = Command(connection, transaction, """
+            SELECT control.execute_building_invitation_attempt(
+                @building, @actor, @attempt, @operation, @invitation, @email, @role, @subject, @correlation)
+            """);
+        command.Parameters.AddWithValue("building", buildingId);
+        command.Parameters.AddWithValue("actor", ownerId);
+        command.Parameters.AddWithValue("attempt", attemptId);
+        command.Parameters.AddWithValue("operation", operation);
+        command.Parameters.AddWithValue("invitation", NpgsqlDbType.Uuid, (object?)invitationId ?? DBNull.Value);
+        command.Parameters.AddWithValue("email", NpgsqlDbType.Text, (object?)email ?? DBNull.Value);
+        command.Parameters.AddWithValue("role", NpgsqlDbType.Text, (object?)role?.ToString().ToLowerInvariant() ?? DBNull.Value);
+        AddAudit(command, audit);
+        var result = command.ExecuteScalar() as string
+            ?? throw new InvalidDataException("Missing invitation attempt result.");
+        transaction.Commit();
+        return result;
     }
 
     public int Expire(int limit)

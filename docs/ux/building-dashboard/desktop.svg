@@ -1,57 +1,108 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900" role="img" aria-labelledby="title desc">
-  <title id="title">Proposed building dashboard, desktop</title>
-  <desc id="desc">A light dashboard with a schematic map left, a searchable list of three buildings right, and navigation and edit actions for the selected building. Fictional data.</desc>
-  <rect width="1440" height="900" fill="#f5f7fb"/>
-  <g font-family="Segoe UI, sans-serif" fill="#17243a">
-    <rect width="1440" height="68" fill="#ffffff"/>
-    <rect x="34" y="17" width="34" height="34" rx="9" fill="#dff3ef"/>
-    <text x="45" y="40" font-size="18" font-weight="700" fill="#087568">L</text>
-    <text x="80" y="42" font-size="16" font-weight="700">Building systems / Buildings</text>
-    <text x="1280" y="42" font-size="15">Alex Morgan</text>
-    <text x="1370" y="42" font-size="15" fill="#1856a8">Sign out</text>
-    <text x="40" y="112" font-size="13" font-weight="700" letter-spacing="2" fill="#536176">YOUR WORKSPACE</text>
-    <text x="40" y="151" font-size="30" font-weight="700">Your buildings</text>
-    <text x="40" y="179" font-size="16" fill="#536176">Choose a building to open its controls or instrumentation.</text>
-    <rect x="1192" y="115" width="208" height="48" rx="9" fill="#1d4ed8"/>
-    <text x="1233" y="145" font-size="16" font-weight="600" fill="#ffffff">+ Add building</text>
-    <rect x="40" y="206" width="1360" height="54" rx="10" fill="#eaf3ff" stroke="#a8c8f4"/>
-    <text x="58" y="239" font-size="16">1 pending building invitation</text>
-    <text x="1196" y="239" font-size="16" font-weight="600" fill="#174b92">Review invitations →</text>
-    <rect x="40" y="284" width="810" height="560" rx="14" fill="#dce8e2" stroke="#c1d0ca"/>
-    <path d="M40 435 L330 284 M40 675 L740 284 M175 844 L850 461 M480 844 L850 638" fill="none" stroke="#ffffff" stroke-width="24" opacity=".8"/>
-    <path d="M40 355 L850 728 M40 620 L550 844 M300 284 L850 510" fill="none" stroke="#b3c9c1" stroke-width="8"/>
-    <path d="M72 715 C190 620 195 480 315 420 S530 340 750 290" fill="none" stroke="#a9cbdc" stroke-width="45" opacity=".8"/>
-    <rect x="60" y="302" width="196" height="48" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
-    <text x="76" y="332" font-size="15" font-weight="600">Building locations</text>
-    <circle cx="414" cy="480" r="20" fill="#1d4ed8" stroke="#ffffff" stroke-width="4"/>
-    <text x="408" y="486" font-size="17" font-weight="700" fill="#ffffff">1</text>
-    <circle cx="635" cy="645" r="18" fill="#087568" stroke="#ffffff" stroke-width="4"/>
-    <text x="629" y="651" font-size="16" font-weight="700" fill="#ffffff">2</text>
-    <rect x="60" y="786" width="260" height="40" rx="8" fill="#ffffff"/>
-    <a href="https://www.openstreetmap.org/copyright">
-      <text x="75" y="812" font-size="14" fill="#174b92">© OpenStreetMap contributors</text>
-    </a>
-    <rect x="874" y="284" width="526" height="560" rx="14" fill="#ffffff" stroke="#e1e7ef"/>
-    <text x="898" y="321" font-size="20" font-weight="700">Buildings</text>
-    <text x="1329" y="321" font-size="14" fill="#536176">3 total</text>
-    <rect x="898" y="340" width="478" height="46" rx="8" fill="#ffffff" stroke="#9baabc"/>
-    <text x="914" y="369" font-size="16" fill="#536176">Search buildings</text>
-    <rect x="898" y="404" width="478" height="214" rx="10" fill="#f2f7ff" stroke="#2d63c8" stroke-width="2"/>
-    <text x="914" y="434" font-size="18" font-weight="700">1  North Campus</text>
-    <text x="914" y="459" font-size="15" fill="#536176">Owner · Selected</text>
-    <rect x="914" y="475" width="208" height="46" rx="8" fill="#1d4ed8"/>
-    <text x="939" y="504" font-size="15" font-weight="600" fill="#ffffff">Building Control</text>
-    <rect x="1132" y="475" width="228" height="46" rx="8" fill="#ffffff" stroke="#64748b"/>
-    <text x="1168" y="504" font-size="15" font-weight="600">Instrumentation</text>
-    <rect x="914" y="535" width="208" height="46" rx="8" fill="#ffffff" stroke="#64748b"/>
-    <text x="963" y="564" font-size="15" font-weight="600">Edit design</text>
-    <rect x="1132" y="535" width="228" height="46" rx="8" fill="#ffffff" stroke="#64748b"/>
-    <text x="1195" y="564" font-size="15" font-weight="600">Edit details</text>
-    <text x="914" y="652" font-size="17" font-weight="700">2  Riverside Office</text>
-    <text x="914" y="676" font-size="15" fill="#536176">Viewer</text>
-    <line x1="898" y1="695" x2="1376" y2="695" stroke="#e1e7ef"/>
-    <text x="914" y="729" font-size="17" font-weight="700">West Annex</text>
-    <text x="914" y="753" font-size="15" fill="#536176">Operator · Location not set</text>
-    <text x="898" y="809" font-size="14" fill="#536176">Select a building to see available actions.</text>
+  <title id="title">Building dashboard workspace, desktop design</title>
+  <desc id="desc">Light dashboard reference with a simplified header, schematic map and searchable building list. Selected North Campus offers labeled Building Control, Lighting Instrumentation, Edit design and More actions with decorative icons; other rows offer Select. Buildings and locations are fictional.</desc>
+  <defs>
+    <symbol id="action-control" viewBox="0 0 24 24"><path d="M4 21V4h12v17M16 10h4v11M2 21h20M8 8h1m3 0h1M8 12h1m3 0h1M9 21v-5h3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="action-light" viewBox="0 0 24 24"><path d="M8 14a6 6 0 1 1 8 0c-1 1-1 2-1 3H9c0-1 0-2-1-3M9 20h6m-5 2h4M12 1v1M3 5l1 1m16-1-1 1M1 12h2m18 0h2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="action-edit" viewBox="0 0 24 24"><path d="m16 3 5 5L9 20l-6 1 1-6ZM13 6l5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <clipPath id="map-clip"><rect x="48" y="291" width="790" height="532" rx="14"/></clipPath>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="4" stdDeviation="9" flood-color="#273b50" flood-opacity=".08"/></filter>
+  </defs>
+  <rect width="1440" height="900" fill="#f3f6fa"/>
+  <g font-family="Segoe UI, sans-serif">
+    <rect width="1440" height="72" fill="#fff"/>
+    <path d="M0 71.5h1440" stroke="#e4eaf1"/>
+    <rect x="36" y="19" width="34" height="34" rx="10" fill="#146c66"/>
+    <path d="M45 42V30h6v-4h5v16m-11 0h15" stroke="#fff" stroke-width="2" fill="none"/>
+    <text x="84" y="42" fill="#17243a" font-size="17" font-weight="700">Building systems</text>
+    <path d="M252 24v24" stroke="#e2e8f0"/>
+    <text x="274" y="42" fill="#1759b1" font-size="15" font-weight="700">Buildings</text>
+    <path d="M274 70h63" stroke="#175bc2" stroke-width="3"/>
+    <circle cx="1303" cy="36" r="18" fill="#e1f1ed"/>
+    <text x="1294" y="41" fill="#146c66" font-size="13" font-weight="700">AM</text>
+    <text x="1332" y="41" fill="#17243a" font-size="14" font-weight="600">Account</text>
+    <path d="M1398 33l5 5 5-5" fill="none" stroke="#526278" stroke-width="2"/>
+
+    <text x="48" y="119" fill="#146c66" font-size="12" font-weight="700" letter-spacing="2">YOUR WORKSPACE</text>
+    <text x="48" y="157" fill="#17243a" font-size="30" font-weight="700">Your buildings</text>
+    <text x="48" y="185" fill="#596b80" font-size="15">Select a building to open its systems and manage access.</text>
+    <rect x="1227" y="120" width="165" height="48" rx="9" fill="#175bc2"/>
+    <path d="M1247 136v16m-8-8h16" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
+    <text x="1263" y="150" fill="#fff" font-size="15" font-weight="600">Add building</text>
+
+    <rect x="48" y="218" width="1344" height="56" rx="10" fill="#eaf3ff" stroke="#c6dcf8"/>
+    <circle cx="75" cy="246" r="13" fill="#d5e7ff"/>
+    <path d="M70 242h10v8H70z M70 242l5 4 5-4" fill="none" stroke="#1759b1" stroke-width="1.5" stroke-linejoin="round"/>
+    <text x="99" y="251" fill="#233951" font-size="15" font-weight="600">1 pending building invitation</text>
+    <text x="1233" y="251" fill="#1759b1" font-size="14" font-weight="700">Review invitation  ›</text>
+
+    <rect x="48" y="291" width="790" height="532" rx="14" fill="#ddebe4" stroke="#cdded6"/>
+    <g clip-path="url(#map-clip)">
+      <path d="M48 291h790v532H48z" fill="#ddebe4"/>
+      <path d="M64 302h195l-55 100H48v-52zM680 291h158v132l-117-25zM48 716l169-76 98 183H48zM708 629l130-66v260H619z" fill="#d0e3d8"/>
+      <path d="M72 736C187 655 211 520 317 463S513 368 772 293" fill="none" stroke="#a9cddd" stroke-width="40" opacity=".85"/>
+      <path d="M48 428L398 291M48 704L763 291M186 823L838 455M497 823L838 642" fill="none" stroke="#fff" stroke-width="24" opacity=".9"/>
+      <path d="M48 360L838 704M48 607L550 823M288 291L838 513" fill="none" stroke="#b8cec5" stroke-width="7"/>
+      <path d="M118 393l62-24 34 64-61 24zM247 624l67-36 37 63-65 37zM651 423l63-35 45 74-63 35zM533 696l67-36 36 62-67 38z" fill="#c9d9d0" stroke="#bbd0c4"/>
+    </g>
+    <g filter="url(#shadow)">
+      <rect x="68" y="311" width="191" height="48" rx="9" fill="#fff"/>
+      <rect x="776" y="311" width="44" height="44" rx="8" fill="#fff"/>
+      <rect x="776" y="363" width="44" height="44" rx="8" fill="#fff"/>
+    </g>
+    <circle cx="89" cy="335" r="7" fill="none" stroke="#146c66" stroke-width="2"/>
+    <circle cx="89" cy="335" r="2" fill="#146c66"/>
+    <text x="104" y="340" fill="#24364a" font-size="14" font-weight="600">Building locations</text>
+    <path d="M790 333h16m-8-8v16M790 385h16" stroke="#354d63" stroke-width="2" stroke-linecap="round"/>
+    <circle cx="435" cy="506" r="25" fill="#175bc2" stroke="#fff" stroke-width="5"/>
+    <text x="429" y="512" fill="#fff" font-size="16" font-weight="700">1</text>
+    <circle cx="645" cy="648" r="20" fill="#168575" stroke="#fff" stroke-width="4"/>
+    <text x="639" y="654" fill="#fff" font-size="15" font-weight="700">2</text>
+    <rect x="68" y="778" width="257" height="32" rx="6" fill="#fff" opacity=".96"/>
+    <a href="https://www.openstreetmap.org/copyright"><text x="80" y="799" fill="#1759b1" font-size="12">© OpenStreetMap contributors</text></a>
+
+    <rect x="858" y="291" width="534" height="532" rx="14" fill="#fff" stroke="#e0e8f0"/>
+    <text x="882" y="328" fill="#17243a" font-size="20" font-weight="700">Buildings</text>
+    <text x="1324" y="328" fill="#65758a" font-size="13">3 total</text>
+    <rect x="882" y="345" width="486" height="48" rx="8" fill="#fff" stroke="#aebdcd"/>
+    <circle cx="904" cy="368" r="6" fill="none" stroke="#65758a" stroke-width="2"/>
+    <path d="M908 372l5 5" stroke="#65758a" stroke-width="2" stroke-linecap="round"/>
+    <text x="926" y="373" fill="#65758a" font-size="14">Search buildings</text>
+
+    <rect x="882" y="409" width="486" height="197" rx="10" fill="#f1f6ff" stroke="#80a9e3" stroke-width="1.5"/>
+    <circle cx="908" cy="439" r="14" fill="#175bc2"/>
+    <text x="904" y="444" fill="#fff" font-size="12" font-weight="700">1</text>
+    <text x="931" y="442" fill="#17243a" font-size="17" font-weight="700">North Campus</text>
+    <rect x="1267" y="427" width="79" height="26" rx="13" fill="#dcecff"/>
+    <text x="1281" y="445" fill="#1759b1" font-size="12" font-weight="700">Selected</text>
+    <text x="931" y="468" fill="#596b80" font-size="14">Owner · Location set</text>
+    <rect x="902" y="485" width="190" height="46" rx="8" fill="#175bc2"/>
+    <use href="#action-control" x="915" y="498" width="20" height="20" color="#fff"/>
+    <text x="943" y="513" fill="#fff" font-size="14" font-weight="600">Building Control</text>
+    <rect x="1102" y="485" width="244" height="46" rx="8" fill="#fff" stroke="#99acc0"/>
+    <use href="#action-light" x="1115" y="498" width="20" height="20" color="#263951"/>
+    <text x="1143" y="513" fill="#263951" font-size="14" font-weight="600">Lighting Instrumentation</text>
+    <rect x="902" y="543" width="134" height="44" rx="8" fill="#fff" stroke="#99acc0"/>
+    <use href="#action-edit" x="915" y="555" width="20" height="20" color="#263951"/>
+    <text x="943" y="571" fill="#263951" font-size="14" font-weight="600">Edit design</text>
+    <rect x="1046" y="543" width="102" height="44" rx="8" fill="#fff" stroke="#99acc0"/>
+    <text x="1064" y="571" fill="#263951" font-size="14" font-weight="600">More</text>
+    <path d="m1117 562 6 6 6-6" fill="none" stroke="#263951" stroke-width="2" stroke-linecap="round"/>
+    <text x="1160" y="570" fill="#596b80" font-size="12">Details and access in More.</text>
+
+    <circle cx="908" cy="644" r="14" fill="#e1f2ed"/>
+    <text x="904" y="649" fill="#146c66" font-size="12" font-weight="700">2</text>
+    <text x="931" y="642" fill="#17243a" font-size="16" font-weight="700">Riverside Office</text>
+    <text x="931" y="666" fill="#596b80" font-size="13">Viewer</text>
+    <rect x="1257" y="625" width="89" height="44" rx="8" fill="#fff" stroke="#99acc0"/>
+    <text x="1278" y="653" fill="#1759b1" font-size="14" font-weight="600">Select</text>
+    <path d="M902 684h444" stroke="#e4ebf2"/>
+    <circle cx="908" cy="721" r="14" fill="#eef2f6"/>
+    <path d="M908 715v12m-5-6h10" stroke="#738397" stroke-width="1.5"/>
+    <text x="931" y="719" fill="#17243a" font-size="16" font-weight="700">West Annex</text>
+    <text x="931" y="743" fill="#596b80" font-size="13">Operator · Location not set</text>
+    <rect x="1257" y="704" width="89" height="44" rx="8" fill="#fff" stroke="#99acc0"/>
+    <text x="1278" y="732" fill="#1759b1" font-size="14" font-weight="600">Select</text>
+    <text x="48" y="861" fill="#66788e" font-size="12">DESIGN REFERENCE  ·  Fictional data  ·  Schematic map</text>
   </g>
 </svg>

@@ -13,6 +13,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Drawer, Menu, MenuItem, ThemeProvider, createTheme } from '@mui/material';
 
+vi.mock('../../../src/shell/ui/frontend/building-map-cesium.js', () => ({
+  createBuildingMap: () => ({ setBuildings() {}, getView() {}, resize() {}, destroy() {} })
+}));
+
 interface UserFixture {
   userId: string;
   name: string;
@@ -99,6 +103,11 @@ function mockPopup() {
   return { replace, close };
 }
 
+function signOutFromMenu() {
+  fireEvent.click(screen.getByRole('button', { name: text.accountMenu }));
+  fireEvent.click(screen.getByRole('menuitem', { name: text.signOut }));
+}
+
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
 
 afterEach(() => {
@@ -112,12 +121,8 @@ afterEach(() => {
 
 it('keeps recovery focus outlines distinguishable against both site backgrounds', () => {
   const css = readFileSync(resolve('src', 'shared', 'frontend', 'building-site.css'), 'utf8');
-  const dark = css.match(/\.building-selection-state--control :focus-visible\s*\{\s*outline-color:\s*(#[0-9a-f]{6})/i)?.[1];
   const light = css.match(/\.building-selection-state :focus-visible\s*\{\s*outline:\s*3px solid\s*(#[0-9a-f]{6})/i)?.[1];
-  const control = readFileSync(resolve('src', 'building-control', 'ui', 'frontend', 'simulator.css'), 'utf8')
-    .match(/body\s*\{[^}]*background:\s*(#[0-9a-f]{6})/i)?.[1];
-  const instrumentation = readFileSync(resolve('src', 'instrumentation', 'ui', 'frontend', 'base.css'), 'utf8')
-    .match(/background:\s*(#[0-9a-f]{6})/i)?.[1];
+  const background = css.match(/\.building-selection-state\s*\{[^}]*background:\s*(#[0-9a-f]{6})/i)?.[1];
   const luminance = (color: string) => {
     const components = [1, 3, 5].map(index => parseInt(color.slice(index, index + 2), 16) / 255)
       .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
@@ -128,8 +133,7 @@ it('keeps recovery focus outlines distinguishable against both site backgrounds'
     const values = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
     return (values[0]! + 0.05) / (values[1]! + 0.05);
   };
-  expect(contrast(dark, control)).toBeGreaterThanOrEqual(3);
-  expect(contrast(light, instrumentation)).toBeGreaterThanOrEqual(3);
+  expect(contrast(light, background)).toBeGreaterThanOrEqual(3);
 });
 
 it('shows loading, then a signed-out sign-in action', async () => {
@@ -150,8 +154,10 @@ it('shows both sites for an authorized building without global site permissions'
     ? response(200, [{ id: buildingId, name: 'Main building' }])
     : response(200, { ...profile, permissions: ['accounts:admin'] })));
   render(<AccountBoundary>{account => <Dashboard account={account} />}</AccountBoundary>);
-  expect(await screen.findByText('Taylor')).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Manage users' }).getAttribute('href')).toBe('/users');
+  expect((await screen.findByRole('button', { name: text.accountMenu })).textContent).toContain('Taylor');
+  fireEvent.click(screen.getByRole('button', { name: text.accountMenu }));
+  expect(screen.getByRole('menuitem', { name: 'People and access' }).getAttribute('href')).toBe('/people');
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
   expect((await screen.findByRole('link', { name: 'Building Control' })).getAttribute('href'))
     .toBe(`/building-control/?buildingId=${buildingId}`);
   expect(screen.getByRole('link', { name: 'Lighting Instrumentation' }).getAttribute('href'))
@@ -190,7 +196,7 @@ it('clears the account Home link when search removes selection without restoring
   await screen.findByRole('link', { name: text.control });
   expect(screen.getByRole('link', { name: text.home }).getAttribute('href')).toBe(`/?buildingId=${id}`);
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'No match' } });
-  await waitFor(() => expect(screen.getByRole('link', { name: text.home }).getAttribute('href')).toBe('/'));
+  await waitFor(() => expect(screen.getByRole('link', { name: text.home }).getAttribute('href')).toBe('/?buildingSelection=none'));
   expect(new URLSearchParams(window.location.search).has('buildingId')).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
   expect(screen.getByRole('button', { name: 'Select North Campus' }).getAttribute('aria-pressed')).toBe('false');
@@ -285,7 +291,7 @@ it.each(['drawer', 'menu'])('contains the real MUI %s portal while account acces
   overlay.focus();
   fireEvent.focus(window);
   await screen.findByText(text.signedOut);
-  expect(required(document.activeElement)).toBe(screen.getByRole('link', { name: text.home }));
+  expect(required(document.activeElement)).toBe(screen.getByRole('link', { name: text.title }));
   expect(screen.queryByRole(kind === 'drawer' ? 'button' : 'menuitem', { name: 'Private overlay' })).toBeNull();
   expect(required(overlay.closest<HTMLElement>('[data-protected-content]')).hidden).toBe(true);
   expect(required(overlay.closest<HTMLElement>('[data-protected-content]')).hasAttribute('inert')).toBe(true);
@@ -294,7 +300,7 @@ it.each(['drawer', 'menu'])('contains the real MUI %s portal while account acces
   expect(document.activeElement).toBe(signIn);
   fireEvent.focus(window);
   await waitFor(() => expect(screen.getByText('Private overlay')).toBe(overlay));
-  await waitFor(() => expect(document.activeElement).toBe(overlay));
+  expect(document.activeElement).not.toBe(overlay);
   expect(screen.getByLabelText('Draft')).toBe(draft);
   expect(draft.value).toBe('unsaved');
 });
@@ -315,6 +321,85 @@ it('preserves in-progress work while rechecking an account on focus', async () =
   await act(async () => { resolve(response(200, profile)); });
   expect(screen.getByLabelText('Draft')).toBe(draft);
   expect(draft.value).toBe('unsaved');
+});
+
+it('restores focus after a same-account recheck only when focus stayed on the shell', async () => {
+  let resolve!: (response: FetchResponseFixture) => void;
+  const fetcher = fetchMock(async () => response(200, profile));
+  fetcher.mockResolvedValueOnce(response(200, profile))
+    .mockImplementationOnce(() => new Promise<FetchResponseFixture>(done => { resolve = done; }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<AccountBoundary>{() => <label>Draft<input /></label>}</AccountBoundary>);
+  const draft = input(await screen.findByLabelText('Draft'));
+  draft.focus();
+  fireEvent.focus(window);
+  expect(document.activeElement).toBe(screen.getByRole('link', { name: text.title }));
+  await act(async () => { resolve(response(200, profile)); });
+  expect(document.activeElement).toBe(draft);
+});
+
+it('waits for retained content to become visible before restoring focus', async () => {
+  let resolve!: (response: FetchResponseFixture) => void;
+  let setHidden!: (hidden: boolean) => void;
+  const fetcher = fetchMock(async () => response(200, profile));
+  fetcher.mockResolvedValueOnce(response(200, profile))
+    .mockImplementationOnce(() => new Promise<FetchResponseFixture>(done => { resolve = done; }));
+  vi.stubGlobal('fetch', fetcher);
+  function Content() {
+    const [hidden, update] = React.useState(false);
+    setHidden = update;
+    return <div hidden={hidden}><label>Draft<input /></label></div>;
+  }
+  render(<AccountBoundary>{() => <Content />}</AccountBoundary>);
+  const draft = input(await screen.findByLabelText('Draft'));
+  draft.focus();
+  fireEvent.focus(window);
+  act(() => { setHidden(true); });
+  await act(async () => { resolve(response(200, profile)); });
+  const home = screen.getByRole('link', { name: text.title });
+  expect(document.activeElement).toBe(home);
+  act(() => { setHidden(false); });
+  await waitFor(() => expect(document.activeElement).toBe(draft));
+});
+
+it('does not restore delayed focus after the user moves away and back', async () => {
+  let resolve!: (response: FetchResponseFixture) => void;
+  let setHidden!: (hidden: boolean) => void;
+  const fetcher = fetchMock(async () => response(200, profile));
+  fetcher.mockResolvedValueOnce(response(200, profile))
+    .mockImplementationOnce(() => new Promise<FetchResponseFixture>(done => { resolve = done; }));
+  vi.stubGlobal('fetch', fetcher);
+  function Content() {
+    const [hidden, update] = React.useState(false);
+    setHidden = update;
+    return <div hidden={hidden}><label>Draft<input /></label></div>;
+  }
+  render(<AccountBoundary>{() => <Content />}</AccountBoundary>);
+  input(await screen.findByLabelText('Draft')).focus();
+  fireEvent.focus(window);
+  act(() => { setHidden(true); });
+  await act(async () => { resolve(response(200, profile)); });
+  const home = screen.getByRole('link', { name: text.title });
+  screen.getByRole('button', { name: 'Account menu' }).focus();
+  home.focus();
+  await act(async () => { setHidden(false); });
+  expect(document.activeElement).toBe(home);
+});
+
+it('does not restore focus when the user moves away and back during the account check', async () => {
+  let resolve!: (response: FetchResponseFixture) => void;
+  const fetcher = fetchMock(async () => response(200, profile));
+  fetcher.mockResolvedValueOnce(response(200, profile))
+    .mockImplementationOnce(() => new Promise<FetchResponseFixture>(done => { resolve = done; }));
+  vi.stubGlobal('fetch', fetcher);
+  render(<AccountBoundary>{() => <label>Draft<input /></label>}</AccountBoundary>);
+  input(await screen.findByLabelText('Draft')).focus();
+  fireEvent.focus(window);
+  const home = screen.getByRole('link', { name: text.title });
+  screen.getByRole('link', { name: text.home }).focus();
+  home.focus();
+  await act(async () => { resolve(response(200, profile)); });
+  expect(document.activeElement).toBe(home);
 });
 
 it('hides and retains private content when a focus recheck loses permission', async () => {
@@ -343,7 +428,8 @@ it('reports local sign-out when provider logout fails', async () => {
     return response(200, { authenticated: false });
   }));
   render(<AccountBoundary>{() => <p>Private content</p>}</AccountBoundary>);
-  fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+  await screen.findByRole('button', { name: text.accountMenu });
+  signOutFromMenu();
   await screen.findByText('Signed out of this application. Identity provider sign-out could not be completed; sign out there separately.');
   expect(required(screen.queryByText('Private content')?.closest<HTMLElement>('[data-protected-content]') ?? null).hidden).toBe(true);
 });
@@ -400,7 +486,7 @@ it('remounts the protected subtree for a different account without exposing the 
   const draft = input(await screen.findByLabelText('Draft'));
   fireEvent.change(draft, { target: { value: 'private draft' } });
   fireEvent.focus(window);
-  await screen.findByText('Other User');
+  await waitFor(() => expect(screen.getByRole('button', { name: text.accountMenu }).textContent).toContain('Other User'));
   await waitFor(() => expect(screen.getByLabelText('Draft')).not.toBe(draft));
   expect(inputByLabelText('Draft').value).toBe('');
   expect(draft.isConnected).toBe(false);
@@ -411,11 +497,14 @@ it('signs out in another window and restores the same draft after reauthenticati
   vi.stubGlobal('fetch', fetchMock(async url => url.startsWith('/auth/logout')
     ? response(200, { logoutUrl: 'https://identity.example.test/logout' })
     : response(200, profile)));
-  render(<AccountBoundary>{() => <label>Draft<input /></label>}</AccountBoundary>);
+  render(<AccountBoundary signedOutContent={() => <p>Landing content</p>}>
+    {() => <label>Draft<input /></label>}
+  </AccountBoundary>);
   const draft = input(await screen.findByLabelText('Draft'));
   fireEvent.change(draft, { target: { value: 'unsaved' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+  signOutFromMenu();
   await screen.findByText('Sign in to continue.');
+  expect(screen.queryByText('Landing content')).toBeNull();
   expect(popup.replace).toHaveBeenCalledWith('https://identity.example.test/logout');
   expect(screen.queryByRole('textbox', { name: 'Draft' })).toBeNull();
   expect(screen.getAllByRole('link', { name: 'Sign in' })[0].getAttribute('target')).toBe('_blank');
@@ -432,7 +521,7 @@ it('does not sign out or navigate if the provider window is blocked', async () =
   render(<AccountBoundary>{() => <label>Draft<input /></label>}</AccountBoundary>);
   const draft = input(await screen.findByLabelText('Draft'));
   fireEvent.change(draft, { target: { value: 'unsaved' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+  signOutFromMenu();
   await screen.findByText(text.signOutPopupBlocked);
   expect(screen.getByLabelText('Draft')).toBe(draft);
   expect(draft.value).toBe('unsaved');
@@ -450,7 +539,7 @@ it('times out a stalled logout response body and keeps the draft hidden', async 
   const draft = input(await screen.findByLabelText('Draft'));
   fireEvent.change(draft, { target: { value: 'unsaved' } });
   vi.useFakeTimers();
-  fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+  signOutFromMenu();
   expect(screen.getByRole('status').textContent).toContain(text.signingOut);
   expect(screen.queryByRole('textbox', { name: 'Draft' })).toBeNull();
   await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
@@ -468,7 +557,7 @@ it('times out a stalled session response body without revealing the draft', asyn
   render(<AccountBoundary>{() => <label>Draft<input /></label>}</AccountBoundary>);
   const draft = input(await screen.findByLabelText('Draft'));
   vi.useFakeTimers();
-  fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+  signOutFromMenu();
   await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
   expect(screen.getByText(text.signOutFailed)).toBeTruthy();
   expect(screen.queryByRole('textbox', { name: 'Draft' })).toBeNull();
@@ -494,6 +583,8 @@ it('invites by name and email with CSRF and reloads authoritative users', async 
   vi.stubGlobal('fetch', fetcher);
   render(<Users />);
   await screen.findByText('No users found.');
+  expect(screen.getByRole('heading', { name: 'Invite to application' })).toBeTruthy();
+  expect(screen.getByText(/This does not grant access to any building/)).toBeTruthy();
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'A User' } });
   fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'user@example.test' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
@@ -861,16 +952,24 @@ it('rechecks the authorized building list after account recovery', async () => {
 it('creates a building for callers with the global create permission', async () => {
   const existingId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const createdId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const created = { id: createdId, name: 'New building', latitude: null, longitude: null, detailsRevision: '1' };
+  let committed = false;
   const fetcher = fetchMock(async (url, options) => {
     if (url === '/api/accounts/me')
       return response(200, { ...profile, permissions: ['simulator:read', 'buildings:create'] });
-    if (url === '/api/building-control/buildings' && options?.method === 'POST')
-      return response(201, { id: createdId, name: 'New building', latitude: null, longitude: null, detailsRevision: '1' });
-    return response(200, [{ id: existingId, name: 'Existing building' }]);
+    if (url === '/api/building-control/buildings' && options?.method === 'POST') {
+      committed = true;
+      return response(201, created);
+    }
+    return response(200, [
+      { id: existingId, name: 'Existing building' },
+      ...(committed ? [{ ...created, role: 'owner', floorCount: 3 }] : [])
+    ]);
   });
   vi.stubGlobal('fetch', fetcher);
   render(<AccountBoundary>{account => <Dashboard account={account} />}</AccountBoundary>);
   await screen.findByRole('button', { name: 'Select Existing building' });
+  fireEvent.click(screen.getByRole('button', { name: text.addBuilding }));
   fireEvent.change(screen.getByLabelText(text.newBuildingName), { target: { value: 'New building' } });
   fireEvent.submit(screen.getByRole('form', { name: text.addBuilding }));
 
@@ -878,7 +977,9 @@ it('creates a building for callers with the global create permission', async () 
   expect(new URLSearchParams(window.location.search).get('buildingId')).toBe(createdId);
   expect(screen.getByRole('link', { name: 'Building Control' }).getAttribute('href'))
     .toBe(`/building-control/?buildingId=${createdId}`);
-  const [, options] = requiredCall(fetcher.mock.calls.find(([, request]) => request?.method === 'POST'));
+  const posts = fetcher.mock.calls.filter(([, request]) => request?.method === 'POST');
+  expect(posts).toHaveLength(1);
+  const [, options] = requiredCall(posts[0]);
   expect(JSON.parse(requestBody(options ?? {}))).toEqual({ name: 'New building', latitude: null, longitude: null });
   expect(csrfToken(options ?? {})).toBe('1');
 });
@@ -895,6 +996,7 @@ it('shows the deployment limit response without losing the current selection', a
   }));
   render(<AccountBoundary>{account => <Dashboard account={account} />}</AccountBoundary>);
   await screen.findByRole('button', { name: 'Select Existing building' });
+  fireEvent.click(screen.getByRole('button', { name: text.addBuilding }));
   fireEvent.change(screen.getByLabelText(text.newBuildingName), { target: { value: 'Over limit' } });
   fireEvent.submit(screen.getByRole('form', { name: text.addBuilding }));
 
@@ -936,6 +1038,7 @@ it('requires a catalog refresh after an uncertain creation result', async () => 
   }));
   render(<Dashboard account={{ ...profile, permissions: ['buildings:create'] }} />);
   await screen.findByRole('button', { name: 'Select Existing building' });
+  fireEvent.click(screen.getByRole('button', { name: text.addBuilding }));
   fireEvent.change(screen.getByLabelText(text.newBuildingName), { target: { value: 'New building' } });
   fireEvent.submit(screen.getByRole('form', { name: text.addBuilding }));
 
@@ -954,7 +1057,7 @@ it('shows the complete selected building name outside the selector', async () =>
   ])));
   render(<Dashboard account={profile} />);
   await screen.findByRole('button', { name: `Select ${name.trim()}` });
-  expect(screen.getByText(text.selectedBuildingName, { exact: false }).textContent).toContain(name);
+  expect(screen.getByRole('button', { name: `Select ${name.trim()}` }).textContent).toContain(name.trim());
 });
 
 it.each(['list', 'details'])('times out a stalled %s response body and offers retry', async target => {
@@ -994,18 +1097,17 @@ it('aborts the selected-building request when its boundary unmounts', () => {
   expect(options?.signal?.aborted).toBe(true);
 });
 
-it('shows the selected building and marks the active site link', async () => {
+it('shows the selected building heading and links to the other site', async () => {
   const buildingId = '0195b7d0-96d1-7b11-9d8a-7744b0d1c516';
   window.history.replaceState({}, '', `/?buildingId=${buildingId}`);
   vi.stubGlobal('fetch', vi.fn(async () => response(200, { id: buildingId, name: 'North Campus' })));
   render(<BuildingSiteBoundary currentSite="instrumentation">{() => <p>Site content</p>}</BuildingSiteBoundary>);
 
-  expect(await screen.findByText('North Campus')).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Lighting Instrumentation' }).getAttribute('aria-current'))
-    .toBe('page');
-  expect(screen.getByRole('link', { name: 'Building Control' }).getAttribute('aria-current')).toBeNull();
-  expect(screen.getByRole('link', { name: /Selected building/ }).getAttribute('href'))
-    .toBe(`/?buildingId=${buildingId}`);
+  expect(await screen.findByRole('heading', { name: 'North Campus', level: 1 })).toBeTruthy();
+  expect(screen.getByRole('link', { name: text.openControl }).getAttribute('href'))
+    .toBe(`/building-control/?buildingId=${buildingId}`);
+  expect(screen.queryByRole('link', { name: text.openInstrumentation })).toBeNull();
+  expect(screen.queryByRole('link', { name: text.backToBuildings })).toBeNull();
   expect(screen.getByText('Site content')).toBeTruthy();
 });
 
@@ -1064,6 +1166,47 @@ it('provides shell recovery for a valid but unavailable building ID', async () =
   expect(screen.queryByText('Private site')).toBeNull();
   expect(screen.queryByRole('link', { name: text.control })).toBeNull();
   expect(screen.queryByRole('link', { name: text.instrumentation })).toBeNull();
+});
+
+it.each([200, 404])('retains keyboard focus across a building retry returning %s', async status => {
+  const buildingId = '0195b7d0-96d1-7b11-9d8a-7744b0d1c517';
+  let release!: (value: FetchResponseFixture) => void;
+  const pending = new Promise<FetchResponseFixture>(resolve => { release = resolve; });
+  window.history.replaceState({}, '', `/?buildingId=${buildingId}`);
+  const fetcher = fetchMock(async () => response(404));
+  fetcher.mockResolvedValueOnce(response(404)).mockReturnValueOnce(pending);
+  vi.stubGlobal('fetch', fetcher);
+  render(<BuildingSiteBoundary currentSite="control">{() => <p>Site</p>}</BuildingSiteBoundary>);
+  const retry = await screen.findByRole('button', { name: text.retry });
+  retry.focus();
+  fireEvent.click(retry);
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: text.buildingSelectionTitle }));
+  await act(async () => { release(response(status, { id: buildingId, name: 'North Campus' })); });
+  expect(document.activeElement).toBe(status === 200
+    ? screen.getByRole('heading', { name: 'North Campus' })
+    : screen.getByRole('button', { name: text.retry }));
+});
+
+it.each([200, 404])('does not reclaim focus after the user moves away during a retry returning %s', async status => {
+  const buildingId = '0195b7d0-96d1-7b11-9d8a-7744b0d1c517';
+  let release!: (value: FetchResponseFixture) => void;
+  const pending = new Promise<FetchResponseFixture>(resolve => { release = resolve; });
+  window.history.replaceState({}, '', `/?buildingId=${buildingId}`);
+  const fetcher = fetchMock(async () => response(404));
+  fetcher.mockResolvedValueOnce(response(404)).mockReturnValueOnce(pending);
+  vi.stubGlobal('fetch', fetcher);
+  render(<><button type="button">Elsewhere</button>
+    <BuildingSiteBoundary currentSite="control">{() => <p>Site</p>}</BuildingSiteBoundary></>);
+  const retry = await screen.findByRole('button', { name: text.retry });
+  retry.focus();
+  fireEvent.click(retry);
+  const heading = screen.getByRole('heading', { name: text.buildingSelectionTitle });
+  screen.getByRole('button', { name: 'Elsewhere' }).focus();
+  heading.focus();
+  await act(async () => { release(response(status, { id: buildingId, name: 'North Campus' })); });
+  expect(document.activeElement).not.toBe(status === 200
+    ? screen.getByRole('heading', { name: 'North Campus' })
+    : screen.getByRole('button', { name: text.retry }));
 });
 
 it('hides retained work on denial and revalidates before restoring it', async () => {

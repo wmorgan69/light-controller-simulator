@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760" role="img" aria-labelledby="title desc">
+  <title id="title">Building forms, desktop concepts</title>
+  <desc id="desc">Separate add and edit form examples. Each places the building name above a grouped pair of latitude and longitude fields. The edit example has confirmed editing access without another MFA prompt and a labeled Save details action with a decorative save icon.</desc>
+  <defs>
+    <symbol id="verified" viewBox="0 0 24 24"><path d="m12 2 8 3v6c0 5-4 8-8 11-4-3-8-6-8-11V5ZM8 12l3 3 5-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="save" viewBox="0 0 24 24"><path d="M4 3h13l4 4v14H3V3ZM7 3v6h9V3M7 21v-8h10v8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </defs>
+  <rect width="1200" height="760" fill="#f3f6fa"/>
+  <g font-family="Segoe UI, sans-serif">
+    <text x="48" y="58" fill="#17243a" font-size="26" font-weight="700">Building details</text>
+    <text x="48" y="85" fill="#52657d" font-size="15">Two separate form states · Fictional example</text>
+    <g fill="#fff" stroke="#dce6ef"><rect x="48" y="110" width="532" height="570" rx="14"/><rect x="620" y="110" width="532" height="570" rx="14"/></g>
+    <g fill="#17243a" font-size="21" font-weight="700"><text x="72" y="150">Add a building</text><text x="644" y="150">Edit building details</text></g>
+    <text x="72" y="178" fill="#52657d" font-size="14">Enter a name and an optional location.</text>
+    <use href="#verified" x="644" y="162" width="20" height="20" color="#246044"/>
+    <text x="672" y="178" fill="#246044" font-size="14">Editing access confirmed. No further MFA prompt.</text>
+    <g fill="#17243a" font-size="15"><text x="72" y="228">Building name</text><text x="644" y="228">Building name</text></g>
+    <g fill="#fff" stroke="#8498ae"><rect x="72" y="240" width="484" height="48" rx="7"/><rect x="644" y="240" width="484" height="48" rx="7"/></g>
+    <text x="660" y="270" fill="#17243a" font-size="15">North Campus</text>
+    <g fill="none" stroke="#cbd8e6"><rect x="72" y="323" width="484" height="183" rx="9"/><rect x="644" y="323" width="484" height="183" rx="9"/></g>
+    <g fill="#17243a" font-size="15" font-weight="700"><text x="88" y="349">Optional location</text><text x="660" y="349">Optional location</text></g>
+    <g fill="#52657d" font-size="13"><text x="88" y="373">Enter both coordinates or leave both empty.</text><text x="660" y="373">Enter both coordinates or leave both empty.</text></g>
+    <g fill="#17243a" font-size="14"><text x="88" y="404">Latitude</text><text x="318" y="404">Longitude</text><text x="660" y="404">Latitude</text><text x="890" y="404">Longitude</text></g>
+    <g fill="#fff" stroke="#8498ae"><rect x="88" y="414" width="214" height="48" rx="7"/><rect x="318" y="414" width="222" height="48" rx="7"/><rect x="660" y="414" width="214" height="48" rx="7"/><rect x="890" y="414" width="222" height="48" rx="7"/></g>
+    <g fill="#175bc2"><rect x="72" y="542" width="158" height="48" rx="8"/><rect x="644" y="542" width="164" height="48" rx="8"/></g>
+    <use href="#save" x="659" y="556" width="20" height="20" color="#fff"/>
+    <g fill="#fff" font-size="15" font-weight="700"><text x="91" y="572">Create building</text><text x="687" y="572">Save details</text></g>
+    <g fill="#fff" stroke="#8498ae"><rect x="242" y="542" width="100" height="48" rx="8"/><rect x="820" y="542" width="100" height="48" rx="8"/></g>
+    <g fill="#1759b1" font-size="15"><text x="267" y="572">Cancel</text><text x="845" y="572">Cancel</text></g>
+    <text x="644" y="631" fill="#52657d" font-size="13">If verification is needed, show Verify to edit before enabling fields.</text>
+    <text x="48" y="725" fill="#52657d" font-size="12">DESIGN REFERENCE · Independent add and edit states</text>
+  </g>
+</svg>

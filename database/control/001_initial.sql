@@ -541,7 +541,7 @@ CREATE TRIGGER controller_mqtt_retained_cleanup_updated_at BEFORE UPDATE ON cont
 CREATE TRIGGER audit_event_updated_at BEFORE UPDATE ON control.audit_event
     FOR EACH ROW EXECUTE FUNCTION control.set_updated_at();
 
-INSERT INTO control.schema_version (singleton_key, version) VALUES (1, 2);
+INSERT INTO control.schema_version (singleton_key, version) VALUES (1, 3);
 
 REVOKE ALL ON SCHEMA control FROM PUBLIC;
 GRANT USAGE ON SCHEMA control TO control_app;
@@ -583,3 +583,234 @@ GRANT EXECUTE ON FUNCTION control.create_building_invitation(uuid, uuid, text, t
     control.revoke_building_invitation(uuid, uuid, uuid, text, text),
     control.expire_building_invitations(integer), control.lock_provisioning_request(),
     control.finish_provisioning_request(uuid, boolean, boolean) TO control_app;
+
+-- Permanent attempt tombstones fence delayed requests.
+CREATE TABLE control.building_invitation_attempt (
+    id uuid PRIMARY KEY DEFAULT uuidv7(),
+    attempt_id uuid NOT NULL UNIQUE CHECK (attempt_id <> '00000000-0000-0000-0000-000000000000'::uuid),
+    building_id uuid NOT NULL REFERENCES control.building(id),
+    actor_user_id uuid NOT NULL CHECK (actor_user_id <> '00000000-0000-0000-0000-000000000000'::uuid),
+    status text NOT NULL CHECK (status IN ('completed', 'fenced')),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX building_invitation_attempt_building_created_idx
+    ON control.building_invitation_attempt (building_id, created_at);
+CREATE INDEX building_invitation_attempt_actor_created_idx
+    ON control.building_invitation_attempt (actor_user_id, created_at);
+CREATE TRIGGER building_invitation_attempt_updated_at BEFORE UPDATE ON control.building_invitation_attempt
+    FOR EACH ROW EXECUTE FUNCTION control.set_updated_at();
+
+CREATE FUNCTION control.execute_building_invitation_attempt(
+    p_building uuid, p_actor uuid, p_attempt uuid, p_operation text, p_invitation uuid,
+    p_email text, p_role text, p_subject text, p_correlation text)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, control AS $$
+DECLARE attempt control.building_invitation_attempt%ROWTYPE;
+DECLARE result text;
+DECLARE quota_now timestamptz;
+BEGIN
+    IF p_building IS NULL OR p_building = '00000000-0000-0000-0000-000000000000'::uuid
+       OR p_actor IS NULL OR p_actor = '00000000-0000-0000-0000-000000000000'::uuid
+       OR p_attempt IS NULL OR p_attempt = '00000000-0000-0000-0000-000000000000'::uuid
+       OR p_operation IS NULL OR p_operation NOT IN ('create', 'revoke', 'reconcile')
+       OR p_subject IS NULL OR length(trim(p_subject)) = 0
+       OR p_correlation IS NULL OR length(trim(p_correlation)) = 0 THEN
+        RAISE EXCEPTION 'Invalid invitation attempt or audit context' USING ERRCODE = '22023';
+    END IF;
+    -- Fresh statement snapshots after lock acquisition are required for the quota checks.
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'Invitation attempts require read committed isolation' USING ERRCODE = '25001';
+    END IF;
+
+    -- This lock exists even before the first attempt row. Hold it through transaction commit.
+    PERFORM pg_advisory_xact_lock(hashtextextended('building-invitation-attempt:' || p_attempt::text, 0));
+    -- Serialize each actor's quota across buildings and preserve legacy owner-then-building lock order.
+    PERFORM pg_advisory_xact_lock(hashtextextended('building-invitation-owner:' || p_actor::text, 0));
+    PERFORM 1 FROM control.building WHERE id = p_building FOR UPDATE;
+    IF NOT FOUND OR NOT EXISTS (SELECT 1 FROM control.building_member
+        WHERE building_id = p_building AND user_account_id = p_actor AND role = 'owner') THEN
+        RETURN 'not_authorized';
+    END IF;
+    SELECT * INTO attempt FROM control.building_invitation_attempt WHERE attempt_id = p_attempt;
+    IF FOUND THEN
+        IF attempt.building_id <> p_building
+           OR (p_operation <> 'reconcile' AND attempt.actor_user_id <> p_actor) THEN
+            RETURN 'attempt_conflict';
+        END IF;
+        RETURN CASE WHEN p_operation = 'reconcile' THEN attempt.status ELSE 'attempt_' || attempt.status END;
+    END IF;
+
+    -- New rows: at most 200 per actor per rolling hour (across buildings), 1000 per
+    -- building per rolling day, and 10000 retained per building. All operations count.
+    -- The actor advisory lock and building row lock serialize the respective checks.
+    -- At durable capacity, new mutations AND reconciliation fail closed with 429:
+    -- a rejected reconciliation is not a fence. Existing attempts remain readable.
+    -- Operators must provision a reviewed capacity increase; never delete tombstones,
+    -- since an arbitrarily delayed mutation could otherwise be applied.
+    quota_now := clock_timestamp();
+    IF EXISTS (SELECT 1 FROM control.building_invitation_attempt
+        WHERE actor_user_id = p_actor AND created_at > quota_now - interval '1 hour' OFFSET 199 LIMIT 1)
+       OR EXISTS (SELECT 1 FROM control.building_invitation_attempt
+        WHERE building_id = p_building AND created_at > quota_now - interval '24 hours' OFFSET 999 LIMIT 1)
+       OR EXISTS (SELECT 1 FROM control.building_invitation_attempt
+        WHERE building_id = p_building OFFSET 9999 LIMIT 1) THEN
+        RETURN 'attempt_rate_limited';
+    END IF;
+
+    IF p_operation = 'reconcile' THEN
+        INSERT INTO control.building_invitation_attempt (attempt_id, building_id, actor_user_id, status)
+        VALUES (p_attempt, p_building, p_actor, 'fenced');
+        INSERT INTO control.audit_event (actor_user_id, actor_subject, action, target_type, target_id, outcome, correlation_id)
+        VALUES (p_actor, p_subject, 'building.invitation.attempt.fenced', 'building_invitation_attempt',
+            'buildings/' || p_building::text || '/invitations/attempts/' || p_attempt::text, 'success', p_correlation);
+        RETURN 'fenced';
+    END IF;
+
+    IF p_operation = 'create' THEN
+        result := control.create_building_invitation(p_building, p_actor, p_email, p_role, p_subject, p_correlation);
+    ELSE
+        result := control.revoke_building_invitation(p_building, p_invitation, p_actor, p_subject, p_correlation);
+    END IF;
+    IF result NOT IN ('created', 'duplicate', 'rate_limited', 'changed', 'unavailable') OR result IS NULL THEN
+        RAISE EXCEPTION 'Invalid invitation operation result';
+    END IF;
+    INSERT INTO control.building_invitation_attempt (attempt_id, building_id, actor_user_id, status)
+    VALUES (p_attempt, p_building, p_actor, 'completed');
+    RETURN result;
+END $$;
+
+REVOKE ALL ON control.building_invitation_attempt FROM PUBLIC, control_app;
+REVOKE ALL ON FUNCTION control.execute_building_invitation_attempt(uuid, uuid, uuid, text, uuid, text, text, text, text)
+    FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION control.execute_building_invitation_attempt(uuid, uuid, uuid, text, uuid, text, text, text, text)
+    TO control_app;
+
+CREATE TABLE control.building_membership_attempt (
+    id uuid PRIMARY KEY DEFAULT uuidv7(),
+    attempt_id uuid NOT NULL UNIQUE CHECK (attempt_id <> '00000000-0000-0000-0000-000000000000'::uuid),
+    building_id uuid NOT NULL REFERENCES control.building(id),
+    actor_user_id uuid NOT NULL CHECK (actor_user_id <> '00000000-0000-0000-0000-000000000000'::uuid),
+    operation text NOT NULL CHECK (operation IN ('role', 'remove', 'leave', 'owner_fence')),
+    requires_mfa boolean NOT NULL,
+    status text NOT NULL CHECK (status IN ('completed', 'fenced')),
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX building_membership_attempt_building_created_idx
+    ON control.building_membership_attempt (building_id, created_at);
+CREATE INDEX building_membership_attempt_actor_created_idx
+    ON control.building_membership_attempt (actor_user_id, created_at);
+CREATE TRIGGER building_membership_attempt_updated_at BEFORE UPDATE ON control.building_membership_attempt
+    FOR EACH ROW EXECUTE FUNCTION control.set_updated_at();
+
+CREATE FUNCTION control.execute_building_membership_attempt(
+    p_building uuid, p_actor uuid, p_attempt uuid, p_operation text, p_user uuid, p_role text,
+    p_mfa boolean, p_subject text, p_correlation text)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, control AS $$
+DECLARE attempt control.building_membership_attempt%ROWTYPE;
+DECLARE actor_role text;
+DECLARE result text;
+DECLARE quota_now timestamptz;
+DECLARE stored_operation text;
+DECLARE mfa_required boolean;
+BEGIN
+    IF p_building IS NULL OR p_building = '00000000-0000-0000-0000-000000000000'::uuid
+       OR p_actor IS NULL OR p_actor = '00000000-0000-0000-0000-000000000000'::uuid
+       OR p_attempt IS NULL OR p_attempt = '00000000-0000-0000-0000-000000000000'::uuid
+       OR p_operation IS NULL OR p_operation NOT IN ('role', 'remove', 'leave', 'reconcile_owner', 'reconcile_leave')
+       OR p_mfa IS NULL OR p_subject IS NULL OR length(trim(p_subject)) = 0
+       OR p_correlation IS NULL OR length(trim(p_correlation)) = 0
+       OR (p_operation IN ('role', 'remove') AND
+           (p_user IS NULL OR p_user = '00000000-0000-0000-0000-000000000000'::uuid))
+       OR (p_operation = 'role' AND (p_role IS NULL OR p_role NOT IN ('viewer', 'operator', 'editor', 'owner'))) THEN
+        RAISE EXCEPTION 'Invalid membership attempt or audit context' USING ERRCODE = '22023';
+    END IF;
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'Membership attempts require read committed isolation' USING ERRCODE = '25001';
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(hashtextextended('building-membership-attempt:' || p_attempt::text, 0));
+    PERFORM pg_advisory_xact_lock(hashtextextended('building-membership-attempt-actor:' || p_actor::text, 0));
+    PERFORM 1 FROM control.building WHERE id = p_building FOR UPDATE;
+    IF NOT FOUND THEN RETURN 'building_not_found'; END IF;
+    SELECT role INTO actor_role FROM control.building_member
+        WHERE building_id = p_building AND user_account_id = p_actor;
+    SELECT * INTO attempt FROM control.building_membership_attempt WHERE attempt_id = p_attempt;
+
+    IF p_operation = 'reconcile_leave' THEN
+        -- A former member may recover only their own previously recorded self-leave.
+        IF attempt.id IS NOT NULL AND attempt.building_id = p_building
+           AND attempt.actor_user_id = p_actor AND attempt.operation = 'leave' THEN
+            IF attempt.requires_mfa AND NOT p_mfa THEN RETURN 'mfa_required'; END IF;
+            RETURN attempt.status;
+        END IF;
+        IF actor_role IS NULL THEN RETURN 'not_authorized'; END IF;
+        IF actor_role = 'owner' AND NOT p_mfa THEN RETURN 'mfa_required'; END IF;
+        IF attempt.id IS NOT NULL THEN RETURN 'attempt_conflict'; END IF;
+        stored_operation := 'leave';
+        mfa_required := actor_role = 'owner';
+    ELSE
+        IF p_operation = 'leave' THEN
+            IF actor_role IS NULL THEN RETURN 'not_authorized'; END IF;
+            IF actor_role = 'owner' AND NOT p_mfa THEN RETURN 'mfa_required'; END IF;
+        ELSE
+            IF actor_role IS DISTINCT FROM 'owner' THEN RETURN 'not_authorized'; END IF;
+            IF NOT p_mfa THEN RETURN 'mfa_required'; END IF;
+        END IF;
+        IF attempt.id IS NOT NULL THEN
+            IF attempt.building_id <> p_building
+               OR (p_operation <> 'reconcile_owner' AND
+                   (attempt.actor_user_id <> p_actor OR attempt.operation <> p_operation)) THEN
+                RETURN 'attempt_conflict';
+            END IF;
+            RETURN CASE WHEN p_operation = 'reconcile_owner' THEN attempt.status ELSE 'attempt_' || attempt.status END;
+        END IF;
+        stored_operation := CASE WHEN p_operation = 'reconcile_owner' THEN 'owner_fence' ELSE p_operation END;
+        mfa_required := actor_role = 'owner';
+    END IF;
+
+    -- For NEW records: 200 per actor/hour across buildings, 1000 per building/day,
+    -- and 10000 permanent records per building. Existing records bypass quotas.
+    -- Quota rejection is not a fence; operators must provision a reviewed capacity
+    -- increase at exhaustion. Never delete tombstones while late requests can arrive.
+    quota_now := clock_timestamp();
+    IF EXISTS (SELECT 1 FROM control.building_membership_attempt
+        WHERE actor_user_id = p_actor AND created_at > quota_now - interval '1 hour' OFFSET 199 LIMIT 1)
+       OR EXISTS (SELECT 1 FROM control.building_membership_attempt
+        WHERE building_id = p_building AND created_at > quota_now - interval '24 hours' OFFSET 999 LIMIT 1)
+       OR EXISTS (SELECT 1 FROM control.building_membership_attempt
+        WHERE building_id = p_building OFFSET 9999 LIMIT 1) THEN
+        RETURN 'attempt_rate_limited';
+    END IF;
+
+    IF p_operation IN ('reconcile_owner', 'reconcile_leave') THEN
+        INSERT INTO control.building_membership_attempt (attempt_id, building_id, actor_user_id, operation, requires_mfa, status)
+        VALUES (p_attempt, p_building, p_actor, stored_operation, mfa_required, 'fenced');
+        INSERT INTO control.audit_event (actor_user_id, actor_subject, action, target_type, target_id, outcome, correlation_id)
+        VALUES (p_actor, p_subject, 'building.membership.attempt.fenced', 'building_membership_attempt',
+            'buildings/' || p_building::text || '/members/attempts/' || p_attempt::text, 'success', p_correlation);
+        RETURN 'fenced';
+    END IF;
+
+    IF p_operation = 'leave' THEN
+        result := control.leave_building_membership(p_building, p_actor, p_mfa, p_subject, p_correlation);
+    ELSIF p_operation = 'role' AND NOT EXISTS (SELECT 1 FROM control.building_member
+        WHERE building_id = p_building AND user_account_id = p_user) THEN
+        result := 'member_not_found';
+    ELSE
+        result := control.change_building_membership(p_building, p_user,
+            CASE WHEN p_operation = 'role' THEN p_role ELSE NULL END, p_actor, p_subject, p_correlation);
+    END IF;
+    IF result IS NULL OR result NOT IN ('changed', 'unchanged', 'member_not_found', 'last_owner') THEN
+        RAISE EXCEPTION 'Invalid membership operation result';
+    END IF;
+    INSERT INTO control.building_membership_attempt (attempt_id, building_id, actor_user_id, operation, requires_mfa, status)
+    VALUES (p_attempt, p_building, p_actor, stored_operation, mfa_required, 'completed');
+    RETURN result;
+END $$;
+
+REVOKE ALL ON control.building_membership_attempt FROM PUBLIC, control_app;
+REVOKE ALL ON FUNCTION control.execute_building_membership_attempt(uuid, uuid, uuid, text, uuid, text, boolean, text, text)
+    FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION control.execute_building_membership_attempt(uuid, uuid, uuid, text, uuid, text, boolean, text, text)
+    TO control_app;

@@ -21,7 +21,16 @@ public sealed class BffSignOutEndpoint
 
         var authentication = await context.AuthenticateAsync(CookieAuthenticationDefaults.AuthenticationScheme);
         var sessionId = authentication.Principal?.FindFirst("sid")?.Value;
+        var clearCookie = true;
+        if (authentication.Principal is { } principal &&
+            BrowserSignIn.ReadBrowser(context) is { } browser &&
+            context.RequestServices.GetService<IBrowserSignInStore>() is { } store)
+            clearCookie = await store.LogoutAsync(browser, principal, context.RequestAborted);
+        var existingCookies = context.Response.Headers.SetCookie.ToArray();
         await context.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+        // Suppress queued renewal, but don't let a delayed old-family logout erase a newer cookie.
+        if (!clearCookie)
+            context.Response.Headers.SetCookie = existingCookies;
 
         var manager = options.ConfigurationManager;
         if (manager is null)

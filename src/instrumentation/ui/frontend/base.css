@@ -25,7 +25,7 @@ body { margin: 0; }
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding: 0 max(1.5rem, calc((100% - 1380px) / 2));
+  padding: 0 max(var(--workspace-gutter), calc((100% - var(--workspace-max-width)) / 2));
   background: rgba(255, 255, 255, .92);
   border-bottom: 1px solid #e8ecf3;
 }
@@ -85,7 +85,7 @@ body { margin: 0; }
 .connection-status.is-auth-required .status-dot { background: var(--amber); box-shadow: 0 0 0 3px #fff3d9; }
 
 main {
-  width: min(1380px, calc(100% - 3rem));
+  width: var(--workspace-width);
   margin: 0 auto;
   padding: 2.45rem 0 3rem;
 }
@@ -371,11 +371,11 @@ h2 { margin: 0; font-size: 1.06rem; letter-spacing: -.02em; }
 }
 
 @media (max-width: 760px) {
-  .topbar { min-height: 58px; height: auto; flex-wrap: wrap; padding: .25rem 1rem; }
+  .topbar { min-height: 58px; height: auto; flex-wrap: wrap; padding: .25rem var(--workspace-gutter); }
   .topbar .account-actions { order: 4; flex: 1 1 100%; }
   .brand { font-size: .75rem; }
   .connection-status { font-size: .68rem; }
-  main { width: min(100% - 2rem, 600px); padding-top: 1.65rem; }
+  main { padding-top: 1.65rem; }
   .page-heading { align-items: flex-start; flex-direction: column; margin-bottom: 1.2rem; }
   .updated-label { margin: 0; }
   .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; margin-bottom: .85rem; }

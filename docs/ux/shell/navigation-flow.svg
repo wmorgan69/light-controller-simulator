@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="930" viewBox="0 0 1440 930" role="img" aria-labelledby="title desc">
+  <title id="title">Superseded proposed sign-in and building navigation flow</title>
+  <desc id="desc">Historical proposal, not current behavior: sign in, select an authorized building, then open Control, Instrumentation or an editor entry. It depicts MFA before editor loading, manual retry and a separate action that can reconcile pending recovery. The shell UX guide describes current editor access and save-time verification.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M0 0L10 5 0 10z" fill="#60a5fa"/></marker>
+  </defs>
+  <rect width="1440" height="930" fill="#f3f6fa"/>
+  <g font-family="Segoe UI, sans-serif">
+    <text x="56" y="58" fill="#17243a" font-size="27" font-weight="700">Sign in and navigate a building</text>
+    <text x="56" y="86" fill="#52657d" font-size="15">Superseded proposed flow · Not current behavior or an implemented screen</text>
+    <g fill="#1e293b" stroke="#60a5fa" stroke-width="2">
+      <rect x="56" y="132" width="250" height="120" rx="14"/><rect x="366" y="132" width="250" height="120" rx="14"/><rect x="676" y="132" width="324" height="120" rx="14"/>
+      <rect x="1070" y="132" width="314" height="120" rx="14"/><rect x="1070" y="328" width="314" height="120" rx="14"/>
+      <rect x="56" y="329" width="310" height="120" rx="14"/><rect x="430" y="329" width="300" height="120" rx="14"/>
+      <rect x="794" y="329" width="224" height="120" rx="14"/><rect x="794" y="530" width="224" height="120" rx="14"/>
+      <rect x="430" y="530" width="300" height="120" rx="14"/><rect x="56" y="530" width="310" height="120" rx="14"/>
+      <rect x="366" y="719" width="340" height="112" rx="14"/><rect x="748" y="719" width="340" height="112" rx="14"/>
+    </g>
+    <g fill="#f8fafc" font-size="18" font-weight="700">
+      <text x="76" y="168">Signed-out landing</text><text x="386" y="168">Auth0 sign-in</text><text x="696" y="168">Buildings dashboard</text>
+      <text x="1090" y="168">Building Control</text><text x="1090" y="364">Instrumentation</text>
+      <text x="76" y="365">Edit design</text><text x="450" y="365">Check editor access</text><text x="814" y="365">MFA required</text>
+      <text x="814" y="566">Verify in new tab</text><text x="450" y="566">Return and retry</text><text x="76" y="566">Open building editor</text>
+      <text x="386" y="755">Authentication failure</text><text x="768" y="755">Access denied or unavailable</text>
+    </g>
+    <g fill="#e2e8f0" font-size="14">
+      <text x="76" y="199">Choose Sign in</text><text x="386" y="199">Authenticate through gateway</text>
+      <text x="696" y="198">Select an authorized list item or marker</text><text x="696" y="221">List works without map or coordinates</text>
+      <text x="1090" y="199">Open selected building's control view</text><text x="1090" y="395">Open selected building's lighting view</text>
+      <text x="76" y="395">Navigate to the editor entry</text><text x="76" y="418">for the selected building</text>
+      <text x="450" y="395">Membership, permission and MFA</text><text x="450" y="418">are checked by the server</text>
+      <text x="814" y="395">Show one notice</text><text x="814" y="596">User completes step-up</text>
+      <text x="450" y="596">Explicitly retry access</text><text x="76" y="596">Explicit user action; may reconcile</text><text x="76" y="619">a pending save before loading</text>
+      <text x="386" y="785">Explain and offer recovery</text><text x="768" y="785">Explain; keep viewing when allowed</text>
+    </g>
+    <g fill="none" stroke="#60a5fa" stroke-width="3" marker-end="url(#arrow)">
+      <path d="M306 192H366"/><path d="M616 192H676"/><path d="M1000 192H1070"/>
+      <path d="M838 252V290H1227V328"/><path d="M676 214H650V290H211V329"/>
+      <path d="M366 389H430"/><path d="M730 389H794"/><path d="M906 449V530"/>
+      <path d="M794 590H730"/><path d="M580 530V449"/><path d="M430 412H394V590H366"/>
+      <path d="M491 252V270H25V700H390V719"/><path d="M730 416H766V480H1050V700H918V719"/>
+    </g>
+    <g fill="#36536d" font-size="13" font-weight="600">
+      <text x="742" y="280">Instrumentation</text><text x="480" y="281">Edit design · permitted roles</text>
+      <text x="740" y="316">MFA needed</text><text x="396" y="509">Access confirmed</text>
+      <text x="503" y="704">Sign-in fails</text><text x="1060" y="674">Denied / unavailable</text>
+    </g>
+    <text x="56" y="886" fill="#52657d" font-size="14">Links and routes alone do not open the editor or reconcile recovery. No action is automatically replayed after MFA.</text>
+  </g>
+</svg>

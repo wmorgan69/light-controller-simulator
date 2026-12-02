@@ -1,10 +1,12 @@
 import React from 'react';
+import { webcrypto } from 'node:crypto';
 import './editor-lock-test-setup';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import BuildingEditor from '../../../src/building-control/ui/frontend/editor/BuildingEditor';
 import { fetchWithAuthentication } from '../../../src/building-control/ui/frontend/shared/auth-session';
-import { AccountBoundary } from '../../../src/shared/frontend/account';
+import { AccountBoundary, useAccountActive } from '../../../src/shared/frontend/account';
+import { installSessionBinding } from '../../../src/shared/frontend/session-binding';
 import { EditorSession } from '../../../src/building-control/ui/frontend/editor/building-editor-state';
 import { createMutationAccess } from '../../../src/building-control/ui/frontend/shared/mutation-access';
 import { apiPath } from '../../../src/building-control/ui/frontend/shared/api-path.js';
@@ -15,8 +17,9 @@ import type {
 } from '../../../src/building-control/ui/frontend/editor/BuildingEditor.types.js';
 
 const buildingId = '0195b7d0-96d1-7b11-9d8a-7744b0d1c516';
+let uninstallSessionBinding: (() => void) | null = null;
 
-beforeEach(() => window.history.replaceState({}, '', `/building-control/?buildingId=${buildingId}`));
+beforeEach(() => window.history.replaceState({}, '', `/building-control/?buildingId=${buildingId}&editDesign=1`));
 
 type EditorFetcher = (url: string, options?: RequestInit) => Promise<Response>;
 type ReleaseResponse = (value: Response) => void;
@@ -120,6 +123,8 @@ class TestPointerEvent extends MouseEvent {
 
 afterEach(() => {
   cleanup();
+  uninstallSessionBinding?.();
+  uninstallSessionBinding = null;
   window.localStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -131,41 +136,43 @@ async function openEditor(
 ) {
   const unsubscribe = vi.fn();
   render(<BuildingEditor mutationAccess={{ editorAllowed: true, editorMessage: 'Available', request, subscribe: () => unsubscribe }} onActivated={onActivated} />);
-  fireEvent.click(screen.getByRole<HTMLButtonElement>('button', { name: 'Open building menu' }));
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Edit building' }));
   await screen.findByRole<HTMLButtonElement>('button', { name: 'Save and activate' });
   return unsubscribe;
 }
 
+function RefreshingEditor({ access }: { access: ReturnType<typeof createMutationAccess> }) {
+  const active = useAccountActive();
+  React.useEffect(() => {
+    if (active) void access.refresh();
+  }, [active, access]);
+  return <BuildingEditor mutationAccess={access} />;
+}
+
 describe('building editor', () => {
-  it.each(['menu', 'destination', 'menu-destination'])('hides %s drafts on demotion or MFA loss and restores them without replay', async entry => {
+  it('keeps local editor drafts available without MFA but hides them on role demotion', async () => {
     let role = 'editor', mfa = true, editorReads = 0, writes = 0;
     const fetcher = vi.fn(async (input: Parameters<typeof fetch>[0], options?: RequestInit) => {
       if (String(input) === apiPath('/api/capabilities'))
-        return response({ role, mutationsAllowed: true, editorAllowed: role === 'editor' && mfa, ownerAllowed: false });
+        return response({ role, mutationsAllowed: true, editorAllowed: role === 'editor',
+          editorMfaRequired: role === 'editor' && !mfa, ownerAllowed: false });
       if (options?.method === 'POST') writes++;
       else editorReads++;
       return response(state());
     });
     const access = createMutationAccess(fetcher);
     await access.refresh();
-    if (entry !== 'menu')
-      window.history.replaceState({}, '', `/building-control/?buildingId=${buildingId}&editDesign=1`);
+    window.history.replaceState({}, '', `/building-control/?buildingId=${buildingId}&editDesign=1`);
     render(<BuildingEditor mutationAccess={access} />);
-    if (entry !== 'destination') {
-      fireEvent.click(screen.getByRole('button', { name: 'Open building menu' }));
-      fireEvent.click(screen.getByRole('menuitem', { name: 'Edit building' }));
-    } else fireEvent.click(screen.getByRole('button', { name: 'Open building editor' }));
     const draft = await screen.findByRole<HTMLInputElement>('spinbutton', { name: 'Building width (m)' });
-    expect(window.location.search).toBe(`?buildingId=${buildingId}`);
+    expect(window.location.search).toBe(`?buildingId=${buildingId}&editDesign=1`);
     fireEvent.change(draft, { target: { value: '22' } });
     draft.focus();
     const content = required(draft.closest<HTMLElement>('[data-protected-content]'));
     mfa = false;
     await act(async () => { await access.refresh(); });
-    expect(content.hidden).toBe(true);
-    expect(screen.queryByRole('button', { name: 'Export local design' })).toBeNull();
-    expect(screen.getByRole('status').textContent).toMatch(/Multi-factor authentication/);
+    expect(content.hidden).toBe(false);
+    expect(screen.getByRole('button', { name: 'Export local design' })).toBeTruthy();
+    expect(screen.queryByText(/Verify with multi-factor authentication/)).toBeNull();
     const readsOnLoss = editorReads;
     role = 'viewer';
     await act(async () => { await access.refresh(); });
@@ -178,6 +185,75 @@ describe('building editor', () => {
     expect(screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Building width (m)' }).value).toBe('22');
     expect(writes).toBe(0);
     expect(screen.getByRole('button', { name: 'Export local design' })).toBeTruthy();
+  });
+
+  it('retains the editor draft through Save-time MFA and requires an explicit retry', async () => {
+    const profile = { userId: 'one', name: 'User', email: 'user@example.test',
+      emailVerified: true, status: 'active', permissions: ['simulator:read'] };
+    let mfaRequired = true, popupStatus = 'pending', saves = 0;
+    let expectedSession = 'A'.repeat(43);
+    const savedDesigns: BuildingDesign[] = [];
+    const request = vi.fn(async (input: Parameters<typeof fetch>[0], options?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url === apiPath('/api/capabilities'))
+        return response({ role: 'editor', mutationsAllowed: true, editorAllowed: true,
+          editorMfaRequired: mfaRequired, ownerAllowed: false });
+      if (url.endsWith('/save')) {
+        saves++;
+        const savedDesign = saveBody(options).design;
+        savedDesigns.push(savedDesign);
+        return response(state(savedDesign, 2));
+      }
+      return response(state());
+    });
+    const access = createMutationAccess(request);
+    const popup = {
+      opener: window as Window | null,
+      location: { replace: vi.fn() },
+      close: vi.fn(),
+      focus: vi.fn(),
+      closed: false
+    };
+    vi.stubGlobal('crypto', webcrypto);
+    vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
+      const url = String(input);
+      if (url === '/auth/session-context')
+        return response({ accountId: profile.userId, expectedSession });
+      if (url === '/api/accounts/me') {
+        const requestSession = new Headers(options?.headers).get('X-Expected-Session');
+        return requestSession === expectedSession ? accountResponse(profile)
+          : response({ code: 'session_context_mismatch' }, 409);
+      }
+      if (url === '/auth/mfa/popup')
+        return response({ authorizationUrl: 'https://identity.example.test/authorize' });
+      if (url === '/auth/mfa/popup/status') {
+        if (popupStatus === 'completed') expectedSession = 'B'.repeat(43);
+        return response({ status: popupStatus });
+      }
+      return response({}, 404);
+    }));
+    uninstallSessionBinding = installSessionBinding();
+
+    render(<AccountBoundary>{() => <RefreshingEditor access={access} />}</AccountBoundary>);
+    const width = await screen.findByRole<HTMLInputElement>('spinbutton', { name: 'Building width (m)' });
+    fireEvent.change(width, { target: { value: '22' } });
+    fireEvent.click(within(required(width.closest<HTMLFormElement>('form'))).getByRole('button', { name: 'Apply' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save and activate' }));
+
+    await waitFor(() => expect(popup.location.replace).toHaveBeenCalledOnce());
+    expect(saves).toBe(0);
+    expect(screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Building width (m)' }).value).toBe('22');
+
+    mfaRequired = false;
+    popupStatus = 'completed';
+    await screen.findByText(/Nothing was saved automatically/);
+    expect(saves).toBe(0);
+    expect(screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Building width (m)' }).value).toBe('22');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save and activate' }));
+    await waitFor(() => expect(saves).toBe(1));
+    expect(savedDesigns[0]?.width).toBe(22);
   });
 
   it.each(['poll-first', 'recovery-first'])('keeps status stale while overlapping conflict recovery remains pending (%s)', async order => {
@@ -538,8 +614,6 @@ describe('building editor', () => {
     });
     const access = { editorAllowed: true, editorMessage: 'Available', request, subscribe: () => () => {} };
     render(<AccountBoundary permission="simulator:read">{() => <BuildingEditor mutationAccess={access} />}</AccountBoundary>);
-    fireEvent.click(await screen.findByRole<HTMLButtonElement>('button', { name: 'Open building menu' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit building' }));
     const draft = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Room name' });
     fireEvent.change(draft, { target: { value: 'Unsaved name' } });
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Retry activation' })).toBeTruthy();
@@ -594,8 +668,6 @@ describe('building editor', () => {
     });
     const access = { editorAllowed: true, editorMessage: 'Available', request, subscribe: () => () => {} };
     render(<AccountBoundary permission="simulator:read">{() => <BuildingEditor mutationAccess={access} />}</AccountBoundary>);
-    fireEvent.click(await screen.findByRole<HTMLButtonElement>('button', { name: 'Open building menu' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit building' }));
     await screen.findByRole<HTMLButtonElement>('button', { name: 'Save and activate' });
     fireEvent.focus(window);
     await act(async () => { releaseAccount(accountResponse(profile)); });
@@ -638,8 +710,6 @@ describe('building editor', () => {
     const access = { editorAllowed: true, editorMessage: 'Available', request, subscribe: () => () => {} };
     render(<AccountBoundary permission="simulator:read">{() =>
       <BuildingEditor mutationAccess={access} onActivated={onActivated} />}</AccountBoundary>);
-    fireEvent.click(await screen.findByRole<HTMLButtonElement>('button', { name: 'Open building menu' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit building' }));
     fireEvent.click(await screen.findByRole<HTMLButtonElement>('button', { name: button }));
     fireEvent.focus(window);
     await waitFor(() => expect(releaseAccount).toBeTypeOf('function'));
@@ -663,8 +733,6 @@ describe('building editor', () => {
     const request = fetchMock(async () => response({ ...state(), activationStatus: changed ? 'failed' : 'active' }));
     const access = { editorAllowed: true, editorMessage: 'Available', request, subscribe: () => () => {} };
     render(<AccountBoundary permission="simulator:read">{() => <BuildingEditor mutationAccess={access} />}</AccountBoundary>);
-    fireEvent.click(await screen.findByRole<HTMLButtonElement>('button', { name: 'Open building menu' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit building' }));
     await screen.findByRole<HTMLButtonElement>('button', { name: 'Save and activate' });
     fireEvent.focus(window);
     await waitFor(() => expect(releaseAccount).toBeTypeOf('function'));
@@ -692,8 +760,6 @@ describe('building editor', () => {
     const access = { editorAllowed: true, editorMessage: 'Available', request, subscribe: () => () => {} };
     render(<AccountBoundary permission="simulator:read">{() =>
       <BuildingEditor mutationAccess={access} onActivated={onActivated} />}</AccountBoundary>);
-    fireEvent.click(await screen.findByRole<HTMLButtonElement>('button', { name: 'Open building menu' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit building' }));
     fireEvent.click(await screen.findByRole<HTMLButtonElement>('button', { name: 'Retry activation' }));
     fireEvent.focus(window);
     await act(async () => { releaseAccount(accountResponse(profile)); });
@@ -706,15 +772,19 @@ describe('building editor', () => {
     expect(onActivated).not.toHaveBeenCalled();
   });
 
-  it('does not resume a previous user’s pending retry after an identity change', async () => {
+  it('does not resume a previous user’s retry or refresh after an identity change', async () => {
     const profile = { userId: 'one', name: 'User', email: 'user@example.test',
       emailVerified: true, status: 'active', permissions: ['simulator:read'] };
-    let accountChecks = 0, releaseAccount: ReleaseResponse = () => {}, releasePost: ReleaseResponse = () => {}, getCount = 0;
+    let accountChecks = 0, releaseAccount: ReleaseResponse = () => {}, releasePost: ReleaseResponse = () => {};
+    let getCount = 0, postCount = 0;
     vi.stubGlobal('fetch', vi.fn(() => ++accountChecks === 1
       ? Promise.resolve(accountResponse(profile))
       : new Promise(resolve => { releaseAccount = resolve; })));
     const request = fetchMock((_url, options) => {
-      if (options?.method === 'POST') return new Promise(resolve => { releasePost = resolve; });
+      if (options?.method === 'POST') {
+        postCount++;
+        return new Promise(resolve => { releasePost = resolve; });
+      }
       getCount++;
       return Promise.resolve(response({ ...state(), activationStatus: 'failed' }));
     });
@@ -722,14 +792,16 @@ describe('building editor', () => {
     const access = { editorAllowed: true, editorMessage: 'Available', request, subscribe: () => () => {} };
     render(<AccountBoundary permission="simulator:read">{() =>
       <BuildingEditor mutationAccess={access} onActivated={onActivated} />}</AccountBoundary>);
-    fireEvent.click(await screen.findByRole<HTMLButtonElement>('button', { name: 'Open building menu' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit building' }));
     fireEvent.click(await screen.findByRole<HTMLButtonElement>('button', { name: 'Retry activation' }));
     fireEvent.focus(window);
-    await act(async () => { releaseAccount(accountResponse({ ...profile, userId: 'two' })); });
-    await screen.findByRole<HTMLButtonElement>('button', { name: 'Open building menu' });
-    await act(async () => { releasePost(response(null, 204)); });
     expect(getCount).toBe(1);
+    expect(postCount).toBe(1);
+    await act(async () => { releaseAccount(accountResponse({ ...profile, userId: 'two' })); });
+    await screen.findByRole<HTMLButtonElement>('button', { name: 'Retry activation' });
+    expect(getCount).toBe(2);
+    await act(async () => { releasePost(response(null, 204)); });
+    expect(getCount).toBe(2);
+    expect(postCount).toBe(1);
     expect(onActivated).not.toHaveBeenCalled();
   });
 
@@ -746,8 +818,6 @@ describe('building editor', () => {
     const access = { editorAllowed: true, editorMessage: 'Available', request, subscribe: () => () => {} };
     render(<AccountBoundary permission="simulator:read">{() =>
       <BuildingEditor mutationAccess={access} onActivated={onActivated} />}</AccountBoundary>);
-    fireEvent.click(await screen.findByRole<HTMLButtonElement>('button', { name: 'Open building menu' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit building' }));
     fireEvent.click(await screen.findByRole<HTMLButtonElement>('button', { name: 'Save and activate' }));
     await waitFor(() => expect(request.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(true));
     fireEvent.focus(window);
@@ -792,8 +862,6 @@ describe('building editor', () => {
     });
     const access = { editorAllowed: true, editorMessage: 'Available', request, subscribe: () => () => {} };
     render(<AccountBoundary permission="simulator:read">{() => <BuildingEditor mutationAccess={access} />}</AccountBoundary>);
-    fireEvent.click(await screen.findByRole<HTMLButtonElement>('button', { name: 'Open building menu' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit building' }));
     await screen.findByRole<HTMLButtonElement>('button', { name: 'Save and activate' });
     await waitFor(() => expect(timers.size).toBe(1));
     await act(async () => { [...timers.values()][0](); });
@@ -904,8 +972,6 @@ describe('building editor', () => {
     });
     const access = { editorAllowed: true, editorMessage: 'Available', request, subscribe: () => () => {} };
     render(<AccountBoundary permission="simulator:read">{() => <BuildingEditor mutationAccess={access} />}</AccountBoundary>);
-    fireEvent.click(await screen.findByRole<HTMLButtonElement>('button', { name: 'Open building menu' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit building' }));
     const draft = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Room name' });
     fireEvent.change(draft, { target: { value: 'Unsaved name' } });
     await waitFor(() => expect(activeTimers.size).toBe(1));

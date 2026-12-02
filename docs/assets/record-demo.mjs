@@ -58,11 +58,29 @@ export async function showDashboardUpdate(page, waitForDashboardCounts, expected
   await page.waitForTimeout(5000);
 }
 
+export async function showScenarioChapter(page, title, control) {
+  await control.waitFor({ state: 'visible' });
+  await control.scrollIntoViewIfNeeded();
+  await page.evaluate(() => new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  // Give the recorder a control-page frame before replacing the dashboard chapter.
+  await page.waitForTimeout(500);
+  await page.screencast.showChapter(title);
+}
+
+export function recordingApiPath(pageUrl, path) {
+  const buildingId = new URL(pageUrl).searchParams.get('buildingId');
+  if (!buildingId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(buildingId)) {
+    throw new Error('Recording requires a valid buildingId in the site URL.');
+  }
+  if (!path.startsWith('/api/')) throw new Error('Expected a simulator API path.');
+  return `/api/building-control/buildings/${buildingId}${path.slice(4)}`;
+}
+
 export async function showOccupancyScenario(page, postAndWait, waitForState) {
   await page.getByRole('button', { name: 'All floors' }).click();
-  await page.screencast.showChapter('Occupancy demo');
   const button = page.getByRole('button', { name: 'Occupancy demo' });
-  await button.scrollIntoViewIfNeeded();
+  await showScenarioChapter(page, 'Occupancy demo', button);
   await button.hover();
   await page.waitForTimeout(1500);
   await postAndWait(
@@ -139,11 +157,12 @@ export async function selectFloor2OfficeA(page) {
 
 /**
  * Capture the app screenshots and walkthrough from a visible Playwright page with screencast support.
- * Both apps must be running, and outputDirectory must contain writable screenshots and videos directories.
+ * Both URLs must select the same isolated building with buildingId.
+ * outputDirectory must contain writable screenshots and videos directories.
  */
 export async function captureBuildingLightingDemo(page, outputDirectory, {
-  simulatorUrl = 'http://localhost:5080/building-control/',
-  instrumentationUrl = 'http://localhost:5080/instrumentation/'
+  simulatorUrl,
+  instrumentationUrl
 } = {}) {
   if (!page || !page.screencast || ['start', 'stop', 'showChapter']
     .some(method => typeof page.screencast[method] !== 'function')) {
@@ -152,15 +171,21 @@ export async function captureBuildingLightingDemo(page, outputDirectory, {
   if (typeof outputDirectory !== 'string' || outputDirectory.trim().length === 0) {
     throw new Error('An existing writable output directory is required.');
   }
+  if (typeof simulatorUrl !== 'string' || typeof instrumentationUrl !== 'string') {
+    throw new Error('Both building-scoped site URLs are required.');
+  }
+  if (recordingApiPath(simulatorUrl, '/api/controllers').toLowerCase() !==
+      recordingApiPath(instrumentationUrl, '/api/controllers').toLowerCase() ||
+      new URL(simulatorUrl).origin !== new URL(instrumentationUrl).origin) {
+    throw new Error('Both site URLs must select the same building on the same origin.');
+  }
 
   const outputPath = filename => `${outputDirectory.replace(/[\\/]+$/, '')}/${filename}`;
-  const getControllers = async (timeoutMs = 10000) => page.evaluate(async timeout => {
+  const getControllers = async (timeoutMs = 10000) => page.evaluate(async ({ timeout, apiPath }) => {
     const abortController = new AbortController();
     const timer = setTimeout(() => abortController.abort(), timeout);
     try {
-      const apiBase = document.querySelector('meta[name="api-base"]')?.content || '/api';
-      const apiPath = path => `${apiBase}${path.replace(/^\/api(?=\/|$)/, '')}`;
-      const response = await fetch(apiPath('/api/controllers'), {
+      const response = await fetch(apiPath, {
         cache: 'no-store',
         signal: abortController.signal
       });
@@ -171,7 +196,7 @@ export async function captureBuildingLightingDemo(page, outputDirectory, {
     } finally {
       clearTimeout(timer);
     }
-  }, timeoutMs);
+  }, { timeout: timeoutMs, apiPath: recordingApiPath(page.url(), '/api/controllers') });
   const getCounts = controllers => ({
     occupied: controllers.flatMap(controller => controller.rooms).filter(room => room.presence).length,
     faults: controllers.reduce((count, controller) => count + controller.faults.length, 0),
@@ -201,10 +226,7 @@ export async function captureBuildingLightingDemo(page, outputDirectory, {
     label
   );
   const postAndWait = async (button, path, label) => {
-    const apiPath = await page.evaluate(requestPath => {
-      const apiBase = document.querySelector('meta[name="api-base"]')?.content || '/api';
-      return `${apiBase}${requestPath.replace(/^\/api(?=\/|$)/, '')}`;
-    }, path);
+    const apiPath = recordingApiPath(page.url(), path);
     const responsePromise = page.waitForResponse(
       response => response.request().method() === 'POST'
         && response.url().replace(/^https?:\/\/[^/]+/, '').split(/[?#]/, 1)[0] === apiPath,
@@ -355,7 +377,8 @@ export async function captureBuildingLightingDemo(page, outputDirectory, {
       await page.locator('.room-inspector').scrollIntoViewIfNeeded();
       await page.waitForTimeout(200);
 
-      await page.screencast.showChapter('Presence updates instrumentation');
+      await showScenarioChapter(page, 'Presence updates instrumentation',
+        page.getByRole('checkbox', { name: 'Presence', exact: true }));
       await activateRoomControl(page, 'Presence', waitForCounts,
         { occupied: 2, faults: 0, lights: 7 }, 'Activating presence');
       await page.goto(instrumentationUrl, { waitUntil: 'domcontentloaded' });
@@ -369,7 +392,8 @@ export async function captureBuildingLightingDemo(page, outputDirectory, {
       await page.getByRole('button', { name: 'All floors' }).waitFor({ state: 'visible' });
       await selectFloor2OfficeA(page);
       await page.locator('.room-inspector').scrollIntoViewIfNeeded();
-      await page.screencast.showChapter('Sensor fault updates instrumentation');
+      await showScenarioChapter(page, 'Sensor fault updates instrumentation',
+        page.getByRole('checkbox', { name: 'Sensor fault', exact: true }));
       await activateRoomControl(page, 'Sensor fault', waitForCounts,
         { occupied: 1, faults: 1 }, 'Activating the sensor fault');
       await page.goto(instrumentationUrl, { waitUntil: 'domcontentloaded' });

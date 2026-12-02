@@ -12,6 +12,7 @@
 - [Interaction and accessibility](#interaction-and-accessibility)
 - [Reference dimensions](#reference-dimensions)
 - [Proposed modernization](#proposed-modernization)
+- [Proposed shared workspace](#proposed-shared-workspace)
 
 ## Scope and units
 
@@ -27,16 +28,14 @@ The simulator and editor are React components written in strict TypeScript and u
 
 | Use | CSS color |
 |---|---|
-| Page background / main text | `#111827` / `#e9eef7` |
-| Navigation and status panel | `#172033` |
-| Control surface / border | `#1e293b` / `#475569` |
-| Dividers | `#334155` |
-| Selected floor | `#1d3558` with `#38bdf8` inset accent |
+| Page background / main text | `#f4f7fb` / `#172033` |
+| Navigation and status panel | `#ffffff` |
+| Control surface / border | `#ffffff` / `#cbd5e1` |
+| Selected floor | `#dbeafe` with `#2563eb` inset accent |
 | Primary button | `#1d4ed8`; hover `#1e40af` |
-| Transport connected / unavailable | `#86efac` / `#fca5a5` |
+| Transport connected / unavailable | `#166534` on `#dcfce7` / `#991b1b` on `#fee2e2` |
 | Sensor / faulted sensor / light wiring legend | `#7dd3fc` / `#fca5a5` / `#fcd34d` |
-| Error text / background | `#fecaca` / `#7f1d1d` |
-| MUI checkbox / checked checkbox | `#93c5fd` / `#60a5fa` |
+| Scene inspector controls | `#bfdbfe` |
 
 The scene panel uses a radial gradient from `#273449` to `#0d1320`. In the 3D scene, sensor presence is green and a sensor fault is red. A faulted sensor's route is red and dashed, indicating the sensor's state rather than a wire fault; selected rooms use light outlines. Status and faults are also communicated in text or with an icon; do not rely on color alone.
 
@@ -56,10 +55,11 @@ The interface uses `system-ui, sans-serif`. Representative explicit sizes:
 
 | Viewport | Layout |
 |---|---|
-| Above `760px` | Main grid: `260px` navigation and a flexible scene column; minimum main height `600px`. Scene height is `min(76vh, 850px)` with a `560px` minimum. |
-| At or below `760px` | A hamburger opens the floor and scenario navigation drawer, opposite the right-aligned building menu. Transport status appears on the next row. Scene height is `72vh` with a `620px` minimum. |
+| All widths | The simulator workspace is centered at the same `84rem` maximum width as the dashboard and Instrumentation. It has `1.5rem` horizontal gutters, reduced to `1rem` at or below `760px`; the selected-building header aligns its contents to those gutters. |
+| Above `760px` | Main grid: `260px` navigation and a flexible scene column inside the workspace; minimum main height `600px`. Scene height is `min(76vh, 850px)` with a `560px` minimum. |
+| At or below `760px` | **Floors & scenarios** opens the navigation drawer. Transport status can wrap onto the next row. Scene height is `72vh` with a `620px` minimum. |
 
-Navigation and status-panel padding is `1rem`, reduced to `.75rem` for the status panel at narrow widths. Scene overlays are inset `1rem`, or `.75rem` at the narrow breakpoint. The status panel permits horizontal scrolling for its table.
+Navigation and status-panel padding is `1rem`, reduced to `.75rem` for the status panel at narrow widths. Scene overlays are inset `1rem`, or `.75rem` at the narrow breakpoint. The live-status panel spans the simulator workspace, while its minimum-`620px` table scrolls horizontally within a keyboard-focusable, named region instead of widening the page.
 
 ## Layout diagram
 
@@ -72,7 +72,7 @@ The diagram is an earlier schematic and does not reflect the current drawer or c
 | Component | Current dimensions |
 |---|---|
 | Floor and scenario button gaps | `.4rem` |
-| Controls | Material UI controls use the dark theme and a `12px` base shape radius |
+| Controls | Material UI controls use the light workspace theme and a `12px` base shape radius |
 | Room inspector | Width `min(350px, 100%)`; two control columns |
 | Inspector close button | Minimum `44px × 44px` |
 | Inspector controls | Material UI checkboxes and labels |
@@ -83,7 +83,7 @@ The diagram is an earlier schematic and does not reflect the current drawer or c
 ## Interaction and accessibility
 
 - Buttons expose selected floor state and have a visible `2px` focus outline with a `2px` offset. Disabled actions use separate muted colors and remain unavailable until mutation access is confirmed.
-- The toolbar shows **Building Control** with **Connection: Simulated** beneath it. The connector label describes the simulated source, separately from MQTT/HTTP transport status. The **Building menu** is right-aligned on desktop, with a label and overflow icon, and provides **Edit building** without replacing floor or scenario controls. Below the MUI `sm` breakpoint it becomes an overflow button named **Open building menu**. At `760px` and below a separate hamburger opens floor and scenario navigation, opposite the menu. When editor access is unavailable, the disabled edit item has an associated explanation, also shown by the trigger. Escape closes menus and the drawer; editor exit returns focus to its trigger.
+- The selected-building header shows the building name and **Building Control · Simulated connection**, with MQTT/HTTP transport status. The live viewer includes a link to Instrumentation; that link alone is omitted while **Edit design** is open. **Edit design** is a separate dashboard destination, not a viewer action. Loading the viewer must not display a proactive editor MFA warning. The connector label describes the simulated source separately from transport status. The standalone fallback toolbar retains the site title and connection label. At `760px` and below **Floors & scenarios** opens floor and scenario navigation. Escape closes the drawer; editor exit preserves appropriate navigation and focus.
 - The selected room inspector exposes presence and sensor-fault controls. Accessible controls also allow choosing a room to trigger or reset its sensor, selecting a floor, and injecting or clearing faults without 3D hit testing.
 - Initial labels show "Loading floors..." and "Checking MQTT...". An empty successful building view reports that no controllers are configured. Transport status reports "MQTT connected", "MQTT unavailable · HTTP active", or "Transport status unavailable". A failed initial load reports that the floor list is unavailable and displays a building-state error.
 - The controller view refreshes every five seconds. Successful mutations use their returned controller state directly; when a later full refresh fails, a warning identifies the last full snapshot time and notes that successful local changes may be newer.
@@ -99,7 +99,7 @@ These are intrinsic asset canvas sizes, not viewport requirements or CSS breakpo
 |---|---|
 | [Desktop wireframe](wireframe-web.svg) | `1200 × 960` SVG units |
 | [Mobile wireframe](wireframe-mobile.svg) | `390 × 1630` SVG units |
-| [Current desktop screenshot](hidef-web.png) | `1399 × 870` pixels |
+| [Historical desktop screenshot](hidef-web.png) | `1440 × 1100` pixels |
 | [Proposed desktop high fidelity](hidef-web.svg) | `1400 × 900` SVG units |
 | [Proposed mobile high fidelity](hidef-mobile.svg) | `390 × 1960` SVG units |
 
@@ -107,6 +107,14 @@ The proposed images are illustrative designs, not browser captures. The mobile i
 
 ## Proposed modernization
 
-The proposed direction borrows the simple navigation, rounded surfaces and clear hierarchy of social applications while keeping the simulator's dark theme and scene as the focus. The simulator now has a Material UI toolbar, textual connection and design status, a desktop sidebar and a hamburger-opened mobile drawer. The images remain illustrative: visual details, status placement and other elements can differ from the implementation.
+The earlier proposed direction borrowed simple navigation, rounded surfaces and clear hierarchy while keeping a dark theme. The current workspace instead uses light surfaces around the dark scene. The simulator has a Material UI toolbar, textual connection and design status, a desktop sidebar and a mobile drawer. The images remain illustrative: visual details, status placement and other elements can differ from the implementation.
+
+## Proposed shared workspace
+
+![Desktop viewer concept using light shared navigation and controls around a dark sample 3D scene, without an editor action or proactive MFA notice.](workspace-desktop.svg)
+
+![Mobile viewer concept stacking light controls and a dark sample 3D scene, without an editor action or proactive MFA notice.](workspace-mobile.svg)
+
+This direction surrounds the dark scene; the illustrations are examples, not live data. The mobile **Floors & scenarios** control opens the navigation drawer, including reset and occupancy-demo actions. The dashboard's **Edit design** action opens the editor directly; the viewer itself does not invite editing or display an MFA warning on entry. Protected mutations still surface real authorization failures when attempted. Authorized local editing needs no challenge; saving, activation and mutating recovery retain server-side MFA enforcement. Authorization, focus and uncertain-save recovery remain in place.
 
 Floor status, scene errors, stale data and mutation feedback remain readable in text; the non-3D controls remain available. Actual status details, icon labels, keyboard access and contrast require continued verification.

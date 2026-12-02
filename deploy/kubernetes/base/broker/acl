@@ -1,0 +1,7 @@
+user control
+topic read buildings/+/controllers/+/commands
+topic write buildings/+/controllers/+/telemetry
+topic write buildings/+/controllers/+/commands/+/ack
+
+user telemetry
+topic read buildings/+/controllers/+/telemetry

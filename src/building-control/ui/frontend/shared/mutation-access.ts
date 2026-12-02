@@ -28,14 +28,17 @@ export function createMutationAccess(fetcher: typeof fetch = fetch) {
         : editorAllowed ? access.message : t('editorPermissionRequired');
     },
     subscribe(listener: () => void) { listeners.add(listener); listener(); },
-    invalidate() { version++; publish('unavailable'); },
-    async refresh() {
+    invalidate() { version++; pending = null; publish('unavailable'); },
+    async refresh(signal?: AbortSignal) {
       if (pending) return pending;
       const captured = ++version;
       const buildingId = selectedBuildingId();
       pending = (async () => {
         try {
-          const response = await fetcher(apiPath('/api/capabilities'), { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+          const timeout = AbortSignal.timeout(4000);
+          const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+          const response = await fetcher(apiPath('/api/capabilities'), { cache: 'no-store', signal: requestSignal });
+          if (captured !== version || requestSignal.aborted) return;
           signalAuthenticationRequired(response);
           if (response.status === 404 && buildingId) signalBuildingUnavailable(buildingId);
           if (!response.ok) throw new Error();
@@ -44,14 +47,18 @@ export function createMutationAccess(fetcher: typeof fetch = fetch) {
               !('mutationsAllowed' in result) || !('editorAllowed' in result) ||
               typeof result.mutationsAllowed !== 'boolean' || typeof result.editorAllowed !== 'boolean')
             throw new Error();
-          const requiresMfa = 'role' in result && (result.role === 'editor' || result.role === 'owner') &&
-            !result.editorAllowed;
+          const requiresMfa = 'editorMfaRequired' in result
+            ? typeof result.editorMfaRequired === 'boolean' && result.editorMfaRequired
+            : 'role' in result && (result.role === 'editor' || result.role === 'owner') && !result.editorAllowed;
+          if ('editorMfaRequired' in result && typeof result.editorMfaRequired !== 'boolean')
+            throw new Error();
           if (captured === version) publish(result.mutationsAllowed ? 'enabled' : 'viewOnly', result.editorAllowed, requiresMfa);
         } catch {
           if (captured === version) publish('unavailable');
         }
       })();
-      try { await pending; } finally { pending = null; }
+      const current = pending;
+      try { await current; } finally { if (pending === current) pending = null; }
     },
     async request(url: string, options: RequestInit = {}, editor = false): Promise<Response> {
       const mutation = !['GET', 'HEAD', 'OPTIONS'].includes((options.method || 'GET').toUpperCase());
@@ -67,14 +74,16 @@ export function createMutationAccess(fetcher: typeof fetch = fetch) {
       if (editor && response.status === 404 && buildingId) signalBuildingUnavailable(buildingId);
       if ((mutation || editor) && response.status === 403) {
         const deniedVersion = ++version;
-        publish('unavailable');
         let requiresMfa = false;
         try {
           const problem: unknown = await response.clone().json();
           requiresMfa = problem !== null && typeof problem === 'object' && 'type' in problem &&
             problem.type === 'urn:devices:problem:mfa-required';
         } catch { /* Treat an unreadable problem as an ordinary denial. */ }
-        if (deniedVersion === version && requiresMfa) publish('unavailable', false, true);
+        if (deniedVersion === version) {
+          if (requiresMfa) publish(state, editorAllowed, true);
+          else publish('unavailable');
+        }
       }
       return response;
     }

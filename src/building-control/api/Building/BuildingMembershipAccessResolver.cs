@@ -20,7 +20,8 @@ public sealed record AuthorizedBuilding(
     double? Latitude,
     double? Longitude,
     string Role,
-    string DetailsRevision);
+    string DetailsRevision,
+    int FloorCount);
 
 /// <summary>Local role assigned to the caller for one building.</summary>
 public sealed record BuildingAccessResponse(string Role);

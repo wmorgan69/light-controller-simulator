@@ -1,9 +1,11 @@
-%% Control schema version 2 (fresh current schema).
+%% Control schema version 3 (fresh initialization only).
 %%{init: {'theme':'base','themeVariables':{'primaryColor':'#1E293B','primaryTextColor':'#F8FAFC','primaryBorderColor':'#60A5FA','lineColor':'#60A5FA','secondaryColor':'#1E293B','tertiaryColor':'#1E293B','textColor':'#F8FAFC','attributeBackgroundColorOdd':'#1E293B','attributeBackgroundColorEven':'#27364D'},'themeCSS':'.row-rect-odd path[stroke=none] { fill: #1E293B !important; } .row-rect-even path[stroke=none] { fill: #27364D !important; }'}}%%
 erDiagram
     BUILDING ||--o{ BUILDING_DESIGN : owns
     BUILDING ||--o{ BUILDING_MEMBER : has
     BUILDING ||--o{ BUILDING_INVITATION : has
+    BUILDING ||--o{ BUILDING_INVITATION_ATTEMPT : fences
+    BUILDING ||--o{ BUILDING_MEMBERSHIP_ATTEMPT : fences
     BUILDING_INVITATION ||--|| ACCOUNT_PROVISIONING_REQUEST : queues
     BUILDING o|--|| BUILDING_DESIGN : "saved design"
     BUILDING o|--|| BUILDING_DESIGN : "active design"
@@ -77,6 +79,28 @@ erDiagram
         timestamptz updated_at
     }
 
+    BUILDING_INVITATION_ATTEMPT {
+        uuid id PK "UUIDv7"
+        uuid attempt_id UK "Externally supplied; non-empty"
+        uuid building_id FK
+        uuid actor_user_id "Owner account; no cross-schema FK"
+        text status "completed | fenced"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    BUILDING_MEMBERSHIP_ATTEMPT {
+        uuid id PK "UUIDv7"
+        uuid attempt_id UK "Externally supplied; non-empty"
+        uuid building_id FK
+        uuid actor_user_id "Initiator; no cross-schema FK"
+        text operation "role | remove | leave | owner_fence"
+        boolean requires_mfa
+        text status "completed | fenced"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
     RETIRED_DESIGN_ENTITY_ID {
         uuid id PK "UUIDv7"
         uuid building_id FK
@@ -120,5 +144,13 @@ erDiagram
 %% Creator bootstrap, verified invitation acceptance, and MFA-aware self-leave are separate authorized operations.
 %% The shared membership/audit writer is not executable by application roles or PUBLIC.
 %% Only one pending invitation per building and normalized email; an accepted invitation requires membership at commit.
+%% Invitation attempts have global UUID uniqueness and permanent tombstones; no payload or replay.
+%% Any current owner may reconcile an attempt for the same building; only the recorded actor may reuse it for a mutation.
+%% Attempt lock then owner lock then building lock serialize authorization, quotas, mutation, and fence.
+%% New attempts have actor/hour, building/day and durable building limits; existing records remain reconcilable at capacity.
+%% Membership attempts have separate global UUID uniqueness and permanent tombstones with the same bounded quotas.
+%% Current MFA-authenticated owners reconcile any building attempt; self-leavers reconcile only their own leave.
+%% Attempt, actor and building locks serialize authorization, quotas, mutation, and fence.
+%% Application roles can only access attempts through the authorized SECURITY DEFINER function.
 %% BUILDING.saved_design_id/id and active_design_id/id reference BUILDING_DESIGN(id, building_id).
 %% RETIRED_DESIGN_ENTITY_ID and CONTROLLER_MQTT_RETAINED_CLEANUP use per-building composite uniqueness.

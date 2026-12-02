@@ -153,6 +153,7 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       DevelopmentProxy__IngressSecret: ${DEV_GATEWAY_INGRESS_SECRET:?Run the development setup or migrate existing credentials first}
+      BrowserFlowAdmission__Mode: Ingress
       ConnectionStrings__Gateway: Host=postgres;Database=devices;Username=gateway_app;Password=${GATEWAY_DB_PASSWORD:?Run the development setup first}
       ConnectionStrings__GatewayMigrations: Host=postgres;Database=devices;Username=gateway_migrator;Password=${GATEWAY_MIGRATIONS_DB_PASSWORD:?Run the development setup first}
       Security__Authority: https://${AUTH0_DOMAIN:?Configure Auth0 development tenant}/

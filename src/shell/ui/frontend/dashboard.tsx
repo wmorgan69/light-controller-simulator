@@ -1,13 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import DomainOutlinedIcon from '@mui/icons-material/DomainOutlined';
+import LightbulbOutlinedIcon from '@mui/icons-material/LightbulbOutlined';
+import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
+import SaveOutlinedIcon from '@mui/icons-material/SaveOutlined';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import type { Account } from '../../../shared/frontend/account.js';
-import { boundedRequest, loginHref, useAccountActive } from '../../../shared/frontend/account.js';
+import { boundedRequest, useAccountActive } from '../../../shared/frontend/account.js';
+import { MfaVerification, useMfaPopup } from '../../../shared/frontend/mfa-popup.js';
 import {
   clearBuildingSelection, isBuildingId, setBuildingSelection, subscribeToBuildingSelectionChanges, withBuildingSelection
 } from '../../../shared/frontend/building-selection.js';
 import { text } from '../../../shared/frontend/localization.en.js';
-import { BuildingMembers } from './building-members.js';
+import { hasPendingNavigation, useNavigationGuard } from '../../../shared/frontend/navigation.js';
 import { BuildingInvitations } from './building-invitations.js';
+import { PendingSelfLeaves } from './pending-self-leaves.js';
 import { BuildingMap, hasMapLocation } from './building-map.js';
 import type { MapBuilding } from './building-map.js';
 import { dashboardText as dashboard } from './dashboard-text.en.js';
@@ -19,6 +27,8 @@ import type { PendingBuildingDetails } from './pending-building-details.js';
 
 type Building = MapBuilding & { detailsRevision: string };
 type Location = { latitude: number | null; longitude: number | null };
+type DetailsDraft = { name: string; latitude: string; longitude: string };
+type EditEligibility = 'checking' | 'allowed' | 'access' | 'failed';
 type LocationValidation = { ok: true; location: Location } |
   { ok: false; message: string };
 
@@ -27,6 +37,8 @@ function isBuilding(value: unknown): value is Building {
   const building = value as Record<string, unknown>;
   return isBuildingId(building.id) && typeof building.name === 'string' &&
     building.name.trim().length > 0 && isRole(building.role) && isDetailsRevision(building.detailsRevision) &&
+    (building.floorCount === undefined || typeof building.floorCount === 'number' &&
+      Number.isSafeInteger(building.floorCount) && building.floorCount >= 1 && building.floorCount <= 10) &&
     (building.latitude === null && building.longitude === null ||
       typeof building.latitude === 'number' && Number.isFinite(building.latitude) &&
       building.latitude >= -90 && building.latitude <= 90 &&
@@ -101,30 +113,68 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
+  const dashboardRootRef = useRef<HTMLElement>(null);
   const [buildingError, setBuildingError] = useState(false);
+  const [buildingsVerified, setBuildingsVerified] = useState(false);
   const [selectionUnavailable, setSelectionUnavailable] = useState(false);
+  const [selectionMessage, setSelectionMessage] = useState('');
   const [newBuildingName, setNewBuildingName] = useState('');
   const [newLatitude, setNewLatitude] = useState('');
   const [newLongitude, setNewLongitude] = useState('');
+  const [createFormOpen, setCreateFormOpen] = useState(false);
   const [createError, setCreateError] = useState('');
+  const [createMessage, setCreateMessage] = useState('');
   const [detailsMessage, setDetailsMessage] = useState('');
   const [createValidationError, setCreateValidationError] = useState('');
   const [creationUncertain, setCreationUncertain] = useState(false);
   const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(creating);
+  creatingRef.current = creating;
+  const createButtonRef = useRef<HTMLButtonElement>(null);
+  const createNameRef = useRef<HTMLInputElement>(null);
+  const restoreCreateFocus = useRef(false);
   const [retry, setRetry] = useState(0);
+  const [createdBuildingSelection, setCreatedBuildingSelection] = useState<string | null>(null);
   const [editingBuildingId, setEditingBuildingId] = useState<string | null>(null);
+  const mfa = useMfaPopup(`${account.userId}:${selectedId}`, accountActive);
   const editingBuildingIdRef = useRef<string | null>(null);
   editingBuildingIdRef.current = editingBuildingId;
   const editNameRef = useRef<HTMLInputElement>(null);
-  const editButtonRef = useRef<HTMLButtonElement>(null);
+  const editEligibilityRef = useRef<HTMLDivElement>(null);
+  const editFocusPending = useRef(false);
+  const [preflight, setPreflight] = useState<{
+    key: string; eligibility: EditEligibility; mfaRequired: boolean;
+  }>({ key: '', eligibility: 'checking', mfaRequired: false });
+  const [eligibilityRetry, setEligibilityRetry] = useState(0);
+  const moreButtonRef = useRef<HTMLButtonElement>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [editError, setEditError] = useState<'validation' | 'mfa' | 'check-mfa' | 'access' | 'failed' | 'check-failed' | ''>('');
+  const [recoveringDetailsMfa, setRecoveringDetailsMfa] = useState(false);
+  const [detailsMfaPrompt, setDetailsMfaPrompt] = useState(false);
+  const [detailsMfaVerified, setDetailsMfaVerified] = useState(false);
+  const selectedBuilding = buildings?.find(building => building.id === selectedId);
+  // Every input that could invalidate an editing capability is part of the key, so a result
+  // computed for another account, building, role, suspension or catalog load is never applied.
+  const preflightKey = selectedBuilding && (selectedBuilding.role === 'editor' || selectedBuilding.role === 'owner') &&
+    accountActive && buildingsVerified && !buildingError
+    ? JSON.stringify([account.userId, selectedBuilding.id, selectedBuilding.role, eligibilityRetry]) : '';
+  const preflightKeyRef = useRef(preflightKey);
+  preflightKeyRef.current = preflightKey;
+  const preflightGeneration = useRef(0);
+  const preflightWanted = moreOpen || (editingBuildingId !== null && editingBuildingId === selectedId) ||
+    (detailsMfaPrompt && recoveringDetailsMfa) || (editError === 'check-mfa' && recoveringDetailsMfa);
+  const editEligibility: EditEligibility = preflightKey && preflight.key === preflightKey
+    ? preflight.eligibility : 'checking';
+  const editorMfaRequired = preflightKey && preflight.key === preflightKey && preflight.mfaRequired;
   const checkDetailsRef = useRef<HTMLButtonElement>(null);
   const restoreEditFocus = useRef(false);
+  const restoreMoreOrSearchFocus = useRef(false);
   const pendingDetailsFocus = useRef<'name' | 'check' | null>(null);
   const [editName, setEditName] = useState('');
   const [editLatitude, setEditLatitude] = useState('');
   const [editLongitude, setEditLongitude] = useState('');
+  const [editBaseline, setEditBaseline] = useState<DetailsDraft | null>(null);
   const [editRevision, setEditRevision] = useState('');
-  const [editError, setEditError] = useState<'validation' | 'mfa' | 'check-mfa' | 'access' | 'failed' | 'check-failed' | ''>('');
   const [editValidationMessage, setEditValidationMessage] = useState('');
   const [savingDetails, setSavingDetails] = useState(false);
   const [checkingDetails, setCheckingDetails] = useState(false);
@@ -138,6 +188,37 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
   const [uncertainDetails, setUncertainDetails] = useState<Map<string, {
     kind: 'uncertain' | 'conflict'; revision: string;
   }>>(() => new Map());
+  const dirtyCreationDraft =
+    newBuildingName.length > 0 || newLatitude.length > 0 || newLongitude.length > 0;
+  const dirtyDetailsDraft = editingBuildingId !== null && (editBaseline === null ||
+    editName !== editBaseline.name || editLatitude !== editBaseline.latitude ||
+    editLongitude !== editBaseline.longitude);
+  const selectedDetailsPending = selectedId !== null &&
+    uncertainDetails.has(selectedId.toLowerCase());
+  useNavigationGuard(
+    creating || savingDetails || checkingDetails || creationUncertain || detailsStorageError || selectedDetailsPending
+      ? 'pending'
+      : dirtyCreationDraft || dirtyDetailsDraft ? 'dirty' : 'clean'
+  );
+  const focusMoreOrSearch = useCallback((): void => {
+    if (moreButtonRef.current?.isConnected) {
+      moreButtonRef.current.focus();
+      return;
+    }
+    const root = dashboardRootRef.current;
+    const search = root?.querySelector<HTMLInputElement>('.building-search input[type="search"]');
+    if (search) {
+      search.focus();
+      return;
+    }
+    const status = root?.querySelector<HTMLElement>(
+      '.building-list-panel [role="status"], .building-list-panel [role="alert"]'
+    );
+    if (status) {
+      status.tabIndex = -1;
+      status.focus();
+    }
+  }, []);
 
   const authorizeDisplayedDetails = useCallback(async (
     store: PendingBuildingDetailsStore, items: readonly Building[], current: () => boolean
@@ -173,13 +254,14 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
     setStorageAccount(null);
     setDetailsStorageError(false);
     setUncertainDetails(new Map());
-    setEditingBuildingId(null);
-    setEditError('');
-    setDetailsMessage('');
     setSavingDetails(false);
     setCheckingDetails(false);
     setHashingDetails(0);
     pendingDetailsFocus.current = null;
+    if (!accountActive && creatingRef.current) {
+      setCreationUncertain(true);
+      setCreateError(text.buildingCreationUnavailable);
+    }
     const synchronize = (): void => {
       if (!scope.active || !pendingStore.current?.ready) return;
       try {
@@ -205,12 +287,124 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
   }, [account.userId, accountActive, observePendingDetails]);
 
   useEffect(() => {
-    if (editingBuildingId) editNameRef.current?.focus();
+    setEditingBuildingId(null);
+    setEditBaseline(null);
+    setEditError('');
+    setDetailsMessage('');
+    setDetailsMfaPrompt(false);
+    setDetailsMfaVerified(false);
+    setRecoveringDetailsMfa(false);
+  }, [account.userId]);
+
+  useEffect(() => {
+    if (editingBuildingId && editFocusPending.current) {
+      if (editEligibility === 'allowed' || editEligibility === 'checking') editNameRef.current?.focus();
+      else if (!editEligibilityRef.current?.contains(document.activeElement)) editEligibilityRef.current?.focus();
+      editFocusPending.current = false;
+    }
     else if (restoreEditFocus.current) {
       restoreEditFocus.current = false;
-      editButtonRef.current?.focus();
+      focusMoreOrSearch();
     }
-  }, [editingBuildingId]);
+  }, [editingBuildingId, editEligibility, focusMoreOrSearch]);
+
+  useLayoutEffect(() => {
+    const key = preflightKey;
+    const buildingId = selectedIdRef.current;
+    const generation = preflightGeneration.current;
+    setPreflight({ key, eligibility: 'checking', mfaRequired: false });
+    if (!key || !preflightWanted || !buildingId) return;
+    let active = true;
+    const controller = new AbortController();
+    void boundedRequest(`/api/building-control/buildings/${encodeURIComponent(buildingId)}/capabilities`, {
+      cache: 'no-store', credentials: 'same-origin', signal: controller.signal
+    }, async (response): Promise<{ eligibility: EditEligibility; mfaRequired: boolean }> => {
+      if (response.status === 401 && active)
+        window.dispatchEvent(new Event('devices:authentication-required'));
+      if (response.status === 403 || response.status === 404)
+        return { eligibility: 'access', mfaRequired: false };
+      if (!response.ok) throw new Error('Editing access request failed');
+      const body: unknown = await response.json();
+      if (!body || typeof body !== 'object' || !('role' in body) || !isRole(body.role) ||
+          !('editorAllowed' in body) || typeof body.editorAllowed !== 'boolean')
+        throw new Error('Editing access response was invalid');
+      if (body.role !== 'editor' && body.role !== 'owner') {
+        if (body.editorAllowed) throw new Error('Editing access response was inconsistent');
+        return { eligibility: 'access', mfaRequired: false };
+      }
+      if (!('editorMfaRequired' in body) || typeof body.editorMfaRequired !== 'boolean')
+        throw new Error('Editing access response was invalid');
+      return { eligibility: body.editorAllowed ? 'allowed' as const : 'access' as const,
+        mfaRequired: body.editorMfaRequired };
+    }).then(result => {
+      if (!active || preflightKeyRef.current !== key || preflightGeneration.current !== generation) return;
+      if (editingBuildingIdRef.current === buildingId &&
+          (result.eligibility === 'allowed' || editEligibilityRef.current?.contains(document.activeElement)))
+        editFocusPending.current = true;
+      setPreflight({ key, ...result });
+    }).catch(() => {
+      if (active && preflightKeyRef.current === key && preflightGeneration.current === generation)
+        setPreflight({ key, eligibility: 'failed', mfaRequired: false });
+    });
+    return () => { active = false; controller.abort(); };
+  }, [preflightKey, preflightWanted]);
+
+  useEffect(() => {
+    if ((detailsMfaPrompt || editError === 'check-mfa' || editError === 'mfa') &&
+        mfa.status === 'refreshing') {
+      setRecoveringDetailsMfa(true);
+      setEligibilityRetry(value => value + 1);
+    }
+  }, [detailsMfaPrompt, editError, mfa.status]);
+
+  useEffect(() => {
+    if ((!detailsMfaPrompt && editError !== 'check-mfa' && editError !== 'mfa') ||
+        !recoveringDetailsMfa || mfa.status !== 'verified' ||
+        !accountActive || !buildingsVerified || buildingError || !selectedBuilding) return;
+    if (selectedBuilding.role !== 'editor' && selectedBuilding.role !== 'owner') {
+      setEditError('access');
+      setDetailsMfaPrompt(false);
+      setRecoveringDetailsMfa(false);
+      return;
+    }
+    if (editEligibility === 'allowed' && !editorMfaRequired) {
+      setEditError('');
+      setDetailsMfaPrompt(false);
+      setDetailsMfaVerified(true);
+      setRecoveringDetailsMfa(false);
+    } else if (editEligibility === 'access' || editEligibility === 'failed') {
+      setEditError(editEligibility === 'access' ? 'access' : 'check-failed');
+      setDetailsMfaPrompt(false);
+      setRecoveringDetailsMfa(false);
+    }
+  }, [accountActive, buildingError, buildingsVerified, editEligibility, editError, editorMfaRequired,
+    detailsMfaPrompt, mfa.status, recoveringDetailsMfa, selectedBuilding]);
+
+  const markEditDenied = (buildingId: string, eligibility: 'mfa' | 'access'): void => {
+    const key = preflightKeyRef.current;
+    if (!key || selectedIdRef.current !== buildingId) return;
+    // A capability request started before this denial cannot restore stale eligibility.
+    preflightGeneration.current++;
+    setPreflight({
+      key,
+      eligibility: eligibility === 'mfa' ? 'allowed' : 'access',
+      mfaRequired: eligibility === 'mfa'
+    });
+  };
+
+  useEffect(() => {
+    if (!restoreMoreOrSearchFocus.current) return;
+    restoreMoreOrSearchFocus.current = false;
+    focusMoreOrSearch();
+  }, [buildings, selectedId, focusMoreOrSearch]);
+
+  useEffect(() => {
+    if (createFormOpen) createNameRef.current?.focus();
+    else if (restoreCreateFocus.current) {
+      restoreCreateFocus.current = false;
+      createButtonRef.current?.focus();
+    }
+  }, [createFormOpen]);
 
   useEffect(() => {
     if (savingDetails || checkingDetails || !pendingDetailsFocus.current) return;
@@ -220,20 +414,43 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
   }, [savingDetails, checkingDetails, editingBuildingId, uncertainDetails, detailsStorageError]);
 
   const syncSelection = useCallback((items: Building[]): void => {
-    const requested = new URLSearchParams(window.location.search).get('buildingId');
+    const updateSelection = (next: string | null): void => {
+      if (selectedIdRef.current !== next) {
+        setMoreOpen(false);
+        if (editingBuildingIdRef.current !== next) {
+          setEditingBuildingId(null);
+          setEditBaseline(null);
+          setEditError('');
+        }
+      }
+      selectedIdRef.current = next;
+      setSelectedId(next);
+      setSelectionMessage('');
+    };
+    const parameters = new URLSearchParams(window.location.search);
+    const requested = parameters.get('buildingId');
     if (requested === null) {
+      if (parameters.get('buildingSelection') === 'none') {
+        selectionInitialized.current = true;
+        updateSelection(null);
+        setSelectionUnavailable(false);
+        return;
+      }
       const first = selectionInitialized.current ? null : items[0]?.id ?? null;
       selectionInitialized.current = true;
-      setSelectedId(first);
+      if (first) {
+        const transition = setBuildingSelection(first, 'replace');
+        if (transition === false) return;
+      }
+      updateSelection(first);
       setSelectionUnavailable(false);
-      if (first) setBuildingSelection(first, 'replace');
       return;
     }
     selectionInitialized.current = true;
     const building = isBuildingId(requested)
       ? items.find(item => item.id.toLowerCase() === requested.toLowerCase())
       : undefined;
-    setSelectedId(building?.id ?? null);
+    updateSelection(building?.id ?? null);
     setSelectionUnavailable(!building);
   }, []);
 
@@ -241,7 +458,7 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
     let active = true;
     const controller = new AbortController();
     buildingsRef.current = null;
-    setBuildings(null);
+    setBuildingsVerified(false);
     setBuildingError(false);
     if (!accountActive || storageAccount !== account.userId) return () => { active = false; controller.abort(); };
     void boundedRequest('/api/building-control/buildings', {
@@ -270,12 +487,12 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
       if (!active) return;
       buildingsRef.current = ordered;
       setBuildings(ordered);
+      setBuildingsVerified(true);
       setCreationUncertain(false);
       syncSelection(ordered);
     }).catch(() => {
       if (active) {
         buildingsRef.current = null;
-        setBuildings([]);
         setBuildingError(true);
       }
     });
@@ -287,17 +504,56 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
     return subscribeToBuildingSelectionChanges(() => syncSelection(buildingsRef.current ?? buildings));
   }, [buildings, syncSelection]);
 
-  const selectBuilding = (buildingId: string | null): void => {
+  const selectBuilding = (buildingId: string | null): boolean => {
+    if (buildingId !== null && buildingId === selectedIdRef.current) return true;
+    let transition: boolean;
+    if (buildingId) {
+      transition = setBuildingSelection(buildingId);
+    } else {
+      transition = clearBuildingSelection();
+    }
+    if (transition === false) return false;
     setSelectedId(buildingId);
     setSelectionUnavailable(false);
     setEditingBuildingId(null);
+    setEditBaseline(null);
     setEditError('');
-    setDetailsMessage('');
-    if (buildingId) {
-      setBuildingSelection(buildingId);
+    setDetailsMfaPrompt(false);
+    setDetailsMfaVerified(false);
+    setRecoveringDetailsMfa(false);
+    if (buildingId !== null) setDetailsMessage('');
+    setMoreOpen(false);
+    setSelectionMessage(buildingId ? '' : dashboard.searchSelectionCleared);
+    return true;
+  };
+
+  useLayoutEffect(() => {
+    if (creating || createdBuildingSelection === null) return;
+    const buildingId = createdBuildingSelection;
+    setCreatedBuildingSelection(null);
+    const transition = setBuildingSelection(buildingId);
+    if (transition === false) return;
+    setSelectionUnavailable(false);
+    setSelectedId(buildingId);
+    setMoreOpen(false);
+  }, [createdBuildingSelection, creating]);
+
+  const closeCreateForm = (): void => {
+    restoreCreateFocus.current = true;
+    setCreateFormOpen(false);
+    setNewBuildingName('');
+    setNewLatitude('');
+    setNewLongitude('');
+    setCreateValidationError('');
+  };
+
+  const closeMore = (): void => {
+    if (savingDetails || checkingDetails || hasPendingNavigation('building-more')) {
+      window.alert(text.navigationPending);
       return;
     }
-    clearBuildingSelection();
+    setMoreOpen(false);
+    moreButtonRef.current?.focus();
   };
 
   const createBuilding = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
@@ -316,6 +572,7 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
     }
     setCreating(true);
     setCreateError('');
+    setCreateMessage('');
     setCreateValidationError('');
     try {
       const { response, body } = await boundedRequest('/api/building-control/buildings', {
@@ -332,7 +589,11 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
         return { response, body: response.ok ? await response.json() as unknown : null };
       });
       if (!createScope?.active || !currentIdentity.current.active ||
-          createScope.accountId !== currentIdentity.current.accountId) return;
+          createScope.accountId !== currentIdentity.current.accountId) {
+        setCreationUncertain(true);
+        setCreateError(text.buildingCreationUnavailable);
+        return;
+      }
       if (response.status === 401)
         window.dispatchEvent(new Event('devices:authentication-required'));
       if (response.status === 409) {
@@ -344,9 +605,7 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
       if (!response.ok || !isBuildingDetails(body))
         throw new Error('Building creation failed');
       const created = body;
-      if (buildingsRef.current === null) {
-        setRetry(value => value + 1);
-      } else {
+      if (buildingsRef.current !== null) {
         const ordered = sortBuildings([...buildingsRef.current, { ...created, role: 'owner' }]);
         const scope = createScope;
         try {
@@ -360,9 +619,7 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
           if (!scope?.active || scope.accountId !== currentIdentity.current.accountId) return;
           setDetailsStorageError(true);
         }
-        if (buildingsRef.current === null) {
-          setRetry(value => value + 1);
-        } else {
+        if (buildingsRef.current !== null) {
           const latest = sortBuildings([...buildingsRef.current, { ...created, role: 'owner' }]);
           try { pendingStore.current?.assertAuthorized(latest.map(building => building.id)); }
           catch { setDetailsStorageError(true); }
@@ -371,12 +628,14 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
           setBuildingError(false);
         }
       }
-      setSelectionUnavailable(false);
-      setSelectedId(created.id);
-      setBuildingSelection(created.id);
+      setRetry(value => value + 1);
+      setCreatedBuildingSelection(created.id);
       setNewBuildingName('');
       setNewLatitude('');
       setNewLongitude('');
+      setCreateMessage(dashboard.addBuildingCreated);
+      setCreateFormOpen(false);
+      createButtonRef.current?.focus();
     } catch {
       setCreationUncertain(true);
       setCreateError(text.buildingCreationUnavailable);
@@ -386,14 +645,24 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
   };
 
   const beginEdit = (building: Building): void => {
+    const baseline = {
+      name: building.name,
+      latitude: building.latitude === null ? '' : String(building.latitude),
+      longitude: building.longitude === null ? '' : String(building.longitude)
+    };
     setEditingBuildingId(building.id);
-    setEditName(building.name);
-    setEditLatitude(building.latitude === null ? '' : String(building.latitude));
-    setEditLongitude(building.longitude === null ? '' : String(building.longitude));
+    editFocusPending.current = true;
+    setEditBaseline(baseline);
+    setEditName(baseline.name);
+    setEditLatitude(baseline.latitude);
+    setEditLongitude(baseline.longitude);
     setEditRevision(building.detailsRevision);
     setEditError('');
     setEditValidationMessage('');
     setDetailsMessage('');
+    setDetailsMfaPrompt(false);
+    setDetailsMfaVerified(false);
+    setRecoveringDetailsMfa(false);
   };
 
   const saveDetails = async (event: FormEvent<HTMLFormElement>, building: Building): Promise<void> => {
@@ -403,7 +672,15 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
     const current = (): boolean => !!scope?.active && currentIdentity.current.active &&
       scope.accountId === currentIdentity.current.accountId;
     if (savingDetails || checkingDetails || hashingDetails > 0 || uncertainDetails.has(building.id.toLowerCase()) ||
-        detailsStorageError || !current() || !store || !scope) return;
+        detailsStorageError || !current() || !store || !scope || editEligibility !== 'allowed' ||
+        editingBuildingIdRef.current !== building.id || !buildingsVerified || buildingError) return;
+    if (editorMfaRequired) {
+      setDetailsMfaPrompt(true);
+      setDetailsMfaVerified(false);
+      setEditError('');
+      mfa.start();
+      return;
+    }
     const name = editName.trim();
     const location = validateLocation(editLatitude, editLongitude);
     if (!name) {
@@ -473,7 +750,11 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
         window.dispatchEvent(new Event('devices:authentication-required'));
       if (response.status === 403 && type === 'urn:devices:problem:mfa-required') {
         clearOwnMarker();
-        if (editingBuildingIdRef.current === building.id) setEditError('mfa');
+        if (editingBuildingIdRef.current === building.id) {
+          setEditError('mfa');
+          setDetailsMfaPrompt(true);
+          markEditDenied(building.id, 'mfa');
+        }
         return;
       }
       if (response.status === 403 || response.status === 404) {
@@ -504,7 +785,10 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
       if (editingBuildingIdRef.current === building.id) {
         restoreEditFocus.current = true;
         setEditingBuildingId(null);
+        setEditBaseline(null);
         setEditError('');
+        setDetailsMfaPrompt(false);
+        setDetailsMfaVerified(false);
         setDetailsMessage(dashboard.detailsSaved);
       }
     } catch {
@@ -526,6 +810,9 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
     if (checkingDetails || savingDetails || !current() || !store || !scope ||
         (!pending && !detailsStorageError)) return;
     setCheckingDetails(true);
+    setRecoveringDetailsMfa(false);
+    setDetailsMfaPrompt(false);
+    setDetailsMfaVerified(false);
     setEditError('');
     setDetailsMessage('');
     let storageFailed = false;
@@ -594,11 +881,15 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
           if (response.status === 401)
             window.dispatchEvent(new Event('devices:authentication-required'));
           if (response.status === 403 && type === 'urn:devices:problem:mfa-required') {
+            markEditDenied(building.id, 'mfa');
             failure = 'check-mfa';
             continue;
           }
           if (response.status === 403 || response.status === 404) {
-            if (failure !== 'check-mfa') failure = 'access';
+            if (failure !== 'check-mfa') {
+              markEditDenied(building.id, 'access');
+              failure = 'access';
+            }
             continue;
           }
           if (!response.ok || !isBuildingDetails(body, building.id) ||
@@ -641,14 +932,30 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
         return next;
       });
       if (showFeedback()) setDetailsMessage(dashboard.detailsChecked);
-      if (editingBuildingIdRef.current === building.id) {
-        setEditName(checked.name);
-        setEditLatitude(checked.latitude === null ? '' : String(checked.latitude));
-        setEditLongitude(checked.longitude === null ? '' : String(checked.longitude));
+      const search = dashboardRootRef.current?.querySelector<HTMLInputElement>(
+        '.building-search input[type="search"]'
+      )?.value.trim().toLocaleLowerCase() ?? '';
+      const checkedNameMatchesSearch = !search || checked.name.toLocaleLowerCase().includes(search) ||
+        building.id.toLowerCase().includes(search);
+      if (editingBuildingIdRef.current === building.id && checkedNameMatchesSearch) {
+        const baseline = {
+          name: checked.name,
+          latitude: checked.latitude === null ? '' : String(checked.latitude),
+          longitude: checked.longitude === null ? '' : String(checked.longitude)
+        };
+        setEditBaseline(baseline);
+        setEditName(baseline.name);
+        setEditLatitude(baseline.latitude);
+        setEditLongitude(baseline.longitude);
         setEditRevision(checked.detailsRevision);
         pendingDetailsFocus.current = 'name';
+      } else if (editingBuildingIdRef.current === building.id) {
+        pendingDetailsFocus.current = null;
+        setEditingBuildingId(null);
+        setEditBaseline(null);
+        restoreMoreOrSearchFocus.current = true;
       } else if (showFeedback()) {
-        editButtonRef.current?.focus();
+        restoreMoreOrSearchFocus.current = true;
       }
     } catch {
       if (!current()) return;
@@ -662,22 +969,28 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
     }
   };
 
-  const selectedBuilding = buildings?.find(building => building.id === selectedId);
+  // Runs synchronously inside the click so the verification window opens within the user gesture.
+  const editDetails = (building: Building): void => {
+    if (building.id !== selectedIdRef.current) return;
+    beginEdit(building);
+  };
+
   const canCreate = account.permissions.includes('buildings:create');
 
   const renderActions = (building: Building): React.JSX.Element => {
     const canEdit = building.role === 'editor' || building.role === 'owner';
     const controlHref = withBuildingSelection('/building-control/', building.id);
     const editing = canEdit && editingBuildingId === building.id;
+    const showMore = moreOpen;
     const pending = uncertainDetails.get(building.id.toLowerCase());
+    const showEditableFields = editEligibility === 'allowed' || editEligibility === 'checking';
     return <>
       <div className="building-item-actions-links">
-        <a href={controlHref}>{text.control}</a>
-        <a href={withBuildingSelection('/instrumentation/', building.id)}>{text.instrumentation}</a>
-        {canEdit && <a href={withBuildingSelection('/building-control/?editDesign=1', building.id)}>{dashboard.editDesign}</a>}
+        <a className="building-action-icon" href={controlHref}><DomainOutlinedIcon aria-hidden="true" focusable="false" />{text.control}</a>
+        <a className="building-action-icon" href={withBuildingSelection('/instrumentation/', building.id)}><LightbulbOutlinedIcon aria-hidden="true" focusable="false" />{text.instrumentation}</a>
+        {canEdit && <a className="building-design-link building-action-icon"
+          href={withBuildingSelection('/building-control/?editDesign=1', building.id)}><EditOutlinedIcon aria-hidden="true" focusable="false" />{dashboard.editDesign}</a>}
       </div>
-      {canEdit && !editing && <button ref={editButtonRef} type="button"
-        onClick={() => beginEdit(building)}>{dashboard.editDetails}</button>}
       {!editing && pending && <div role="alert">
         <p>{pending.kind === 'conflict' ? dashboard.detailsConflictOutsideForm : dashboard.detailsPendingOutsideForm}</p>
         {!canEdit && <p>{dashboard.detailsPendingAccess}</p>}
@@ -685,25 +998,89 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
           onClick={() => void checkCurrentDetails(building)}>
           {checkingDetails ? dashboard.checkingDetails : dashboard.checkDetails}</button>}
       </div>}
+      {!editing && editError === 'check-mfa' && <MfaVerification flow={mfa} needed />}
+      {!editing && detailsMfaVerified && pending && <p role="status">{text.mfaPopupVerifiedSaveAgain}</p>}
+      {editError === 'access' && <p role="alert">{dashboard.detailsAccessChanged}{' '}
+        <button type="button" onClick={() => setRetry(value => value + 1)}>{text.retry}</button></p>}
+      {editError === 'check-failed' && <p role="alert">{dashboard.detailsCheckFailed}</p>}
+      <button ref={moreButtonRef} type="button" className="building-more-toggle"
+        aria-expanded={showMore} aria-controls={`building-more-${building.id}`}
+        aria-label={dashboard.moreActionsFor.replace('{name}', () => building.name)}
+        onClick={() => showMore ? closeMore() : setMoreOpen(true)}
+        onKeyDown={event => {
+          if (event.key === 'Escape' && showMore) {
+            event.preventDefault();
+            closeMore();
+          }
+        }}>{dashboard.moreActions}{showMore
+          ? <ExpandLessIcon aria-hidden="true" focusable="false" />
+          : <ExpandMoreIcon aria-hidden="true" focusable="false" />}</button>
+      <div id={`building-more-${building.id}`} className="building-more-panel" role="group" hidden={!showMore}
+        aria-label={dashboard.selectedBuildingActions.replace('{name}', () => building.name)}
+        onKeyDown={event => {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            closeMore();
+          }
+        }}>
+        <h3>{dashboard.buildingDetails}</h3>
+        <p className="building-selection-meta">
+          {dashboard.role}: {roleLabels[building.role]} · {hasMapLocation(building) ? dashboard.locationSet : dashboard.locationNotSet}
+        </p>
+        {canEdit && !editing && <>
+          <button type="button" disabled={editEligibility === 'access' || editEligibility === 'failed'}
+            onClick={() => editDetails(building)}>{dashboard.editDetails}</button>
+          {editEligibility === 'checking' && <p role="status">{dashboard.checkingEditEligibility}</p>}
+          {editEligibility === 'failed' && <p role="alert">{dashboard.detailsEligibilityFailed}{' '}
+            <button type="button" onClick={() => setEligibilityRetry(value => value + 1)}>
+              {dashboard.retryEditEligibility}</button></p>}
+          {editEligibility === 'access' && editError !== 'access' && <p role="alert">{dashboard.detailsAccessChanged}{' '}
+            <button type="button" onClick={() => setRetry(value => value + 1)}>{text.retry}</button></p>}
+        </>}
       {canEdit && editing && <form className="building-details-form"
         aria-label={`${dashboard.editBuildingDetails}: ${building.name}`}
         onSubmit={event => void saveDetails(event, building)}>
         <h3>{dashboard.editBuildingDetails}</h3>
-        <label>{dashboard.buildingName}<input ref={editNameRef} required maxLength={200} value={editName}
+        {editEligibility !== 'allowed' && editEligibility !== 'checking' &&
+          <div ref={editEligibilityRef} tabIndex={-1}
+          role="alert">
+          {editEligibility === 'access' && <p>{dashboard.detailsAccessChanged}{' '}
+            <button type="button" onClick={() => setRetry(value => value + 1)}>{text.retry}</button></p>}
+          {editEligibility === 'failed' && <p>{dashboard.detailsEligibilityFailed}{' '}
+            <button type="button" onClick={() => setEligibilityRetry(value => value + 1)}>
+              {dashboard.retryEditEligibility}</button></p>}
+        </div>}
+        {editEligibility === 'checking' && <p role="status">{dashboard.checkingEditEligibility}</p>}
+        {showEditableFields && <><label>{dashboard.buildingName}<input ref={editNameRef} required maxLength={200} value={editName}
+          aria-describedby={editError === 'validation' && editValidationMessage === dashboard.nameRequired ? 'edit-validation-error' : undefined}
           disabled={savingDetails || checkingDetails} onChange={event => setEditName(event.target.value)} /></label>
-        <label>{dashboard.latitude}<input type="number" min="-90" max="90" step="any" value={editLatitude}
-          disabled={savingDetails || checkingDetails} onChange={event => setEditLatitude(event.target.value)} /></label>
-        <label>{dashboard.longitude}<input type="number" min="-180" max="180" step="any" value={editLongitude}
-          disabled={savingDetails || checkingDetails} onChange={event => setEditLongitude(event.target.value)} /></label>
+        <fieldset className="building-location-fields" aria-describedby="edit-location-hint">
+          <legend>{dashboard.addBuildingCoordinates}</legend>
+          <p id="edit-location-hint">{dashboard.locationHint}</p>
+          <label>{dashboard.latitude}<input type="number" min="-90" max="90" step="any" value={editLatitude}
+            aria-describedby={editError === 'validation' && editValidationMessage !== dashboard.nameRequired ? 'edit-location-hint edit-validation-error' : 'edit-location-hint'}
+            disabled={savingDetails || checkingDetails} onChange={event => setEditLatitude(event.target.value)} /></label>
+          <label>{dashboard.longitude}<input type="number" min="-180" max="180" step="any" value={editLongitude}
+            aria-describedby={editError === 'validation' && editValidationMessage !== dashboard.nameRequired ? 'edit-location-hint edit-validation-error' : 'edit-location-hint'}
+            disabled={savingDetails || checkingDetails} onChange={event => setEditLongitude(event.target.value)} /></label>
+        </fieldset></>}
         <div className="building-form-actions">
-          <button type="submit" disabled={savingDetails || checkingDetails || !!pending || detailsStorageError ||
+          {editEligibility === 'allowed' && <button className="building-action-icon" type="submit" disabled={savingDetails || checkingDetails || !!pending || detailsStorageError ||
             hashingDetails > 0 || !pendingStore.current?.ready || storageAccount !== account.userId}>
-            {savingDetails ? dashboard.savingDetails : dashboard.saveDetails}</button>
+            <SaveOutlinedIcon aria-hidden="true" focusable="false" />{savingDetails ? dashboard.savingDetails : dashboard.saveDetails}</button>}
           <button type="button" disabled={savingDetails || checkingDetails} onClick={() => {
+            mfa.cancel();
             restoreEditFocus.current = true;
             setEditingBuildingId(null);
+            setEditBaseline(null);
+            setDetailsMfaPrompt(false);
+            setDetailsMfaVerified(false);
+            setEditError(current => current === 'mfa' || current === 'validation' || current === 'failed' ? '' : current);
           }}>{dashboard.cancel}</button>
         </div>
+        {(detailsMfaPrompt || editError === 'check-mfa') && !detailsMfaVerified &&
+          <MfaVerification flow={mfa} needed />}
+        {detailsMfaVerified && <p role="status">{text.mfaPopupVerifiedSaveAgain}</p>}
         {(pending || detailsStorageError) && !savingDetails && <div role="alert">
           {pending && <p>{pending.kind === 'conflict'
             ? dashboard.detailsSaveConflict : dashboard.detailsSaveUncertain}</p>}
@@ -711,65 +1088,93 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
             onClick={() => void checkCurrentDetails(building)}>
             {checkingDetails ? dashboard.checkingDetails : dashboard.checkDetails}</button>
         </div>}
-        {editError === 'validation' && <p role="alert">{editValidationMessage}</p>}
+        {editError === 'validation' && <p id="edit-validation-error" role="alert">{editValidationMessage}</p>}
         {editError === 'failed' && <p role="alert">{dashboard.detailsSaveFailed}</p>}
       </form>}
-      {(editError === 'mfa' || editError === 'check-mfa') && <p role="alert">
-        {editError === 'mfa' ? dashboard.detailsMfa : dashboard.detailsCheckMfa}{' '}
-        <a href={loginHref(window.location.pathname + window.location.search, true)}
-          target="_blank" rel="noopener noreferrer">{text.stepUp}</a></p>}
-      {editError === 'access' && <p role="alert">{dashboard.detailsAccessChanged}{' '}
-        <button type="button" onClick={() => setRetry(value => value + 1)}>{text.retry}</button></p>}
-      {editError === 'check-failed' && <p role="alert">{dashboard.detailsCheckFailed}</p>}
+        <a href={withBuildingSelection('/people', building.id)}>
+          {building.role === 'owner' ? dashboard.manageAccess : text.peopleBuildingAccess}</a>
+      </div>
     </>;
   };
 
-  return <main className="shell-main">
-    <h1>{text.title}</h1><p>{text.welcome}</p>
+  return <main ref={dashboardRootRef} className="shell-main dashboard-page">
+    <header className="dashboard-intro">
+      <div>
+        <p className="dashboard-eyebrow">{dashboard.workspaceEyebrow}</p>
+        <h1>{dashboard.pageTitle}</h1>
+        <p>{dashboard.intro}</p>
+      </div>
+      {canCreate && <button ref={createButtonRef} className="dashboard-add-button" type="button"
+        disabled={!buildingsVerified || buildingError || creationUncertain || creating}
+        aria-expanded={createFormOpen} aria-controls={createFormOpen ? 'add-building-form' : undefined}
+        onClick={() => setCreateFormOpen(true)}>
+        <span aria-hidden="true">+</span>{text.addBuilding}
+      </button>}
+    </header>
+    <div className="dashboard-invitations">
+      <BuildingInvitations emailVerified={account.emailVerified}
+        onAccepted={() => setRetry(value => value + 1)} />
+    </div>
     {detailsStorageError && <p role="alert">{dashboard.detailsStorageFailed}</p>}
-    {canCreate && <section className="shell-panel" aria-labelledby="add-building-title">
-      <h2 id="add-building-title">{text.addBuilding}</h2>
+    {canCreate && createFormOpen && <section id="add-building-form" className="dashboard-create-panel"
+      aria-labelledby="add-building-title" onKeyDown={event => {
+        if (event.key === 'Escape' && !creating) {
+          event.preventDefault();
+          closeCreateForm();
+        }
+      }}>
+      <div className="dashboard-create-heading">
+        <div>
+          <h2 id="add-building-title">{dashboard.addBuildingFormTitle}</h2>
+          <p>{dashboard.addBuildingFormIntro}</p>
+        </div>
+        <button type="button" disabled={creating} onClick={closeCreateForm}>{dashboard.closeAddBuilding}</button>
+      </div>
       <form aria-label={text.addBuilding} onSubmit={event => void createBuilding(event)}>
-        <label>{text.newBuildingName}<input value={newBuildingName} maxLength={200} required
-          disabled={creating || buildings === null || buildingError || creationUncertain}
+        <label>{text.newBuildingName}<input ref={createNameRef} value={newBuildingName} maxLength={200} required
+          aria-describedby={createValidationError === dashboard.nameRequired ? 'create-validation-error' : undefined}
+          disabled={creating || !buildingsVerified || buildingError || creationUncertain}
           onChange={event => setNewBuildingName(event.target.value)} /></label>
-        <fieldset className="building-location-fields">
+        <fieldset className="building-location-fields" aria-describedby="create-location-hint">
           <legend>{dashboard.addBuildingCoordinates}</legend>
+          <p id="create-location-hint">{dashboard.locationHint}</p>
           <label>{dashboard.latitude}<input type="number" min="-90" max="90" step="any" value={newLatitude}
-            disabled={creating || buildings === null || buildingError || creationUncertain}
+            aria-describedby={createValidationError && createValidationError !== dashboard.nameRequired ? 'create-location-hint create-validation-error' : 'create-location-hint'}
+            disabled={creating || !buildingsVerified || buildingError || creationUncertain}
             onChange={event => setNewLatitude(event.target.value)} /></label>
           <label>{dashboard.longitude}<input type="number" min="-180" max="180" step="any" value={newLongitude}
-            disabled={creating || buildings === null || buildingError || creationUncertain}
+            aria-describedby={createValidationError && createValidationError !== dashboard.nameRequired ? 'create-location-hint create-validation-error' : 'create-location-hint'}
+            disabled={creating || !buildingsVerified || buildingError || creationUncertain}
             onChange={event => setNewLongitude(event.target.value)} /></label>
         </fieldset>
-        <button type="submit" disabled={creating || buildings === null || buildingError || creationUncertain}>
-          {creating ? text.creatingBuilding : text.addBuilding}
+        <button type="submit" disabled={creating || !buildingsVerified || buildingError || creationUncertain}>
+          {creating ? text.creatingBuilding : dashboard.createBuilding}
         </button>
-        {createValidationError && <p role="alert">{createValidationError}</p>}
-        {createError && <p role="alert">{createError === text.buildingCreationUnavailable && !creationUncertain && !buildingError
-          ? text.buildingCreationCheckList : createError}
-          {creationUncertain && !buildingError && <button type="button" onClick={() => setRetry(value => value + 1)}>{text.retry}</button>}
-        </p>}
+        {createValidationError && <p id="create-validation-error" role="alert">{createValidationError}</p>}
       </form>
     </section>}
-    {buildings === null && <p role="status">{text.buildingsLoading}</p>}
+    {createError && <p className="dashboard-create-error" role="alert">
+      {createError === text.buildingCreationUnavailable && !creationUncertain && !buildingError
+        ? text.buildingCreationCheckList : createError}
+      {creationUncertain && !buildingError && <button type="button" onClick={() => setRetry(value => value + 1)}>{text.retry}</button>}
+    </p>}
+    {createMessage && <p role="status">{createMessage}</p>}
+    {!buildingsVerified && !buildingError && <p role="status">{text.buildingsLoading}</p>}
     {buildingError && <p role="alert">{text.buildingsUnavailable}
       <button type="button" onClick={() => setRetry(value => value + 1)}>{text.retry}</button>
     </p>}
     {selectionUnavailable && <p role="alert">{text.selectedBuildingUnavailable}</p>}
-    {buildings?.length === 0 && !buildingError && <p role="status">{text.noBuildings}</p>}
+    {selectionMessage && <p role="status">{selectionMessage}</p>}
+    {buildingsVerified && buildings?.length === 0 && !buildingError && <p role="status">{text.noBuildings}</p>}
     {detailsMessage && <p role="status">{detailsMessage}</p>}
-    {buildings && buildings.length > 0 && !buildingError && <BuildingMap buildings={buildings} selectedId={selectedId}
+    <div hidden={!accountActive || !buildingsVerified || buildingError}
+      inert={!accountActive || !buildingsVerified || buildingError}>
+    {buildings && buildings.length > 0 && <BuildingMap buildings={buildings} selectedId={selectedId}
       onSelectionChange={selectBuilding} renderBuildingActions={renderActions}
-      pendingBuildingIds={new Set(uncertainDetails.keys())} />}
-    <BuildingInvitations emailVerified={account.emailVerified}
-      onAccepted={() => setRetry(value => value + 1)} />
-    {selectedBuilding && !buildingError && <BuildingMembers key={selectedBuilding.id}
-      buildingId={selectedBuilding.id} accountId={account.userId}
-      onMembershipChanged={() => setRetry(value => value + 1)} />}
-    {selectedBuilding && <p className="selected-building-name">
-      {text.selectedBuildingName}: <strong>{selectedBuilding.name}</strong> · {dashboard.role}: {roleLabels[selectedBuilding.role]}
-      {!hasMapLocation(selectedBuilding) && <> · {dashboard.locationNotSet}</>}
-    </p>}
+      pendingBuildingIds={new Set(uncertainDetails.keys())}
+      active={accountActive && buildingsVerified && !buildingError} />}
+    </div>
+    <PendingSelfLeaves key={account.userId} accountId={account.userId} buildings={buildingsVerified ? buildings ?? [] : []}
+      onChecked={() => setRetry(value => value + 1)} />
   </main>;
 }

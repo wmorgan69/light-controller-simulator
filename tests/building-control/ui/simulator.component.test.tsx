@@ -6,9 +6,13 @@ import { fetchWithAuthentication } from '../../../src/building-control/ui/fronte
 import { AccountBoundary } from '../../../src/shared/frontend/account';
 import { BuildingSiteBoundary } from '../../../src/shared/frontend/building-site';
 import { setBuildingSelection, signalBuildingUnavailable } from '../../../src/shared/frontend/building-selection';
+import { installNavigation, navigate } from '../../../src/shared/frontend/navigation';
 
 // jsdom cannot create the WebGL renderer; the rest of the app runs normally.
-vi.mock('../../../src/building-control/ui/frontend/scene/SceneCanvas', () => ({ SceneCanvas: () => null }));
+vi.mock('../../../src/building-control/ui/frontend/scene/SceneCanvas', () => ({
+  SceneCanvas: () => <canvas className="simulator-canvas" role="img"
+    aria-label="Interactive 3D view of the building. Use the accessible controls below to select rooms and trigger sensors or faults." />
+}));
 import { App } from '../../../src/building-control/ui/frontend/SimulatorApp';
 import { apiPath } from '../../../src/building-control/ui/frontend/shared/api-path.js';
 
@@ -30,7 +34,11 @@ function asInput(element: HTMLElement): HTMLInputElement {
 
 beforeEach(() => window.history.replaceState({}, '', `/building-control/?buildingId=${buildingId}`));
 
+let stopNavigation: (() => void) | null = null;
+
 afterEach(() => {
+  stopNavigation?.();
+  stopNavigation = null;
   cleanup();
   window.localStorage.clear();
   vi.restoreAllMocks();
@@ -56,7 +64,7 @@ it('contains the actual navigation drawer and pauses polls through account loss'
     return { ok: false, status: 503 };
   }));
   render(<AccountBoundary>{() => <App showLegacyAccountNavigation={false} />}</AccountBoundary>);
-  fireEvent.click(await screen.findByRole('button', { name: 'Open building navigation' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Floors & scenarios' }));
   const drawer = await screen.findByRole('dialog', { name: 'Building floors' });
   const protectedRoot = required(drawer.closest<HTMLElement>('[data-protected-content]'));
   expect(protectedRoot).not.toBeNull();
@@ -71,7 +79,7 @@ it('contains the actual navigation drawer and pauses polls through account loss'
   await waitFor(() => expect(interval.mock.calls.filter(([, delay]) => delay === 5000)).toHaveLength(4));
 });
 
-it('offers explicit MFA verification for an editor while preserving the selected building', async () => {
+it('keeps viewer reads available without an MFA prompt when editor access is unavailable', async () => {
   const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   const fetcher = vi.fn(async (url: string) => {
@@ -83,17 +91,14 @@ it('offers explicit MFA verification for an editor while preserving the selected
   });
   vi.stubGlobal('fetch', fetcher);
   render(<App />);
-  const link = await screen.findByRole('link', { name: 'Verify with multi-factor authentication' });
-  const url = new URL(link.getAttribute('href') ?? '', window.location.origin);
-  expect(url.pathname).toBe('/auth/login');
-  expect(url.searchParams.get('stepUp')).toBe('mfa');
-  expect(url.searchParams.get('returnUrl')).toBe(`/building-control/?buildingId=${buildingId}`);
-  expect(link.getAttribute('target')).toBe('_blank');
-  expect(screen.getByText(/Changes are not retried automatically/)).toBeTruthy();
-  expect(fetcher.mock.calls.every(([url]) => !url.includes('/building-editor/'))).toBe(true);
+  await waitFor(() => expect(fetcher.mock.calls.some(([url]) => url === apiPath('/api/building-view'))).toBe(true));
+  expect(fetcher.mock.calls.some(([url]) => url === apiPath('/api/building-view'))).toBe(true);
+  expect(screen.queryByRole('link', { name: 'Verify with multi-factor authentication' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Edit design' })).toBeNull();
+  expect(fetcher.mock.calls.every(([url]) => !url.includes('/building-editor'))).toBe(true);
 });
 
-it('requires confirmation before opening and reconciling a requested editor', async () => {
+it('opens a requested editor directly with a read-only load and no automatic reconciliation', async () => {
   window.history.replaceState({ example: true }, '', `/building-control/?buildingId=${buildingId}&editDesign=1&other=keep#section`);
   window.localStorage.clear();
   const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
@@ -102,11 +107,6 @@ it('requires confirmation before opening and reconciling a requested editor', as
   ] };
   let releaseBuilding!: (value: ReturnType<typeof json>) => void;
   let releaseAccess!: (value: ReturnType<typeof json>) => void;
-  const polls: Array<() => void> = [];
-  vi.stubGlobal('setInterval', (callback: () => void, delay: number) => {
-    if (delay === 5000) polls.push(callback);
-    return polls.length;
-  });
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
     if (url === `/api/building-control/buildings/${buildingId}`)
@@ -116,7 +116,7 @@ it('requires confirmation before opening and reconciling a requested editor', as
       return new Promise<ReturnType<typeof json>>(resolve => { releaseAccess = resolve; });
     if (url === apiPath('/api/status')) return json({ mqttConnected: true });
     if (url.includes('/building-editor')) return new Response(JSON.stringify({
-      design, activeDesign: design, editRevision: options?.method === 'POST' ? 2 : 1, activationStatus: 'active', cleanup: []
+      design, activeDesign: design, editRevision: 1, activationStatus: 'active', cleanup: []
     }), { status: 200 });
     return new Response('Unavailable', { status: 503 });
   });
@@ -124,58 +124,233 @@ it('requires confirmation before opening and reconciling a requested editor', as
   render(<BuildingSiteBoundary currentSite="control">{() => <App />}</BuildingSiteBoundary>);
   expect(fetcher.mock.calls.every(([url]) => !url.includes('/building-editor'))).toBe(true);
   await act(async () => { releaseBuilding(json({ id: buildingId, name: 'Selected building' })); });
+  const siteHeading = await screen.findByRole('heading', { name: 'Selected building', level: 1 });
   await waitFor(() => expect(releaseAccess).toBeDefined());
   expect(screen.queryByRole('heading', { name: 'Edit building' })).toBeNull();
   await act(async () => { releaseAccess(json({ mutationsAllowed: true, editorAllowed: true })); });
-  const confirm = await screen.findByRole('button', { name: 'Open building editor' });
-  expect(screen.queryByRole('heading', { name: 'Edit building' })).toBeNull();
-  expect(fetcher.mock.calls.every(([url]) => !url.includes('/building-editor'))).toBe(true);
-  expect(window.location.search).toBe(`?buildingId=${buildingId}&editDesign=1&other=keep`);
-  fireEvent.click(confirm);
   await screen.findByRole('button', { name: 'Save and activate' });
-  expect(window.location.search).toBe(`?buildingId=${buildingId}&other=keep`);
+  expect(screen.queryByRole('link', { name: 'Verify with multi-factor authentication' })).toBeNull();
+  expect(screen.getAllByRole('spinbutton').some(control => !asInput(control).disabled)).toBe(true);
+  expect(screen.queryByRole('button', { name: 'Open building editor' })).toBeNull();
+  expect(window.location.search).toBe(`?buildingId=${buildingId}&editDesign=1&other=keep`);
   expect(window.location.hash).toBe('#section');
   expect(window.history.state).toEqual({ example: true });
-  expect(fetcher.mock.calls.some(([url, options]) => url.endsWith('/building-editor/reconcile') && options?.method === 'POST')).toBe(true);
-  fireEvent.click(screen.getByRole('button', { name: 'Exit editor' }));
-  await act(async () => { polls[0]?.(); });
-  expect(screen.queryByRole('heading', { name: 'Edit building' })).toBeNull();
-  expect(fetcher.mock.calls.filter(([url]) => url.endsWith('/building-editor/reconcile'))).toHaveLength(1);
+  expect(fetcher.mock.calls.some(([url, options]) => url.includes('/building-editor') && (options?.method ?? 'GET') === 'GET')).toBe(true);
+  expect(fetcher.mock.calls.some(([url, options]) =>
+    url.includes('/building-editor') && (options?.method ?? 'GET') !== 'GET')).toBe(false);
+  expect(fetcher.mock.calls.some(([url, options]) =>
+    url.endsWith('/building-editor/reconcile') && options?.method === 'POST')).toBe(false);
+  expect(screen.queryByRole('button', { name: 'Floors & scenarios' })).toBeNull();
+  fireEvent.change(inputByRole('spinbutton', 'Building width (m)'), { target: { value: '22' } });
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const exit = screen.getByRole('button', { name: 'Exit editor' });
+  fireEvent.click(exit);
+  expect(confirm).toHaveBeenCalledWith('Leave the editor and discard your unsaved changes?');
+  expect(screen.getByRole('heading', { name: 'Edit building' })).toBeTruthy();
+  expect(screen.queryByRole('main')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Floors & scenarios' })).toBeNull();
+  fireEvent.click(exit);
+  await waitFor(() => {
+    expect(screen.queryByRole('heading', { name: 'Edit building' })).toBeNull();
+    expect(screen.getByRole('main').querySelector('.canvas-panel')).not.toBeNull();
+    expect(screen.getByRole('img', { name: /Interactive 3D view of the building/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Floors & scenarios' })).toBeTruthy();
+    expect(document.activeElement).toBe(siteHeading);
+  });
+  expect(window.location.search).toBe(`?buildingId=${buildingId}&other=keep`);
+  expect(fetcher.mock.calls.some(([url, options]) =>
+    url.includes('/building-editor') && (options?.method ?? 'GET') !== 'GET')).toBe(false);
 });
 
-it('keeps the edit request through MFA and requires confirmation after access is refreshed', async () => {
-  window.history.replaceState({}, '', `/building-control/?buildingId=${buildingId}&editDesign=1`);
-  let editorAllowed = false;
-  const polls: Array<() => void> = [];
+it('tracks editor entry and exit through same-path SPA navigation and popstate', async () => {
+  stopNavigation = installNavigation();
   const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
-  vi.stubGlobal('setInterval', (callback: () => void, delay: number) => {
-    if (delay === 5000) polls.push(callback);
-    return polls.length;
+  const design = { revision: 1, width: 20, depth: 20, floors: [
+    { id: 'floor-1', number: 1, controllerId: 'controller-1', controllerX: 0, controllerZ: 0, rooms: [] }
+  ] };
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === `/api/building-control/buildings/${buildingId}`)
+      return json({ id: buildingId, name: 'Selected building' });
+    if (url === apiPath('/api/building-view')) return json({ design: null, controllers: [] });
+    if (url === apiPath('/api/capabilities')) return json({ role: 'editor', editorAllowed: true, mutationsAllowed: true });
+    if (url === apiPath('/api/status')) return json({ mqttConnected: true });
+    if (url === apiPath('/api/building-design-status'))
+      return json({ savedRevision: 1, runningRevision: 1, activationStatus: 'active' });
+    if (url.includes('/building-editor')) return new Response(JSON.stringify({
+      design, activeDesign: design, editRevision: 1, activationStatus: 'active', cleanup: []
+    }), { status: 200 });
+    return new Response('Unavailable', { status: 503 });
+  }));
+  render(<BuildingSiteBoundary currentSite="control">{() =>
+    <App showLegacyAccountNavigation={false} />}</BuildingSiteBoundary>);
+  const siteHeading = await screen.findByRole('heading', { name: 'Selected building', level: 1 });
+  expect(screen.getByRole('main').querySelector('.canvas-panel')).not.toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Floors & scenarios' }));
+  await screen.findByRole('dialog', { name: 'Building floors' });
+
+  expect(navigate(`/building-control/?buildingId=${buildingId}&editDesign=1`)).toBe(true);
+  await screen.findByRole('button', { name: 'Save and activate' });
+  expect(screen.queryByRole('main')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Floors & scenarios' })).toBeNull();
+  expect(window.location.search).toBe(`?buildingId=${buildingId}&editDesign=1`);
+
+  expect(navigate(`/building-control/?buildingId=${buildingId}&editDesign=1&step=first`)).toBe(true);
+  expect(navigate(`/building-control/?buildingId=${buildingId}&editDesign=1&step=second`)).toBe(true);
+  const width = inputByRole('spinbutton', 'Building width (m)');
+  fireEvent.change(width, { target: { value: '22' } });
+  const confirm = vi.spyOn(window, 'confirm');
+  confirm.mockReturnValueOnce(false);
+  window.history.back();
+  await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+  await waitFor(() => expect(window.location.search).toContain('step=second'));
+  expect(screen.getByRole('heading', { name: 'Edit building' })).toBeTruthy();
+  expect(width.value).toBe('22');
+
+  confirm.mockReturnValueOnce(true);
+  window.history.back();
+  await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(window.location.search).toContain('step=first'));
+  confirm.mockReturnValueOnce(false);
+  window.history.forward();
+  await waitFor(() => expect(confirm).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(window.location.search).toContain('step=first'));
+  confirm.mockReturnValueOnce(true);
+  window.history.forward();
+  await waitFor(() => expect(confirm).toHaveBeenCalledTimes(4));
+  await waitFor(() => expect(window.location.search).toContain('step=second'));
+  expect(width.value).toBe('22');
+
+  const viewerUrl = `/building-control/?buildingId=${buildingId}`;
+  confirm.mockReturnValueOnce(false).mockReturnValueOnce(true);
+  expect(navigate(viewerUrl)).toBe(false);
+  expect(window.location.search).toBe(`?buildingId=${buildingId}&editDesign=1&step=second`);
+  expect(confirm).toHaveBeenCalledTimes(5);
+  expect(screen.getByRole('heading', { name: 'Edit building' })).toBeTruthy();
+  expect(screen.queryByRole('main')).toBeNull();
+  expect(width.value).toBe('22');
+  expect(screen.queryByRole('dialog', { name: 'Building floors' })).toBeNull();
+
+  expect(navigate(viewerUrl)).toBe(true);
+  await waitFor(() => {
+    expect(screen.getByRole('main').querySelector('.canvas-panel')).not.toBeNull();
+    expect(document.activeElement).toBe(siteHeading);
   });
+  expect(confirm).toHaveBeenCalledTimes(6);
+  expect(screen.queryByRole('dialog', { name: 'Building floors' })).toBeNull();
+
+  const back = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+  window.history.back();
+  await back;
+  await screen.findByRole('button', { name: 'Save and activate' });
+  expect(screen.queryByRole('main')).toBeNull();
+  const forward = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+  window.history.forward();
+  await forward;
+  await waitFor(() => {
+    expect(screen.getByRole('main').querySelector('.canvas-panel')).not.toBeNull();
+    expect(document.activeElement).toBe(siteHeading);
+  });
+  await new Promise<void>(resolve => window.setTimeout(resolve, 25));
+  expect(window.location.search).toBe(`?buildingId=${buildingId}`);
+});
+
+it('returns from a failed direct editor load to the live viewer', async () => {
+  const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  const fetcher = vi.fn(async (url: string, _options?: RequestInit) => {
+    if (url === `/api/building-control/buildings/${buildingId}`)
+      return json({ id: buildingId, name: 'Selected building' });
+    if (url === apiPath('/api/building-view')) return json({ design: null, controllers: [] });
+    if (url === apiPath('/api/capabilities')) return json({ role: 'editor', editorAllowed: true, mutationsAllowed: true });
+    if (url === apiPath('/api/status')) return json({ mqttConnected: true });
+    if (url === apiPath('/api/building-design-status'))
+      return json({ savedRevision: 1, runningRevision: 1, activationStatus: 'active' });
+    if (url.includes('/building-editor')) return new Response('Editor unavailable', { status: 503 });
+    return new Response('Unavailable', { status: 503 });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  window.history.replaceState({}, '', `/building-control/?buildingId=${buildingId}&editDesign=1`);
+  render(<BuildingSiteBoundary currentSite="control">{() =>
+    <App showLegacyAccountNavigation={false} />}</BuildingSiteBoundary>);
+  const siteHeading = await screen.findByRole('heading', { name: 'Selected building', level: 1 });
+  fireEvent.click(await screen.findByRole('button', { name: 'Return to simulator' }));
+  await waitFor(() => {
+    expect(screen.getByRole('main').querySelector('.canvas-panel')).not.toBeNull();
+    expect(screen.getByRole('img', { name: /Interactive 3D view of the building/ })).toBeTruthy();
+    expect(document.activeElement).toBe(siteHeading);
+  });
+  expect(fetcher.mock.calls.every(([, options]) => options?.method !== 'POST')).toBe(true);
+});
+
+it('denies a direct editor route to a viewer without editor access', async () => {
+  window.history.replaceState({}, '', `/building-control/?buildingId=${buildingId}&editDesign=1`);
+  const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   const fetcher = vi.fn(async (url: string) => {
     if (url === apiPath('/api/building-view')) return json({ design: null, controllers: [] });
-    if (url === apiPath('/api/capabilities')) return json({ role: 'editor', mutationsAllowed: true, editorAllowed });
+    if (url === apiPath('/api/capabilities')) return json({ role: 'viewer', mutationsAllowed: true, editorAllowed: false });
     if (url === apiPath('/api/status')) return json({ mqttConnected: true });
     return new Response('Unavailable', { status: 503 });
   });
   vi.stubGlobal('fetch', fetcher);
   render(<App />);
-  const link = await screen.findByRole('link', { name: 'Verify with multi-factor authentication' });
-  expect(new URL(link.getAttribute('href') ?? '', window.location.origin).searchParams.get('returnUrl'))
-    .toBe(`/building-control/?buildingId=${buildingId}&editDesign=1`);
-  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Open building editor' }).disabled).toBe(true);
-  expect(fetcher.mock.calls.every(([url]) => !url.includes('/building-editor'))).toBe(true);
-  editorAllowed = true;
-  await act(async () => { polls[0]?.(); });
-  const confirm = await screen.findByRole('button', { name: 'Open building editor' });
+  await waitFor(() => expect(document.querySelector('#editor-access-notice')?.textContent).toBeTruthy());
   expect(screen.queryByRole('heading', { name: 'Edit building' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Save and activate' })).toBeNull();
   expect(fetcher.mock.calls.every(([url]) => !url.includes('/building-editor'))).toBe(true);
-  expect(window.location.search).toBe(`?buildingId=${buildingId}&editDesign=1`);
-  fireEvent.click(confirm);
-  await screen.findByRole('heading', { name: 'Edit building' });
-  expect(window.location.search).toBe(`?buildingId=${buildingId}`);
-  await waitFor(() => expect(fetcher.mock.calls.some(([url]) => url.includes('/building-editor'))).toBe(true));
+  expect(screen.queryByRole('main')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Floors & scenarios' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Exit editor' }));
+  expect(new URLSearchParams(window.location.search).has('editDesign')).toBe(false);
+  expect(screen.getByRole('main').querySelector('.canvas-panel')).not.toBeNull();
+  expect(screen.getByRole('img', { name: /Interactive 3D view of the building/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Floors & scenarios' })).toBeTruthy();
+  expect(fetcher.mock.calls.every(([url]) => !url.includes('/building-editor'))).toBe(true);
+});
+
+it('keeps an unrelated building-state failure visible without an MFA prompt', async () => {
+  const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === apiPath('/api/capabilities')) return json({ role: 'editor', mutationsAllowed: true, editorAllowed: false });
+    if (url === apiPath('/api/status')) return json({ mqttConnected: true });
+    return new Response('Unavailable', { status: 503 });
+  }));
+  render(<App />);
+  await screen.findByText(/Unable to load building state/);
+  expect(screen.queryByRole('link', { name: 'Verify with multi-factor authentication' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Edit design' })).toBeNull();
+  expect(await screen.findByText(/Unable to load building state/)).toBeTruthy();
+});
+
+it('uses a subordinate site heading in composed mode', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('Unavailable', { status: 503 })));
+  render(<App showLegacyAccountNavigation={false} />);
+  expect(screen.getByRole('heading', { name: 'Building Control', level: 2 })).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: 'Building Control', level: 1 })).toBeNull();
+});
+
+it('places the editor and transport status in the selected building header', async () => {
+  const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === `/api/building-control/buildings/${buildingId}`) return json({ id: buildingId, name: 'North Campus' });
+    if (url === apiPath('/api/building-view')) return json({ design: null, controllers: [] });
+    if (url === apiPath('/api/capabilities')) return json({ mutationsAllowed: true, editorAllowed: true });
+    if (url === apiPath('/api/status')) return json({ mqttConnected: true });
+    return new Response('Unavailable', { status: 503 });
+  }));
+  render(<BuildingSiteBoundary currentSite="control">{() =>
+    <App showLegacyAccountNavigation={false} />}</BuildingSiteBoundary>);
+  const heading = await screen.findByRole('heading', { name: 'North Campus', level: 1 });
+  const header = required(heading.closest('header'));
+  expect(within(header).getByText('Building Control · Simulated connection')).toBeTruthy();
+  expect(within(header).queryByRole('button', { name: 'Edit design' })).toBeNull();
+  expect(within(header).getByRole('link', { name: 'Open Lighting Instrumentation' })).toBeTruthy();
+  expect(await within(header).findByText('MQTT connected')).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: 'Building Control' })).toBeNull();
 });
 
 it('does not transfer a pending edit request to a different selected building', async () => {
@@ -204,6 +379,56 @@ it('does not transfer a pending edit request to a different selected building', 
   expect(fetcher.mock.calls.every(([url]) => !url.includes('/building-editor'))).toBe(true);
 });
 
+it('preserves a direct editor destination across Back and Forward between buildings', async () => {
+  const otherBuilding = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+  const design = { revision: 1, width: 20, depth: 20, floors: [
+    { id: 'floor-1', number: 1, controllerId: 'controller-1', controllerX: 0, controllerZ: 0, rooms: [] }
+  ] };
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === `/api/building-control/buildings/${buildingId}`)
+      return json({ id: buildingId, name: 'First building' });
+    if (url === `/api/building-control/buildings/${otherBuilding}`)
+      return json({ id: otherBuilding, name: 'Other building' });
+    if (url === apiPath('/api/building-view')) return json({ design: null, controllers: [] });
+    if (url === apiPath('/api/capabilities'))
+      return json({ role: 'editor', editorAllowed: true, mutationsAllowed: true });
+    if (url === apiPath('/api/status')) return json({ mqttConnected: true });
+    if (url === apiPath('/api/building-design-status'))
+      return json({ savedRevision: 1, runningRevision: 1, activationStatus: 'active' });
+    if (url.includes('/building-editor')) return new Response(JSON.stringify({
+      design, activeDesign: design, editRevision: 1, activationStatus: 'active', cleanup: []
+    }), { status: 200 });
+    return new Response('Unavailable', { status: 503 });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<BuildingSiteBoundary currentSite="control">{() =>
+    <App showLegacyAccountNavigation={false} />}</BuildingSiteBoundary>);
+  await screen.findByRole('heading', { name: 'First building', level: 1 });
+  const editorUrl = `/building-control/?buildingId=${otherBuilding}&editDesign=1`;
+  expect(navigate(editorUrl)).toBe(true);
+  await screen.findByRole('heading', { name: 'Other building', level: 1 });
+  await screen.findByRole('button', { name: 'Save and activate' });
+  expect(window.location.search).toBe(`?buildingId=${otherBuilding}&editDesign=1`);
+
+  const back = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+  window.history.back();
+  await back;
+  await waitFor(() => expect(screen.getByRole('heading', { name: 'First building', level: 1 })).toBeTruthy());
+  expect(screen.getByRole('main').querySelector('.canvas-panel')).not.toBeNull();
+  expect(screen.queryByRole('button', { name: 'Save and activate' })).toBeNull();
+  expect(window.location.search).toBe(`?buildingId=${buildingId}`);
+
+  const forward = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+  window.history.forward();
+  await forward;
+  await screen.findByRole('heading', { name: 'Other building', level: 1 });
+  await screen.findByRole('button', { name: 'Save and activate' });
+  expect(window.location.search).toBe(`?buildingId=${otherBuilding}&editDesign=1`);
+  expect(fetcher.mock.calls.some(([url]) => url.includes(`/buildings/${buildingId}/building-editor`))).toBe(false);
+});
+
 it('does not request the editor for an unavailable building', async () => {
   window.history.replaceState({}, '', `/building-control/?buildingId=${buildingId}&editDesign=1`);
   const fetcher = vi.fn(async () => ({ ok: false, status: 404 }));
@@ -214,7 +439,7 @@ it('does not request the editor for an unavailable building', async () => {
   expect(window.location.search).toBe(`?buildingId=${buildingId}&editDesign=1`);
 });
 
-it.each(['', '&editDesign=0', '&editDesign=true'])('does not open the editor without editDesign=1 (%s)', async query => {
+it.each(['', '&editDesign=0', '&editDesign=true'])('keeps the viewer route out of the editor without editDesign=1 (%s)', async query => {
   window.history.replaceState({}, '', `/building-control/?buildingId=${buildingId}${query}`);
   const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
@@ -226,8 +451,8 @@ it.each(['', '&editDesign=0', '&editDesign=true'])('does not open the editor wit
   });
   vi.stubGlobal('fetch', fetcher);
   render(<App />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Open building menu' }));
-  await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Edit building' }).getAttribute('aria-disabled')).not.toBe('true'));
+  await waitFor(() => expect(fetcher.mock.calls.some(([url]) => url === apiPath('/api/building-view'))).toBe(true));
+  expect(screen.queryByRole('button', { name: 'Edit design' })).toBeNull();
   expect(screen.queryByRole('heading', { name: 'Edit building' })).toBeNull();
   expect(fetcher.mock.calls.every(([url]) => !url.includes('/building-editor'))).toBe(true);
 });
@@ -254,7 +479,7 @@ it('retains a stale snapshot on transient errors but hides it on building access
   }));
   render(<BuildingSiteBoundary currentSite="control">{() => <App />}</BuildingSiteBoundary>);
   await screen.findByText('0/0 rooms occupied');
-  const root = required(screen.getByRole('heading', { name: 'Building Control' }).closest<HTMLElement>('[data-protected-content]'));
+  const root = required(screen.getByRole('heading', { name: 'Private building' }).closest<HTMLElement>('[data-protected-content]'));
   status = 503;
   await act(async () => { polls[0]?.(); });
   expect(await screen.findByText(/Showing the last full snapshot/)).toBeTruthy();
@@ -263,14 +488,14 @@ it('retains a stale snapshot on transient errors but hides it on building access
   await act(async () => { polls[0]?.(); });
   expect(await screen.findByText(/This building is unavailable/)).toBeTruthy();
   expect(root.hidden).toBe(true);
-  expect(screen.queryByRole('heading', { name: 'Building Control' })).toBeNull();
+  expect(screen.queryByRole('heading', { name: 'Private building' })).toBeNull();
 });
 
-it('does not reuse editor capabilities while access is being rechecked', async () => {
+it('refreshes capabilities after building recovery without exposing viewer editor controls', async () => {
   let capabilities = 0;
   let release!: (value: { ok: boolean; status: number; json: () => Promise<unknown> }) => void;
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+  const fetcher = vi.fn(async (url: string) => {
     if (url === `/api/building-control/buildings/${buildingId}`)
       return { ok: true, status: 200, json: async () => ({ id: buildingId, name: 'Private building' }) };
     if (url === apiPath('/api/building-view'))
@@ -283,19 +508,17 @@ it('does not reuse editor capabilities while access is being rechecked', async (
     if (url === apiPath('/api/status'))
       return { ok: true, status: 200, json: async () => ({ mqttConnected: true }) };
     return { ok: false, status: 503 };
-  }));
+  });
+  vi.stubGlobal('fetch', fetcher);
   render(<BuildingSiteBoundary currentSite="control">{() => <App />}</BuildingSiteBoundary>);
-  const menu = await screen.findByRole('button', { name: 'Open building menu' });
-  fireEvent.click(menu);
-  await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Edit building' }).getAttribute('aria-disabled')).not.toBe('true'));
-  fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Edit building' }), { key: 'Escape' });
+  await screen.findByText('Private building');
   act(() => signalBuildingUnavailable(buildingId));
   fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
   await waitFor(() => expect(capabilities).toBe(2));
-  fireEvent.click(await screen.findByRole('button', { name: 'Open building menu' }));
-  expect(screen.getByRole('menuitem', { name: 'Edit building' }).getAttribute('aria-disabled')).toBe('true');
+  expect(screen.queryByRole('button', { name: 'Edit design' })).toBeNull();
   await act(async () => { release({ ok: true, status: 200, json: async () => ({ mutationsAllowed: false, editorAllowed: false }) }); });
-  expect(screen.getByRole('menuitem', { name: 'Edit building' }).getAttribute('aria-disabled')).toBe('true');
+  expect(screen.queryByRole('button', { name: 'Edit design' })).toBeNull();
+  expect(fetcher.mock.calls.every(([url]) => !url.includes('/building-editor'))).toBe(true);
 });
 
 it('shows a concise building status with expandable diagnostics', async () => {
@@ -312,7 +535,7 @@ it('shows a concise building status with expandable diagnostics', async () => {
     return { ok: false, status: 503 };
   }));
   render(<App />);
-  expect(screen.getByRole('link', { name: 'All applications' }).getAttribute('href')).toBe('/');
+  expect(screen.getByRole('link', { name: 'Buildings' }).getAttribute('href')).toBe('/');
   expect(await screen.findByText('Building active · controller cleanup needs attention')).toBeTruthy();
   const details = required(screen.getByText(/Building status details/).closest<HTMLDetailsElement>('details'));
   expect(details.open).toBe(false);
@@ -332,7 +555,7 @@ it('distinguishes initial loading from an unavailable building state', async () 
     return Promise.resolve({ ok: false, status: 503 });
   }));
   render(<App />);
-  expect(screen.getByRole('button', { name: 'Open building menu' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Edit design' })).toBeNull();
   expect(screen.getByRole('navigation', { name: 'Building floors' })).toBeTruthy();
   expect(screen.getByRole('group', { name: 'Scenarios' })).toBeTruthy();
   expect(screen.getAllByText('Loading floors...').length).toBeGreaterThan(0);
@@ -403,7 +626,7 @@ it('opens navigation, selects a floor, and restores focus when dismissed', async
   }));
   render(<App />);
   await screen.findByText('0/0 rooms occupied');
-  const trigger = screen.getByRole('button', { name: 'Open building navigation' });
+  const trigger = screen.getByRole('button', { name: 'Floors & scenarios' });
   trigger.focus();
   fireEvent.click(trigger);
   const drawer = await screen.findByRole('dialog', { name: 'Building floors' });
@@ -421,7 +644,7 @@ it('opens navigation, selects a floor, and restores focus when dismissed', async
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'All floors' })));
 });
 
-it('opens and dismisses the portaled building menu and restores its trigger focus', async () => {
+it('keeps the viewer header free of editor actions while retaining the viewer page', async () => {
   const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -431,18 +654,11 @@ it('opens and dismisses the portaled building menu and restores its trigger focu
     return { ok: false, status: 503 };
   }));
   render(<App />);
-  const trigger = screen.getByRole('button', { name: 'Open building menu' });
   const heading = screen.getByRole('heading', { name: 'Building Control' });
   expect(within(required(heading.parentElement)).getByText('Connection: Simulated')).toBeTruthy();
-  expect(heading.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(trigger.textContent).toContain('Building menu');
-  expect(trigger.querySelector('[data-testid="MoreVertIcon"]')).toBeTruthy();
-  trigger.focus();
-  fireEvent.click(trigger);
-  const item = await screen.findByRole('menuitem', { name: 'Edit building' });
-  fireEvent.keyDown(item, { key: 'Escape' });
-  await waitFor(() => expect(document.activeElement).toBe(trigger));
-  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  expect(screen.queryByRole('button', { name: 'Edit design' })).toBeNull();
+  expect(screen.getByRole('main')).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: 'Edit building' })).toBeNull();
 });
 
 it('focuses desktop navigation after resizing when no floors are available', async () => {
@@ -462,7 +678,7 @@ it('focuses desktop navigation after resizing when no floors are available', asy
     return { ok: false, status: 503 };
   }));
   render(<App />);
-  const trigger = screen.getByRole('button', { name: 'Open building navigation' });
+  const trigger = screen.getByRole('button', { name: 'Floors & scenarios' });
   fireEvent.click(trigger);
   await screen.findByRole('dialog', { name: 'Building floors' });
   trigger.style.display = 'none';

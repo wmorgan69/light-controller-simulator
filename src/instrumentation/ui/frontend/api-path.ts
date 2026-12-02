@@ -11,10 +11,17 @@ export function createBuildingApiPath(apiBase: string, path: string, buildingId:
   return createApiPath(apiBase, `/api/buildings/${buildingId}/${suffix}`);
 }
 
-const apiBase = typeof document === 'undefined'
+const standaloneApiBase = typeof document === 'undefined'
   ? '/api'
   : document.querySelector<HTMLMetaElement>('meta[name="api-base"]')?.content || '/api';
 
+let embedded = false;
+
+export function setEmbeddedApiBase(value: boolean): void {
+  embedded = value;
+}
+
 export function apiPath(path: string, buildingId = selectedBuildingId()): string {
+  const apiBase = embedded ? '/api/instrumentation' : standaloneApiBase;
   return createBuildingApiPath(apiBase, path, buildingId ?? 'invalid-building-selection');
 }

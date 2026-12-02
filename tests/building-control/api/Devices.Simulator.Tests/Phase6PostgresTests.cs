@@ -15,7 +15,7 @@ public sealed class Phase6PostgresTests
 
         BuildingDesignStore.InitializeDatabase(ControlTestDatabase.InitializationConnectionString);
 
-        Assert.Equal(2, ControlTestDatabase.Scalar(
+        Assert.Equal(3, ControlTestDatabase.Scalar(
             "SELECT version FROM control.schema_version WHERE singleton_key = 1"));
         Assert.Equal(0L, (long)ControlTestDatabase.Scalar("SELECT count(*) FROM control.building")!);
         Assert.Equal(0L, (long)ControlTestDatabase.Scalar("SELECT count(*) FROM control.building_design")!);
@@ -56,7 +56,7 @@ public sealed class Phase6PostgresTests
         Assert.Contains("incompatible", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(buildingId, ControlTestDatabase.Scalar("SELECT id FROM control.building LIMIT 1"));
         Assert.Equal(design, ControlTestDatabase.Scalar("SELECT design::text FROM control.building_design LIMIT 1"));
-        Assert.Equal(2, ControlTestDatabase.Scalar("SELECT version FROM control.schema_version"));
+        Assert.Equal(3, ControlTestDatabase.Scalar("SELECT version FROM control.schema_version"));
         Assert.Contains("incompatible", Assert.Throws<InvalidOperationException>(() =>
             new BuildingDesignStore(ControlTestDatabase.ConnectionString, buildingId)).Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -66,7 +66,7 @@ public sealed class Phase6PostgresTests
     {
         ControlTestDatabase.Reset();
         BuildingDesignStore.ValidateDatabase(ControlTestDatabase.ConnectionString);
-        Assert.Equal(2, ControlTestDatabase.Scalar("SELECT version FROM control.schema_version"));
+        Assert.Equal(3, ControlTestDatabase.Scalar("SELECT version FROM control.schema_version"));
         Assert.Equal(1L, ControlTestDatabase.Scalar("SELECT details_revision FROM control.building"));
         Assert.True((bool)ControlTestDatabase.Scalar("SELECT has_table_privilege(current_user, 'control.building', 'SELECT,INSERT,UPDATE')")!);
         Assert.False((bool)ControlTestDatabase.Scalar("SELECT has_table_privilege(current_user, 'control.schema_version', 'UPDATE')")!);
@@ -85,7 +85,7 @@ public sealed class Phase6PostgresTests
     }
 
     [Fact]
-    public void VersionTwoMissingDetailsRevisionIsRejectedWithoutChangingData()
+    public void CurrentVersionMissingDetailsRevisionIsRejectedWithoutChangingData()
     {
         ControlTestDatabase.Reset();
         var building = ControlTestDatabase.Scalar("SELECT id FROM control.building");
@@ -96,7 +96,7 @@ public sealed class Phase6PostgresTests
             BuildingDesignStore.ValidateDatabase(ControlTestDatabase.ConnectionString));
         Assert.Contains("details revision", initializationError.Message);
         Assert.Contains("details revision", runtimeError.Message);
-        Assert.Equal(2, ControlTestDatabase.Scalar("SELECT version FROM control.schema_version"));
+        Assert.Equal(3, ControlTestDatabase.Scalar("SELECT version FROM control.schema_version"));
         Assert.Equal(building, ControlTestDatabase.Scalar("SELECT id FROM control.building"));
     }
 

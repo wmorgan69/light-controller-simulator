@@ -136,7 +136,7 @@ public sealed class BffSecurityTests
         var context = CreateCookieValidationContext(
             [new Claim(PostgresTicketStore.SessionKeyClaimType, "server-ticket-key")]);
 
-        await new BffCookieEvents(refresh).ValidatePrincipal(context);
+        await new BffCookieEvents(refresh, new TestBrowserSignInStore()).ValidatePrincipal(context);
 
         Assert.Equal("server-ticket-key", refresh.SessionKey);
         Assert.True(context.ShouldRenew);
@@ -148,10 +148,57 @@ public sealed class BffSecurityTests
         var refresh = new CapturingRefreshService();
         var context = CreateCookieValidationContext([new Claim("sub", "user")]);
 
-        await new BffCookieEvents(refresh).ValidatePrincipal(context);
+        await new BffCookieEvents(refresh, new TestBrowserSignInStore()).ValidatePrincipal(context);
 
         Assert.Null(refresh.SessionKey);
         Assert.Null(context.Principal);
+    }
+
+    [Fact]
+    public async Task CookieValidationUpgradesExistingTicketsWithStableExpectedSessionContext()
+    {
+        var refresh = new CapturingRefreshService();
+        var sessionKey = new Claim(PostgresTicketStore.SessionKeyClaimType, "server-ticket-key");
+        var firstContext = CreateCookieValidationContext([sessionKey]);
+
+        await new BffCookieEvents(refresh, new TestBrowserSignInStore()).ValidatePrincipal(firstContext);
+
+        Assert.True(firstContext.ShouldRenew);
+        Assert.True(SpaSessionBinding.TryGetExpectedSession(firstContext.Principal, out var first));
+        var renewedContext = CreateCookieValidationContext(
+            [sessionKey, new Claim(SpaSessionBinding.ClaimType, first)]);
+
+        await new BffCookieEvents(refresh, new TestBrowserSignInStore()).ValidatePrincipal(renewedContext);
+
+        Assert.True(renewedContext.ShouldRenew);
+        Assert.True(SpaSessionBinding.TryGetExpectedSession(renewedContext.Principal, out var renewed));
+        Assert.Equal(first, renewed);
+        Assert.Equal("server-ticket-key", refresh.SessionKey);
+    }
+
+    [Theory]
+    [InlineData("/auth/session-context")]
+    [InlineData("/AUTH/SESSION-CONTEXT/")]
+    [InlineData("/auth/mfa/popup")]
+    [InlineData("/AUTH/MFA/POPUP/")]
+    [InlineData("/auth/mfa/popup/status")]
+    [InlineData("/AUTH/MFA/POPUP/STATUS/")]
+    public async Task SessionBootstrapCookieChallengeReturns401InsteadOfRedirect(string path)
+    {
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.Path = path;
+        var scheme = new AuthenticationScheme(
+            CookieAuthenticationDefaults.AuthenticationScheme,
+            CookieAuthenticationDefaults.AuthenticationScheme,
+            typeof(CookieAuthenticationHandler));
+        var context = new RedirectContext<CookieAuthenticationOptions>(
+            httpContext, scheme, new CookieAuthenticationOptions(),
+            new AuthenticationProperties(), "/unexpected-login-redirect");
+
+        await new BffCookieEvents(new CapturingRefreshService()).RedirectToLogin(context);
+
+        Assert.Equal(StatusCodes.Status401Unauthorized, httpContext.Response.StatusCode);
+        Assert.False(httpContext.Response.Headers.ContainsKey("Location"));
     }
 
     [Fact]
@@ -209,13 +256,17 @@ public sealed class BffSecurityTests
         var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
         var ticket = new AuthenticationTicket(principal, new AuthenticationProperties(),
             CookieAuthenticationDefaults.AuthenticationScheme);
+        var browser = BrowserSignIn.NewId();
+        ticket.Properties.Items[BrowserSignIn.BrowserItem] = browser;
         var options = new CookieAuthenticationOptions();
         options.Cookie.Name = "devices_session";
         var scheme = new AuthenticationScheme(
             CookieAuthenticationDefaults.AuthenticationScheme,
             CookieAuthenticationDefaults.AuthenticationScheme,
             typeof(CookieAuthenticationHandler));
-        return new CookieValidatePrincipalContext(new DefaultHttpContext(), scheme, options, ticket);
+        var http = new DefaultHttpContext();
+        http.Request.Headers.Cookie = "__Host-devices_flow=" + browser;
+        return new CookieValidatePrincipalContext(http, scheme, options, ticket);
     }
 
     private sealed class CapturingRefreshService : ITokenRefreshService

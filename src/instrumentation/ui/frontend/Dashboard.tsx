@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useAccountActive } from '../../../shared/frontend/account.js';
 import { signalBuildingUnavailable } from '../../../shared/frontend/building-selection.js';
-import { selectedBuildingId } from '../../../shared/frontend/building-selection.js';
+import { selectedBuildingId, withBuildingSelection } from '../../../shared/frontend/building-selection.js';
 import type { ReactElement, ReactNode } from 'react';
 import { Box, Paper } from '@mui/material';
 import { controllerStatusLabel, eventTypeLabel, localize as t } from './localization.en.js';
@@ -140,7 +140,10 @@ function Events({ events }: EventsProps): ReactElement {
   })}</>;
 }
 
-export default function Dashboard({ showLegacyAccountNavigation = true }: { showLegacyAccountNavigation?: boolean } = {}): ReactElement {
+export default function Dashboard({
+  embedded = false,
+  showLegacyAccountNavigation = true
+}: { embedded?: boolean; showLegacyAccountNavigation?: boolean } = {}): ReactElement {
   const accountActive = useAccountActive();
   const buildingId = selectedBuildingId();
   const [state, setState] = useState<DashboardState>({ kind: 'waiting' });
@@ -191,15 +194,28 @@ export default function Dashboard({ showLegacyAccountNavigation = true }: { show
     ? t('reportingStatus', { count: controllers.length, transport: t(readyState.snapshot.transport.mqttConnected && readyState.snapshot.transport.httpAvailable ? 'mqttAndHttpTransport' : readyState.snapshot.transport.mqttConnected ? 'mqttTransport' : readyState.snapshot.transport.httpAvailable ? 'httpFallbackTransport' : 'noLiveTransport') })
     : t('waitingForSimulatorTelemetry');
 
+  const connectionStatus = <p id="connectionStatus" className={`connection-status${error || stale ? ' is-error' : authenticationRequired ? ' is-auth-required' : readyState && controllers.length ? ' is-connected' : ''}`} role="status"><span className="status-dot" aria-hidden="true" /><span id="connectionStatusText">{status}</span></p>;
   return <>
-    <Box component="header" className="topbar">
-      <a className="brand" href="." aria-label={t('brandLabel')}><span className="brand-mark" aria-hidden="true">L</span><span className="brand-copy"><span className="brand-parent">{t('brandParent')} <span className="brand-divider">/</span></span> {t('brandName')}</span></a>
+    {!embedded && <Box component="header" className="topbar">
+      <a className="brand" href={buildingId ? withBuildingSelection('/instrumentation/', buildingId) : '.'} aria-label={t('brandLabel')}><span className="brand-mark" aria-hidden="true">L</span><span className="brand-copy"><span className="brand-parent">{t('brandParent')} <span className="brand-divider">/</span></span> {t('brandName')}</span></a>
       {showLegacyAccountNavigation && <><a className="applications-link" href="/">{t('applicationsHome')}</a>
         <AccountActions /></>}
-      <p id="connectionStatus" className={`connection-status${error || stale ? ' is-error' : authenticationRequired ? ' is-auth-required' : readyState && controllers.length ? ' is-connected' : ''}`} role="status"><span className="status-dot" aria-hidden="true" /><span id="connectionStatusText">{status}</span></p>
-    </Box>
+      {connectionStatus}
+    </Box>}
     <Box component="main">
-      <section className="page-heading" aria-labelledby="pageTitle"><div><p className="eyebrow">{t('liveMonitoring')}</p><h1 id="pageTitle">{t('pageTitle')}</h1><p className="page-intro">{t('pageIntro')}</p></div><p className={`updated-label${stale || error ? ' is-unavailable' : ''}`}><span className="live-pulse" aria-hidden="true" /> {t('updatesAutomatically')}</p></section>
+      <section className="page-heading" aria-labelledby="pageTitle">
+        <div>
+          <p className="eyebrow">{t('liveMonitoring')}</p>
+          {embedded
+            ? <h2 id="pageTitle" className="page-heading-title">{t('pageTitle')}</h2>
+            : <h1 id="pageTitle" className="page-heading-title">{t('pageTitle')}</h1>}
+          <p className="page-intro">{t('pageIntro')}</p>
+        </div>
+        <div className="page-heading-meta">
+          {embedded && connectionStatus}
+          <p className={`updated-label${stale || error ? ' is-unavailable' : ''}`}><span className="live-pulse" aria-hidden="true" /> {t('updatesAutomatically')}</p>
+        </div>
+      </section>
       {selectionRequired && <p role="alert">{t('buildingSelectionRequired')} <a href="/">{t('applicationsHome')}</a></p>}
       {(readyState || unavailable) && <p className="http-polling-details">{readyState ? t('httpPollingDetails', {
         state: t(readyState.snapshot.transport.httpAvailable ? 'httpPollingAvailable' : 'httpPollingUnavailable'),

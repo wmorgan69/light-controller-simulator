@@ -336,12 +336,12 @@ app.MapGet("/api/buildings/{buildingId:guid}/building-editor", (Guid buildingId,
     BuildingRuntimeRegistry runtimes) =>
         runtimes.TryGet(buildingId, out var runtime)
             ? Results.Ok(runtime.Editor!.Read())
-                : Results.NotFound()).RequireBuildingAccess(BuildingRole.Editor);
+                : Results.NotFound()).RequireBuildingAccess(BuildingRole.Editor, allowEditorReadWithoutMfa: true);
 app.MapGet("/api/buildings/{buildingId:guid}/building-editor/default-design", (Guid buildingId,
     BuildingRuntimeRegistry runtimes) =>
         runtimes.TryGet(buildingId, out _)
             ? Results.Ok(BuildingDesignSeed.Create())
-                : Results.NotFound()).RequireBuildingAccess(BuildingRole.Editor);
+                : Results.NotFound()).RequireBuildingAccess(BuildingRole.Editor, allowEditorReadWithoutMfa: true);
 app.MapPost("/api/buildings/{buildingId:guid}/building-editor/save", (Guid buildingId,
     BuildingEditorWriteRequest request, HttpContext context, BuildingRuntimeRegistry runtimes) =>
         runtimes.TryGet(buildingId, out var runtime)

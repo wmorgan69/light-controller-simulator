@@ -40,10 +40,30 @@ public sealed class BuildingMembershipPostgresTests
 
         var visible = memberships.ListForUser(firstUser);
         Assert.Equal(2, visible.Count);
-        Assert.Equal(new AuthorizedBuilding(first.Id, "Alpha", 12.5, -23.25, "owner", "1"), visible[0]);
-        Assert.Equal(new AuthorizedBuilding(second.Id, "Beta", null, null, "viewer", "1"), visible[1]);
-        Assert.Equal(new AuthorizedBuilding(second.Id, "Beta", null, null, "owner", "1"),
+        Assert.Equal(new AuthorizedBuilding(first.Id, "Alpha", 12.5, -23.25, "owner", "1", 4), visible[0]);
+        Assert.Equal(new AuthorizedBuilding(second.Id, "Beta", null, null, "viewer", "1", 4), visible[1]);
+        Assert.Equal(new AuthorizedBuilding(second.Id, "Beta", null, null, "owner", "1", 4),
             Assert.Single(memberships.ListForUser(secondUser)));
+        Assert.Empty(memberships.ListForUser(Guid.NewGuid()));
+    }
+
+    [Fact]
+    public void ListForUserReportsActiveFloorsRatherThanUnactivatedSavedDesign()
+    {
+        ControlTestDatabase.ResetEmpty();
+        var owner = Guid.NewGuid();
+        var building = new BuildingCatalogStore(ControlTestDatabase.ConnectionString, 3)
+            .Create("Floor count", 51.8139, -8.3986, owner, Audit(owner)).Creation!.Building;
+        var store = new BuildingDesignStore(ControlTestDatabase.ConnectionString, building.Id);
+        var initial = store.Read();
+        var saved = store.Save(initial.EditRevision,
+            initial.Saved with { Floors = initial.Saved.Floors.Take(3).ToArray() });
+        Assert.Equal(BuildingDesignStoreStatus.Success, saved.Status);
+        var memberships = new BuildingMembershipStore(ControlTestDatabase.ConnectionString);
+        Assert.Equal(4, Assert.Single(memberships.ListForUser(owner)).FloorCount);
+
+        Assert.Equal(BuildingDesignStoreStatus.Success, store.ActivateSaved(saved.Snapshot.Saved.Revision).Status);
+        Assert.Equal(3, Assert.Single(memberships.ListForUser(owner)).FloorCount);
         Assert.Empty(memberships.ListForUser(Guid.NewGuid()));
     }
 

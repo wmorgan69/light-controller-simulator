@@ -1,4 +1,4 @@
-%% Gateway schema version 1.
+%% Gateway schema version 3.
 %%{init: {'theme':'base','themeVariables':{'primaryColor':'#1E293B','primaryTextColor':'#F8FAFC','primaryBorderColor':'#60A5FA','lineColor':'#60A5FA','secondaryColor':'#1E293B','tertiaryColor':'#1E293B','textColor':'#F8FAFC','attributeBackgroundColorOdd':'#1E293B','attributeBackgroundColorEven':'#27364D'},'themeCSS':'.row-rect-odd path[stroke=none] { fill: #1E293B !important; } .row-rect-even path[stroke=none] { fill: #27364D !important; }'}}%%
 erDiagram
     SCHEMA_VERSION {
@@ -14,8 +14,32 @@ erDiagram
         uuid id PK "UUIDv7"
         text session_key UK
         uuid user_account_id "No cross-schema foreign key"
+        uuid browser_session_id FK "Null for preserved legacy tickets"
+        uuid session_family "UUIDv7 lineage retained during step-up"
         bytea ticket "Encrypted authentication ticket"
         timestamptz expires_at
         timestamptz created_at
         timestamptz updated_at
     }
+    BROWSER_SIGN_IN {
+        uuid id PK "UUIDv7"
+        text browser_key UK,FK "Opaque HttpOnly browser cookie"
+        text generation "Latest authorization attempt"
+        text request_id "Optional popup correlation"
+        bytea pending_ticket "Encrypted request or staged result"
+        text status "pending, ready, consumed, failed"
+        timestamptz expires_at
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    BROWSER_SESSION {
+        uuid id PK "UUIDv7"
+        text browser_key UK "Opaque HttpOnly browser cookie"
+        text current_session_key UK,FK "Null after revocation"
+        timestamptz expires_at
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    BROWSER_SESSION ||--o{ SESSION_TICKET : binds
+    BROWSER_SESSION ||--o| BROWSER_SIGN_IN : fences
+    SESSION_TICKET |o--o| BROWSER_SESSION : current

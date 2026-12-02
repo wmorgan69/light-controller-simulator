@@ -36,6 +36,10 @@ class FakeMfaAuth0:
         self.policies = ["all-applications"]
         self.drift = False
         self.binding_reads = 0
+        self.mfa_code = "old MFA code"
+        self.mfa_secrets = [{"name": "DEVICES_GATEWAY_CLIENT_ID"}, {"name": "DEVICES_MFA_ROLES"}]
+        self.mfa_deployed = True
+        self.mfa_version = "old-version"
 
     def list_all(self, path, **filters):
         if path == "/clients":
@@ -65,10 +69,23 @@ class FakeMfaAuth0:
             action_id = "account-new" if body["name"] == mfa.ACCOUNT_ACTION_NAME else "mfa"
             self.actions.append({"id": action_id, "name": body["name"]})
             return {"id": action_id}
-        if method == "GET" and clean in ("/actions/actions/mfa", "/actions/actions/account-new"):
+        if method == "GET" and clean == "/actions/actions/mfa":
+            return {"status": "built", "code": self.mfa_code, "secrets": self.mfa_secrets,
+                    "supported_triggers": [{"id": "post-login"}],
+                    "all_changes_deployed": self.mfa_deployed,
+                    "deployed_version": {"id": self.mfa_version, "deployed": True}}
+        if method == "PATCH" and clean == "/actions/actions/mfa":
+            self.mfa_code = body["code"]
+            self.mfa_deployed = False
+            return {}
+        if method == "POST" and clean == "/actions/actions/mfa/deploy":
+            self.mfa_deployed = True
+            self.mfa_version = "new-version"
+            return {"id": self.mfa_version}
+        if method == "GET" and clean == "/actions/actions/account-new":
             return {"status": "built", "all_changes_deployed": True,
                     "deployed_version": {"deployed": True}}
-        if method == "POST" and clean in ("/actions/actions/mfa/deploy", "/actions/actions/account-new/deploy"):
+        if method == "POST" and clean == "/actions/actions/account-new/deploy":
             return {}
         raise AssertionError((method, path))
 
@@ -257,6 +274,133 @@ class MfaSetupTests(unittest.TestCase):
         created = [call[2] for call in api.calls if call[:2] == ("POST", "/actions/actions")]
         self.assertIn("user_account_id", created[0]["code"])
         self.assertEqual([item["name"] for item in created], [mfa.ACCOUNT_ACTION_NAME, mfa.ACTION_NAME])
+
+
+class MfaUpdateTests(unittest.TestCase):
+    @staticmethod
+    def existing_api():
+        api = FakeMfaAuth0()
+        api.actions = [{"id": "account-action", "name": mfa.ACCOUNT_ACTION_NAME},
+                       {"id": "mfa", "name": mfa.ACTION_NAME}]
+        api.bindings.append({"id": "binding-mfa", "action": {"id": "mfa"}})
+        return api
+
+    def test_updates_only_code_and_deploys_without_changing_secrets_policy_or_flow(self):
+        api = self.existing_api()
+        bindings = list(api.bindings)
+        secrets = list(api.mfa_secrets)
+        mfa.update_existing(api, None, "new MFA code")
+        writes = [call for call in api.calls if call[0] != "GET"]
+        self.assertEqual(writes, [
+            ("PATCH", "/actions/actions/mfa", {"code": "new MFA code"}),
+            ("POST", "/actions/actions/mfa/deploy", None),
+        ])
+        self.assertEqual(api.mfa_code, "new MFA code")
+        self.assertEqual(api.mfa_secrets, secrets)
+        self.assertEqual(api.bindings, bindings)
+
+    def test_unsafe_existing_action_or_flow_stops_before_writes(self):
+        for scenario in ("missing", "ambiguous", "unbound", "not-last", "duplicate-binding",
+                         "missing-account", "wrong-account", "pending-draft", "missing-secret"):
+            with self.subTest(scenario=scenario):
+                api = self.existing_api()
+                account_id = None
+                if scenario == "missing":
+                    api.actions.pop()
+                elif scenario == "ambiguous":
+                    api.actions.append({"id": "other-mfa", "name": mfa.ACTION_NAME})
+                elif scenario == "unbound":
+                    api.bindings.pop()
+                elif scenario == "not-last":
+                    api.bindings.reverse()
+                elif scenario == "duplicate-binding":
+                    api.bindings.insert(0, {"id": "duplicate-mfa", "action": {"id": "mfa"}})
+                elif scenario == "missing-account":
+                    api.actions.pop(0)
+                elif scenario == "wrong-account":
+                    account_id = "unbound-account"
+                elif scenario == "pending-draft":
+                    api.mfa_deployed = False
+                else:
+                    api.mfa_secrets = []
+                with self.assertRaises(mfa.setup.SetupError):
+                    mfa.update_existing(api, account_id, "new MFA code")
+                self.assertFalse(any(call[0] != "GET" for call in api.calls))
+
+    def test_reuses_explicit_account_action_id_with_a_different_name(self):
+        api = self.existing_api()
+        api.actions[0]["name"] = "Existing account identity"
+        mfa.update_existing(api, "account-action", "new MFA code")
+        self.assertTrue(api.mfa_deployed)
+        self.assertEqual(api.mfa_code, "new MFA code")
+
+    def test_concurrent_flow_change_is_reported_without_replacing_bindings(self):
+        api = self.existing_api()
+        api.drift = True
+        with self.assertRaisesRegex(mfa.setup.SetupError, "Login flow changed"):
+            mfa.update_existing(api, None, "new MFA code")
+        self.assertFalse(any(call[:2] == ("PATCH", mfa.BINDINGS) for call in api.calls))
+        self.assertFalse(any(call[:2] == ("PUT", mfa.BINDINGS) for call in api.calls))
+
+    def test_build_failure_or_code_drift_stops_before_deployment(self):
+        for scenario in ("build-failure", "code-drift"):
+            with self.subTest(scenario=scenario):
+                api = self.existing_api()
+                original = api.request
+
+                def request(method, path, body=None):
+                    result = original(method, path, body)
+                    if method == "GET" and path == "/actions/actions/mfa" and not api.mfa_deployed:
+                        if scenario == "build-failure":
+                            result["status"] = "failed"
+                        else:
+                            result["code"] = "concurrent edit"
+                    return result
+
+                api.request = request
+                with self.assertRaises(mfa.setup.SetupError):
+                    mfa.update_existing(api, None, "new MFA code")
+                self.assertFalse(any(call[:2] == ("POST", "/actions/actions/mfa/deploy")
+                                     for call in api.calls))
+
+    def test_deployment_failure_timeout_or_wrong_version_is_not_success(self):
+        for scenario in ("failure", "timeout", "wrong-version"):
+            with self.subTest(scenario=scenario):
+                api = self.existing_api()
+                original = api.request
+
+                def request(method, path, body=None):
+                    result = original(method, path, body)
+                    if method == "POST" and path == "/actions/actions/mfa/deploy":
+                        if scenario == "failure":
+                            raise mfa.setup.SetupError("Deployment failed")
+                        if scenario == "timeout":
+                            api.mfa_deployed = False
+                        else:
+                            return {"id": "unexpected-version"}
+                    return result
+
+                api.request = request
+                with patch.object(mfa.time, "sleep"), self.assertRaises(mfa.setup.SetupError):
+                    mfa.update_existing(api, None, "new MFA code")
+
+    def test_update_command_uses_separate_confirmation_and_never_runs_initial_setup(self):
+        for confirmed in (False, True):
+            with self.subTest(confirmed=confirmed):
+                api = self.existing_api()
+                with patch.object(sys, "argv", ["setup", "--domain", "example.us.auth0.com",
+                                               "--update-existing"]), \
+                     patch("builtins.input", return_value=("UPDATE example.us.auth0.com" if confirmed
+                                                          else "CONFIGURE example.us.auth0.com")), \
+                     patch.object(mfa.setup, "read_management_token", return_value="token") as token, \
+                     patch.object(mfa.setup, "Auth0", return_value=api), \
+                     patch.object(mfa, "configure") as configure, \
+                     redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    self.assertEqual(mfa.main(), 0 if confirmed else 1)
+                    self.assertEqual(token.call_count, 1 if confirmed else 0)
+                    configure.assert_not_called()
+                self.assertEqual(api.mfa_deployed, True)
+                self.assertEqual(any(call[0] == "PATCH" for call in api.calls), confirmed)
 
 
 class Auth0WrapperTests(unittest.TestCase):

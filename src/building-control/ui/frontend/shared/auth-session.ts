@@ -41,6 +41,7 @@ export async function fetchWithAuthentication(
   init?: RequestInit
 ): Promise<Response> {
   const response = await fetch(input, init);
+  if (init?.signal?.aborted) throw init.signal.reason;
   signalAuthenticationRequired(response);
   return response;
 }

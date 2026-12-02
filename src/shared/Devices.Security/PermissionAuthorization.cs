@@ -12,6 +12,7 @@ public static class PermissionAuthorization
 {
     public const string PermissionClaim = "permissions";
     public const string MfaRequiredClaim = "https://devices.example/mfa_required";
+    public const string MfaAuthenticatedClaim = "https://devices.example/mfa_authenticated";
     public const string UserAccountIdClaim = "https://devices.example/user_account_id";
 
     public static bool HasPermission(ClaimsPrincipal principal, string permission) =>
@@ -19,13 +20,20 @@ public static class PermissionAuthorization
             string.Equals(claim.Value, permission, StringComparison.Ordinal));
 
     public static bool HasMfaAuthentication(ClaimsPrincipal principal) =>
-        HasMfaAuthenticationMethod(principal) ||
+        HasVerifiedMfaAuthentication(principal) ||
         principal.FindAll(MfaRequiredClaim).Any(claim =>
             string.Equals(claim.Value, "true", StringComparison.OrdinalIgnoreCase));
 
     public static bool HasMfaAuthenticationMethod(ClaimsPrincipal principal) =>
         principal.FindAll("amr").Any(claim =>
             string.Equals(claim.Value, "mfa", StringComparison.Ordinal));
+
+    public static bool HasVerifiedMfaAuthentication(ClaimsPrincipal principal)
+    {
+        if (HasMfaAuthenticationMethod(principal)) return true;
+        var claims = principal.FindAll(MfaAuthenticatedClaim).ToArray();
+        return claims.Length == 1 && string.Equals(claims[0].Value, "true", StringComparison.Ordinal);
+    }
 
     public static bool HasAuthorizedPermission(ClaimsPrincipal principal, string permission) =>
         HasPermission(principal, permission) &&

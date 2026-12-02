@@ -47,7 +47,7 @@ public sealed class BuildingAccessAuthorizationTests
     }
 
     [Fact]
-    public async Task EditorRoutesRequireEditorRoleAndTheAmrMfaMethod()
+    public async Task EditorReadsNeedRoleButEditorWritesNeedVerifiedMfaProof()
     {
         var access = new FakeBuildingAccessResolver { Role = BuildingRole.Operator };
         await using var app = CreateApp(access);
@@ -59,19 +59,43 @@ public sealed class BuildingAccessAuthorizationTests
         access.Role = BuildingRole.Editor;
         using var editorWithoutMfa = CreateClient(app, userAccountId: UserId.ToString("D"));
         using var mfaRequired = await editorWithoutMfa.GetAsync(BuildingPath("building-editor"));
-        Assert.Equal(HttpStatusCode.Forbidden, mfaRequired.StatusCode);
-        using var problem = JsonDocument.Parse(await mfaRequired.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.OK, mfaRequired.StatusCode);
+        using var writeMfaRequired = await editorWithoutMfa.PostAsync(BuildingPath("building-editor/save"), null);
+        Assert.Equal(HttpStatusCode.Forbidden, writeMfaRequired.StatusCode);
+        using var problem = JsonDocument.Parse(await writeMfaRequired.Content.ReadAsStringAsync());
         Assert.Equal("urn:devices:problem:mfa-required",
             problem.RootElement.GetProperty("type").GetString());
 
         using var requiredClaimOnly = CreateClient(
             app, userAccountId: UserId.ToString("D"), mfaRequiredClaim: true);
-        using var stillRequiresMfa = await requiredClaimOnly.GetAsync(BuildingPath("building-editor"));
+        using var stillRequiresMfa = await requiredClaimOnly.PostAsync(BuildingPath("building-editor/save"), null);
         Assert.Equal(HttpStatusCode.Forbidden, stillRequiresMfa.StatusCode);
 
         using var editor = CreateClient(app, userAccountId: UserId.ToString("D"), mfa: true);
         using var allowed = await editor.GetAsync(BuildingPath("building-editor"));
         Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+        using var allowedWrite = await editor.PostAsync(BuildingPath("building-editor/save"), null);
+        Assert.Equal(HttpStatusCode.OK, allowedWrite.StatusCode);
+
+        using var verified = CreateClient(app, userAccountId: UserId.ToString("D"));
+        verified.DefaultRequestHeaders.Add("X-Test-Mfa-Authenticated", "true");
+        using var allowedByProof = await verified.GetAsync(BuildingPath("building-editor"));
+        Assert.Equal(HttpStatusCode.OK, allowedByProof.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("false")]
+    [InlineData("TRUE")]
+    [InlineData("")]
+    [InlineData("true|true")]
+    public async Task InvalidVerifiedMfaProofDoesNotGrantEditorAccess(string value)
+    {
+        await using var app = CreateApp(new FakeBuildingAccessResolver { Role = BuildingRole.Editor });
+        await app.StartAsync();
+        using var client = CreateClient(app, userAccountId: UserId.ToString("D"));
+        client.DefaultRequestHeaders.Add("X-Test-Mfa-Authenticated", value);
+        using var response = await client.PostAsync(BuildingPath("building-editor/save"), null);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
     [Fact]
@@ -242,6 +266,8 @@ public sealed class BuildingAccessAuthorizationTests
         app.MapGet("/api/buildings/{buildingId:guid}/access", (HttpContext context) =>
             Results.Ok(BuildingAuthorizationContext.GetRole(context))).RequireBuildingAccess(BuildingRole.Viewer);
         app.MapGet("/api/buildings/{buildingId:guid}/building-editor", () => Results.Ok())
+            .RequireBuildingAccess(BuildingRole.Editor, allowEditorReadWithoutMfa: true);
+        app.MapPost("/api/buildings/{buildingId:guid}/building-editor/save", () => Results.Ok())
             .RequireBuildingAccess(BuildingRole.Editor);
         app.MapPost("/api/buildings/{buildingId:guid}/scenarios/reset", () => Results.Ok())
             .RequireBuildingAccess(BuildingRole.Operator);
@@ -320,6 +346,9 @@ public sealed class BuildingAccessAuthorizationTests
                 claims.Add(new("amr", "mfa"));
             if (Request.Headers["X-Test-Mfa-Required"] == "true")
                 claims.Add(new(PermissionAuthorization.MfaRequiredClaim, "true"));
+            if (Request.Headers.ContainsKey("X-Test-Mfa-Authenticated"))
+                foreach (var proof in Request.Headers["X-Test-Mfa-Authenticated"].ToString().Split('|'))
+                    claims.Add(new(PermissionAuthorization.MfaAuthenticatedClaim, proof));
             foreach (var permission in Request.Headers["X-Test-Permissions"]
                          .ToString().Split(',', StringSplitOptions.RemoveEmptyEntries))
                 claims.Add(new(PermissionAuthorization.PermissionClaim, permission));

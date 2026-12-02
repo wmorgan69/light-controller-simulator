@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="980" viewBox="0 0 1440 980" role="img" aria-labelledby="title desc">
+  <title id="title">Add and edit building details flow</title>
+  <desc id="desc">Separate creation and edit flows validate a name and a complete coordinate pair or no coordinates. Creation with an uncertain result requires refreshing and checking the list. A conflicting or uncertain details update requires an explicit check, server-side fence and review before retrying.</desc>
+  <defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth"><path d="M0 0L10 5 0 10z" fill="#60a5fa"/></marker></defs>
+  <rect width="1440" height="980" fill="#f3f6fa"/>
+  <g font-family="Segoe UI, sans-serif">
+    <text x="56" y="56" fill="#17243a" font-size="27" font-weight="700">Add or edit building details</text>
+    <text x="56" y="84" fill="#52657d" font-size="15">Proposed form flow wireframe · Creation and update have different recovery paths</text>
+    <text x="56" y="127" fill="#146c66" font-size="16" font-weight="700">ADD BUILDING</text>
+    <g fill="#1e293b" stroke="#60a5fa" stroke-width="2">
+      <rect x="56" y="145" width="285" height="118" rx="14"/><rect x="400" y="145" width="285" height="118" rx="14"/><rect x="745" y="145" width="285" height="118" rx="14"/><rect x="1090" y="145" width="294" height="118" rx="14"/>
+      <rect x="745" y="320" width="285" height="110" rx="14"/><rect x="1090" y="320" width="294" height="110" rx="14"/>
+      <rect x="56" y="520" width="285" height="118" rx="14"/><rect x="400" y="520" width="285" height="118" rx="14"/><rect x="745" y="520" width="285" height="118" rx="14"/><rect x="1090" y="520" width="294" height="118" rx="14"/>
+      <rect x="400" y="718" width="285" height="130" rx="14"/><rect x="745" y="718" width="285" height="130" rx="14"/><rect x="1090" y="718" width="294" height="130" rx="14"/>
+    </g>
+    <g fill="#f8fafc" font-size="17" font-weight="700">
+      <text x="76" y="181">Add building</text><text x="420" y="181">Enter details</text><text x="765" y="181">Create building</text><text x="1110" y="181">Created</text>
+      <text x="765" y="356">Creation uncertain</text><text x="1110" y="356">Check building list</text>
+      <text x="76" y="556">Edit details</text><text x="420" y="556">Change details</text><text x="765" y="556">Save details</text><text x="1110" y="556">Saved</text>
+      <text x="420" y="754">Conflict or uncertain</text><text x="765" y="754">Check current details</text><text x="1110" y="754">Review and retry</text>
+    </g>
+    <g fill="#e2e8f0" font-size="14">
+      <text x="76" y="211">Requires buildings:create</text><text x="420" y="211">Name + both coordinates</text><text x="420" y="234">or neither; validate bounds</text>
+      <text x="765" y="211">Submit once</text><text x="1110" y="211">New building is selected</text>
+      <text x="765" y="386">Do not repeat automatically</text><text x="1110" y="386">Refresh and check the list</text>
+      <text x="76" y="586">Editor / owner; open draft</text><text x="420" y="586">Name + paired coordinates</text><text x="420" y="609">or neither; validate bounds</text>
+      <text x="765" y="586">Check MFA and revision</text><text x="765" y="609">Verify only if proof is missing</text><text x="1110" y="586">Show updated details</text>
+      <text x="420" y="784">Block another save</text><text x="420" y="807">Keep the draft on conflict</text>
+      <text x="765" y="784">Explicit check fences pending</text><text x="765" y="807">revision; failed check stays blocked</text>
+      <text x="1110" y="784">Returned values replace draft</text><text x="1110" y="807">Review, then explicitly save again</text>
+    </g>
+    <g fill="none" stroke="#60a5fa" stroke-width="3" marker-end="url(#arrow)">
+      <path d="M341 204H400"/><path d="M685 204H745"/><path d="M1030 204H1090"/>
+      <path d="M887 263V320"/><path d="M1030 375H1090"/>
+      <path d="M341 579H400"/><path d="M685 579H745"/><path d="M1030 579H1090"/>
+      <path d="M887 638V680H542V718"/><path d="M685 783H745"/><path d="M1030 783H1090"/>
+    </g>
+    <g fill="#36536d" font-size="13" font-weight="600"><text x="898" y="297">No confirmed result</text><text x="611" y="675">Conflict or no confirmed result</text></g>
+    <text x="56" y="476" fill="#146c66" font-size="16" font-weight="700">EDIT DETAILS</text>
+    <text x="56" y="904" fill="#52657d" font-size="14">Edit immediately. Save reuses valid MFA; if verification is needed, keep the draft, verify, review and explicitly Save again.</text>
+    <text x="56" y="928" fill="#52657d" font-size="14">The list check does not fence creation: absence does not prove it cannot still complete. A safe retry is not guaranteed.</text>
+  </g>
+</svg>

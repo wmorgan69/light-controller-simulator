@@ -7,11 +7,18 @@ export function createApiPath(apiBase: string, path: string): string {
   return suffix ? `${base}/${suffix}` : base;
 }
 
-const apiBase = typeof document === 'undefined'
+const standaloneApiBase = typeof document === 'undefined'
   ? '/api'
   : document.querySelector<HTMLMetaElement>('meta[name="api-base"]')?.content || '/api';
 
+let embedded = false;
+
+export function setEmbeddedApiBase(value: boolean): void {
+  embedded = value;
+}
+
 export function apiPath(path: string): string {
+  const apiBase = embedded ? '/api/building-control' : standaloneApiBase;
   const buildingId = selectedBuildingId() ?? 'invalid-building-selection';
   const buildingRoot = createApiPath(apiBase, `/api/buildings/${buildingId}`);
   const scopedPrefix = createApiPath(apiBase, '/api/buildings');
