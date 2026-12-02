@@ -26,6 +26,21 @@ function declaration(rule, property) {
   return rule?.nodes.find(node => node.type === 'decl' && node.prop === property)?.value;
 }
 
+function relativeLuminance(color) {
+  const [red, green, blue] = color.slice(1).match(/../g).map(channel => {
+    const value = Number.parseInt(channel, 16) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
+function contrastRatio(firstColor, secondColor) {
+  const firstLuminance = relativeLuminance(firstColor);
+  const secondLuminance = relativeLuminance(secondColor);
+  return (Math.max(firstLuminance, secondLuminance) + 0.05)
+    / (Math.min(firstLuminance, secondLuminance) + 0.05);
+}
+
 test('shell production assets use the gateway dist path', () => {
   assert.equal(config({ mode: 'shell', command: 'build' }).base, '/dist/');
   assert.equal(config({ mode: 'shell', command: 'serve' }).base, '/');
@@ -81,6 +96,19 @@ test('standalone and microsite entries load the shared workspace and application
   }
   assert.match(source('src/shared/frontend/building-site.tsx'), /from '\.\/account\.js'/);
   assert.match(source('src/shared/frontend/account.tsx'), /import '\.\/account\.css'/);
+});
+
+test('shared account focus indicators meet the contrast target on adjacent surfaces', () => {
+  const css = source('src/shared/frontend/account.css');
+  const outline = declaration(
+    findRule(css, '.shared-account-header :focus-visible, .account-state :focus-visible'),
+    'outline');
+  const focusColor = outline?.match(/#[0-9a-f]{6}/i)?.[0];
+  assert.ok(focusColor, 'shared account focus indicator must use an explicit hex color');
+  for (const background of ['#ffffff', '#f3f6fa', '#fff0f0']) {
+    assert.ok(contrastRatio(focusColor, background) >= 3,
+      `${focusColor} must have at least 3:1 contrast against ${background}`);
+  }
 });
 
 test('dashboard workspaces share a positive width, gutter, and status/editor bounds', () => {

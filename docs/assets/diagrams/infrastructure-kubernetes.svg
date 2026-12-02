@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="1120" viewBox="0 0 1280 1120" role="img" aria-labelledby="title description" style="max-width:100%;height:auto">
   <title id="title">Local Kiri Kubernetes infrastructure</title>
-  <desc id="description">The local browser reaches localhost port 5082 through a foreground kubectl port-forward bound to 127.0.0.1. Kiri runs one k3s node in the separate kiri-k8s container. Namespace devices-local contains ClusterIP services and single-replica workloads: NGINX, gateway, Accounts, Building Control, Instrumentation, PostgreSQL and MQTT. The gateway packages all three browser sites. Control and Telemetry use initialization Jobs; Accounts and Gateway initialize their schemas at startup. PostgreSQL, gateway keys and broker data have separate persistent volume claims backed by the local-path storage class. NetworkPolicies restrict traffic. There is no public Ingress, NodePort or LoadBalancer. Auth0 and map tiles remain external. This is the intended deployment topology; platform probes passed, but authenticated application deployment is not yet verified.</desc>
+  <desc id="description">The local browser reaches localhost port 5082 through a foreground kubectl port-forward bound to 127.0.0.1. Browser authentication redirects directly to Auth0, and map tiles are requested directly from the browser. Kiri runs one k3s node in the separate kiri-k8s container. Namespace devices-local contains ClusterIP services and single-replica workloads: NGINX, gateway, Accounts, Building Control, Instrumentation, PostgreSQL, MQTT and a Squid Auth0 egress proxy. API HTTPS uses the proxy, which permits CONNECT only to the configured Auth0 hostname on port 443; it cannot inspect TLS SNI inside the tunnel. The gateway packages all three browser sites. Control and Telemetry use initialization Jobs; Accounts and Gateway initialize their schemas at startup. PostgreSQL, gateway keys and broker data have separate persistent volume claims backed by the local-path storage class. NetworkPolicies restrict traffic. There is no public Ingress, NodePort or LoadBalancer. This is the intended deployment topology; the current Auth0 proxy deployment and policy enforcement, and authenticated application deployment, are not verified live.</desc>
   <metadata>Technology marks: Simple Icons 13.0.0, CC0-1.0; https://github.com/simple-icons/simple-icons/tree/13.0.0/icons; license https://github.com/simple-icons/simple-icons/blob/13.0.0/LICENSE.md. Marks identify the documented technologies; trademarks belong to their owners. All icon paths are embedded; no external resources, scripts or fonts are loaded.</metadata>
   <defs>
     <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse">
@@ -85,13 +85,18 @@
   <rect x="850" y="205" width="350" height="65" rx="12" class="node" />
   <text x="1050" y="232" class="label">External map tile provider</text>
   <text x="1025" y="255" class="small">Requested directly by the browser</text>
-  <path d="M640 400V190H800V122H850" class="edge" />
-  <text x="535" y="225" class="small">Provider HTTPS</text>
+  <path d="M380 110H850" class="edge" />
+  <text x="615" y="95" class="small">Browser OAuth HTTPS</text>
+  <path d="M380 140H810V235H850" class="edge" />
+  <text x="615" y="181" class="small">Browser map HTTPS</text>
+  <path d="M1025 540V288H830V146H850" class="edge" />
+  <text x="640" y="286" class="small">API HTTPS via Squid proxy</text>
   <text x="920" y="330" class="label">Kiri / kiri-k8s container / one k3s node</text>
   <text x="905" y="378" class="small">Namespace: devices-local / NetworkPolicies</text>
   <path d="M380 445H465M640 490V540" class="edge" />
   <path d="M465 650H445V710H285V740" class="edge" />
-  <path d="M815 605H1025V740" class="edge" marker-start="url(#arrow)" />
+  <path d="M815 605H850" class="edge" />
+  <path d="M1025 740V700H830V650H815" class="edge" />
   <path d="M465 465H410V700H190V740" class="edge" />
   <path d="M230 645V740" class="setup" />
   <path d="M255 830V940M1025 830V940M815 445H1230V905H640V940" class="edge" />
@@ -107,6 +112,10 @@
   <text x="640" y="599" class="small">accounts-api / account administration</text>
   <text x="640" y="625" class="small">simulator-api / one owner / Recreate</text>
   <text x="640" y="651" class="small">instrumentation-api / one ingestor</text>
+  <rect x="850" y="540" width="350" height="130" rx="12" class="node" />
+  <text x="1025" y="571" class="label">Squid Auth0 egress proxy</text>
+  <text x="1025" y="599" class="small">CONNECT configured Auth0 hostname :443</text>
+  <text x="1025" y="627" class="small">TLS SNI inside tunnel is not inspected</text>
   <rect x="80" y="540" width="300" height="105" rx="12" class="node" />
   <text x="250" y="570" class="label">Initialization Jobs</text>
   <text x="230" y="597" class="small">Control + Telemetry schema setup</text>
@@ -129,7 +138,7 @@
   <text x="660" y="977" class="label">Gateway keys PVC</text>
   <text x="1045" y="977" class="label">MQTT data PVC</text>
   <text x="640" y="1064" class="small">local-path storage / separate credentials and data from Compose / ordinary pod replacement preserves claims</text>
-  <text x="640" y="1094" class="note">Platform probes verified. Authenticated application deployment unverified; not production or high availability.</text>
+  <text x="640" y="1094" class="note">Proxy policies and authenticated application deployment unverified live; not production or high availability.</text>
   <g aria-hidden="true" data-icon="browser">
     <rect x="98" y="94" width="38" height="38" rx="9.5" fill="#1e3a5f" />
     <use href="#icon-browser" x="105.6" y="101.6" width="22.799999999999997" height="22.799999999999997" color="#F8FAFC" />
@@ -157,6 +166,10 @@
   <g aria-hidden="true" data-icon="dotnet">
     <rect x="485" y="548" width="28" height="28" rx="7.0" fill="#512BD4" />
     <use href="#icon-dotnet" x="490.6" y="553.6" width="16.799999999999997" height="16.799999999999997" color="#F8FAFC" />
+  </g>
+  <g aria-hidden="true" data-icon="connection">
+    <rect x="870" y="550" width="28" height="28" rx="7.0" fill="#1e3a5f" />
+    <use href="#icon-connection" x="875.6" y="555.6" width="16.799999999999997" height="16.799999999999997" color="#F8FAFC" />
   </g>
   <g aria-hidden="true" data-icon="job">
     <rect x="98" y="550" width="28" height="28" rx="7.0" fill="#1e3a5f" />

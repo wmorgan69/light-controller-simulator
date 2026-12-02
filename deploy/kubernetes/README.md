@@ -59,20 +59,54 @@ weaken the guard. Make a short-lived mode-`600` copy on the Linux filesystem
 and import that copy:
 
 ```bash
-umask 077
-mkdir -p "$HOME/.config/devices-kubernetes"
-chmod 700 "$HOME/.config/devices-kubernetes"
-source_copy_dir="$(mktemp -d "$HOME/.config/devices-kubernetes/auth0-import.XXXXXXXX")"
-chmod 700 "$source_copy_dir"
-install -m 600 -- "$PWD/.env" "$source_copy_dir/auth0-source.env"
-bash deploy/kubernetes/init-secrets.sh \
-  "$HOME/.config/devices-kubernetes/secrets.env" \
-  --auth0-env-file "$source_copy_dir/auth0-source.env" &&
-  rm -f -- "$source_copy_dir/auth0-source.env" &&
-  rmdir "$source_copy_dir"
-bash deploy/kubernetes/init-mqtt-tls.sh \
-  "$HOME/.config/devices-kubernetes/mqtt-tls"
+(
+  set -euo pipefail
+  [[ "$HOME" == /* ]]
+  umask 077
+  mkdir -p "$HOME/.config/devices-kubernetes"
+  chmod 700 "$HOME/.config/devices-kubernetes"
+
+  source_copy_dir=""
+  remove_source_copy() {
+    if [[ -n "$source_copy_dir" && -d "$source_copy_dir" ]]; then
+      rm -f -- "$source_copy_dir/auth0-source.env" &&
+        rmdir "$source_copy_dir" ||
+        return 1
+    fi
+    source_copy_dir=""
+  }
+  cleanup_source_copy() {
+    local status=$?
+    trap - EXIT
+    trap '' HUP INT TERM
+    if ! remove_source_copy && (( status == 0 )); then
+      status=1
+    fi
+    exit "$status"
+  }
+  trap cleanup_source_copy EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  source_copy_dir="$(mktemp -d "$HOME/.config/devices-kubernetes/auth0-import.XXXXXXXX")"
+  [[ -n "$source_copy_dir" && -d "$source_copy_dir" ]]
+  chmod 700 "$source_copy_dir"
+  install -m 600 -- "$PWD/.env" "$source_copy_dir/auth0-source.env"
+  bash deploy/kubernetes/init-secrets.sh \
+    "$HOME/.config/devices-kubernetes/secrets.env" \
+    --auth0-env-file "$source_copy_dir/auth0-source.env"
+  remove_source_copy
+  trap - EXIT HUP INT TERM
+  bash deploy/kubernetes/init-mqtt-tls.sh \
+    "$HOME/.config/devices-kubernetes/mqtt-tls"
+)
 ```
+
+The short-lived subshell enables fail-fast behavior and traps normal exit,
+hangup, interrupt and termination to remove the source copy. A failed Auth0
+import or failed cleanup stops the sequence before MQTT setup; cleanup failure
+returns a nonzero status.
 
 On native Linux, a user-owned root `.env` already set to mode `400` or `600`
 may be passed directly instead. The helper accepts only an explicit `.env` or
@@ -227,17 +261,21 @@ open `http://localhost:5082/`. Stop the forwarding process with Ctrl+C; this
 does not stop workloads or delete data. The port-forward is intentionally not
 started in the background.
 
-The Kiri API and containerd image import path, local-path PVC persistence,
-service DNS, read-only/non-root pods, and NetworkPolicy enforcement were
-validated independently on Kiri 0.3.0. The entrypoint has also completed a live
-application deployment with explicitly imported Auth0 settings, independent
-infrastructure credentials and broker TLS. All seven deployments became ready
-and both schema Jobs succeeded. The loopback-forwarded landing page returned
-`200`; the staged login route returned an HTTPS Auth0 authorization redirect
-with callback `http://localhost:5082/auth/callback`. Compose remained accessible
-on port 5080. These are startup and unauthenticated access checks, not a complete
-authenticated browser test: Auth0 acceptance of the registered URLs, login
-completion, MFA, application workflows and recovery remain unverified.
+Before the Auth0 proxy was added, the Kiri API and containerd image import path,
+local-path PVC persistence, service DNS, read-only/non-root pods, and
+NetworkPolicy enforcement were validated independently on Kiri 0.3.0. The
+entrypoint also completed a live application deployment with explicitly
+imported Auth0 settings, independent infrastructure credentials and broker
+TLS. All seven deployments became ready and both schema Jobs succeeded. The
+loopback-forwarded landing page returned `200`; the staged login route returned
+an HTTPS Auth0 authorization redirect with callback
+`http://localhost:5082/auth/callback`. Compose remained accessible on port 5080.
+These are startup and unauthenticated access checks, not a complete authenticated
+browser test: Auth0 acceptance of the registered URLs, login completion, MFA,
+application workflows and recovery remain unverified.
+The current proxy configuration adds an eighth deployment, `auth0-proxy`; its
+rollout, NetworkPolicy enforcement and API-to-Auth0 path have not been verified
+on a live Kiri cluster.
 
 ## Inspect and recover
 

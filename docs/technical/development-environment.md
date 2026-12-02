@@ -55,7 +55,7 @@ relationships and startup dependencies.
 
 ### Kiri Kubernetes infrastructure
 
-[![Kiri Kubernetes infrastructure: localhost port 5082 forwards to NGINX in namespace devices-local on one k3s node, with ClusterIP services, initialization Jobs, NetworkPolicies and three persistent volume claims isolated from Compose.](../assets/diagrams/infrastructure-kubernetes.svg)](../assets/diagrams/infrastructure-kubernetes.svg)
+[![Kiri Kubernetes infrastructure: localhost port 5082 forwards to NGINX in namespace devices-local on one k3s node. Browser authentication and map requests go directly to their providers; API HTTPS uses a Squid proxy restricted to the configured Auth0 hostname. ClusterIP services, initialization Jobs, NetworkPolicies and three persistent volume claims are isolated from Compose.](../assets/diagrams/infrastructure-kubernetes.svg)](../assets/diagrams/infrastructure-kubernetes.svg)
 
 Kiri runs the separate `kiri-k8s` node container. The deployment uses namespace
 `devices-local`, ClusterIP services and a foreground loopback port-forward from
@@ -72,6 +72,9 @@ Internal HTTP remains unencrypted local-development traffic, and NetworkPolicies
 do not protect against privileged cluster access. The Kiri overlay sends API
 HTTPS through a Squid proxy that permits CONNECT only to the configured Auth0
 hostname on port 443; API pods do not have direct external TCP/443 egress.
+Browser authentication redirects and map tile requests go directly from the
+browser to their respective providers; the proxy restricts API-container
+egress only.
 The proxy checks the CONNECT hostname rather than encrypted TLS SNI, and DNS
 remains separately allowed. Shared IPs and CNI behavior remain limitations;
 the new path needs live Kiri and Auth0 validation and is not isolation for
@@ -98,6 +101,9 @@ also completed against the live cluster before the proxy change: all seven deplo
 both schema Jobs succeeded, and the forwarded landing page returned `200`.
 The staged login route returned an HTTPS Auth0 authorization redirect with
 `http://localhost:5082/auth/callback`. Compose remained accessible on port 5080.
+The current proxy configuration adds an eighth deployment, `auth0-proxy`; its
+rollout and NetworkPolicy enforcement have not been verified on a live Kiri
+cluster.
 These checks do not prove Auth0 accepts the callback registration or establish
 an authenticated session: login completion, MFA, application workflows and
 recovery remain unverified. Do not reuse Compose infrastructure credentials or

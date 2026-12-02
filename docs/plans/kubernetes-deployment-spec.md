@@ -2,14 +2,17 @@
 
 **Status: implemented; local application acceptance remains incomplete.** The
 portable Kustomize base, Kiri overlay, fail-closed deployment entrypoint, and
-operating guide are implemented. Kiri API/image-import, storage, DNS, pod
-security-context, and NetworkPolicy capabilities were validated independently.
-The live application deployment completed using explicitly allow-listed Compose
-Auth0 settings with independent infrastructure credentials; all deployments
-became ready, schema Jobs completed, and landing-page and login-redirect checks passed.
-Callback/logout/web-origin registration for port 5082 and full
-authenticated acceptance remain unverified. This is a separate development
-option, not a replacement for Docker Compose or a production hosting design.
+operating guide are implemented. Before the Auth0 proxy was added, Kiri
+API/image-import, storage, DNS, pod security-context, and NetworkPolicy
+capabilities were validated independently. A seven-deployment live application
+run also completed pre-proxy with explicitly allow-listed Compose Auth0
+settings and independent infrastructure credentials; all deployments became
+ready, schema Jobs completed, and landing-page and login-redirect checks passed.
+The current proxy adds an eighth deployment, `auth0-proxy`; its rollout,
+NetworkPolicy enforcement and API-to-Auth0 path have not been verified live.
+Callback/logout/web-origin registration for port 5082 and full authenticated
+acceptance remain unverified. This is a separate development option, not a
+replacement for Docker Compose or a production hosting design.
 
 ## Table of contents
 
@@ -339,13 +342,17 @@ The portable base, Kiri overlay, Kubernetes-only configuration helpers,
 are implemented. Docker Compose behavior remains independently covered by its
 existing layout tests and the added Dockerfile-default/SQL-parity checks.
 
-The entrypoint has completed a live application deployment using explicitly
-allow-listed Compose Auth0 settings/client secrets with independent Kubernetes
-database, MQTT and ingress credentials. All seven deployments became ready
-and both schema Jobs succeeded. The loopback landing page returned `200`,
-and the staged login route redirected to HTTPS Auth0 authorization with callback
+Before the Auth0 proxy was added, the entrypoint completed a live application
+deployment using explicitly allow-listed Compose Auth0 settings/client secrets
+with independent Kubernetes database, MQTT and ingress credentials. All seven
+deployments became ready and both schema Jobs succeeded. The loopback landing
+page returned `200`, and the staged login route redirected to HTTPS Auth0
+authorization with callback
 `http://localhost:5082/auth/callback`. Compose remained accessible on port 5080.
 Never reuse Compose infrastructure credentials or placeholder Auth0 values.
+The current proxy configuration adds an eighth deployment, `auth0-proxy`; its
+rollout, NetworkPolicy enforcement and API-to-Auth0 path have not been verified
+on a live Kiri cluster.
 The following work remains before treating this as an authenticated, end-to-end
 application deployment:
 

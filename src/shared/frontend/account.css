@@ -9,7 +9,7 @@
 .shared-account-header a:first-child { font-weight: 750; text-decoration: none; }
 .shared-account-header button { border: 1px solid #d5deea; border-radius: .4rem; background: transparent; padding: .5rem .75rem; font: inherit; text-transform: none; cursor: pointer; min-width: 0; gap: .4rem; }
 .shared-account-header .account-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.shared-account-header :focus-visible, .account-state :focus-visible { outline: 3px solid #60a5fa; outline-offset: 3px; }
+.shared-account-header :focus-visible, .account-state :focus-visible { outline: 3px solid #285da7; outline-offset: 3px; }
 .account-state, .account-notice { margin: 1rem auto; padding: 1rem; max-width: 70rem; font: 1rem/1.5 system-ui, sans-serif; }
 .account-state button, .shared-button { display: inline-flex; align-items: center; min-height: 44px; padding: .5rem 1rem; }
 .account-notice { background: #fff0f0; color: #82212a; }
