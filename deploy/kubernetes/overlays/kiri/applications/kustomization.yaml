@@ -3,5 +3,16 @@ kind: Kustomization
 namespace: devices-local
 resources:
   - ../../../base/apps
+  - auth0-proxy.yaml
+configMapGenerator:
+  - name: auth0-proxy-config
+    files:
+      - squid.conf
+generatorOptions:
+  disableNameSuffixHash: true
+  labels:
+    app.kubernetes.io/managed-by: devices-kubernetes
+    app.kubernetes.io/part-of: devices-kubernetes
 patches:
   - path: storage.yaml
+  - path: proxy-env.yaml

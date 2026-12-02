@@ -69,13 +69,13 @@ share Compose volumes. Kubernetes configuration, database and broker credentials
 gateway keys and retained messages are separate. The browser port needs its own
 Auth0 callback/logout configuration; deployment must not rewrite Compose's client.
 Internal HTTP remains unencrypted local-development traffic, and NetworkPolicies
-do not protect against privileged cluster access. The `auth0-egress` policy also
-allows application pods outbound TCP 443 to any IPv4 address because standard
-NetworkPolicy cannot match the configurable Auth0 hostname; it is not an Auth0
-host allowlist, and a compromised pod can make arbitrary HTTPS connections.
-This is a local-development residual risk only. Shared or untrusted clusters need
-a hostname-aware egress gateway/proxy with explicit destination allowlists; see
-the [Kubernetes deployment guide](../../deploy/kubernetes/README.md#start-and-access).
+do not protect against privileged cluster access. The Kiri overlay sends API
+HTTPS through a Squid proxy that permits CONNECT only to the configured Auth0
+hostname on port 443; API pods do not have direct external TCP/443 egress.
+The proxy checks the CONNECT hostname rather than encrypted TLS SNI, and DNS
+remains separately allowed. Shared IPs and CNI behavior remain limitations;
+the new path needs live Kiri and Auth0 validation and is not isolation for
+untrusted clusters. See the [Kubernetes deployment guide](../../deploy/kubernetes/README.md#start-and-access).
 
 For an explicit import from existing local settings, the Kubernetes
 [`init-secrets.sh`](../../deploy/kubernetes/init-secrets.sh) helper accepts
@@ -90,10 +90,11 @@ Do not weaken the permission guard or change Compose's file to bypass it.
 
 Use the [Kubernetes operating guide](../../deploy/kubernetes/README.md) for
 prerequisites, the deployment script, protected configuration, image delivery,
-access and recovery. Kiri image import, service DNS, local storage persistence
-across pod replacement and effective ingress NetworkPolicy denial/restoration
-were exercised on Kiri 0.3.0 with Kubernetes `v1.37.1+k3s1`. The deployment script
-also completed against the live cluster: all seven deployments became ready,
+access and recovery. Before the proxy change, Kiri image import, service DNS,
+local storage persistence across pod replacement and ingress NetworkPolicy
+denial/restoration were exercised on Kiri 0.3.0 with Kubernetes `v1.37.1+k3s1`;
+enforcement of the current proxy policies remains unverified. The deployment script
+also completed against the live cluster before the proxy change: all seven deployments became ready,
 both schema Jobs succeeded, and the forwarded landing page returned `200`.
 The staged login route returned an HTTPS Auth0 authorization redirect with
 `http://localhost:5082/auth/callback`. Compose remained accessible on port 5080.

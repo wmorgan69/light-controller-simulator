@@ -141,6 +141,14 @@ Node.js, .NET SDK/runtime, and NGINX references as Docker build arguments. The
 Dockerfile's mutable defaults are retained for existing Docker Compose
 compatibility; direct Docker builds outside this entrypoint do not inherit the
 Kubernetes digest-pinning guarantee.
+The same file must include the digest-pinned Canonical
+`ubuntu/squid:6.6-24.04_beta` image (`SQUID_IMAGE`); the entrypoint checks its
+repository and digest, imports it under a unique release tag, and verifies the
+running image content just like the other dependencies.
+The source worktree must be clean before deployment. The entrypoint builds
+images and renders Kubernetes resources from a private archive of `HEAD`, so
+their contents correspond to the same committed revision; staged, unstaged, and
+untracked changes are rejected before contacting Kiri or Docker.
 
 Provide a valid private Kiri kubeconfig at
 `$HOME/.config/devices-kubernetes/kubeconfig` with mode `600`; do not display
@@ -177,13 +185,36 @@ deny and application-specific NetworkPolicies before workloads, initializes
 schemas before APIs, and retains failed resources for diagnosis. It never switches
 contexts, touches other namespaces, changes Compose, or starts a port-forward.
 
-The `auth0-egress` NetworkPolicy allows application pods outbound TCP port 443
-to any IPv4 destination. Standard Kubernetes NetworkPolicy cannot match the
-configurable Auth0 hostname, so this is not an Auth0 host allowlist; a
-compromised pod could make HTTPS connections elsewhere. Treat this as a local
-development residual risk, not protection for untrusted workloads. Shared or
-untrusted clusters need a hostname-aware egress gateway/proxy with explicit
-destination allowlists and separate validation.
+The four API workloads use `HTTPS_PROXY=http://auth0-proxy:3128`; `NO_PROXY`
+keeps local service names, cluster service DNS and loopback direct. Their
+NetworkPolicies allow the proxy port, not direct external TCP/443. A separate
+non-root Squid pod accepts only CONNECT to port 443 for the exact configured
+`Auth0__Domain` (case-insensitive DNS comparison), denying all other proxy
+requests. Set that public value to a lowercase DNS hostname without scheme,
+port, wildcard or trailing dot; the authority and management audience must
+match it. Changes to the domain restart the proxy and API pods. The proxy
+alone has IPv4 TCP/443 egress, excluding common private, loopback, link-local
+and carrier-grade NAT ranges. DNS and existing internal service rules remain
+separate. Browser-to-Auth0 and browser-to-map-provider traffic is not proxied.
+
+Squid checks the CONNECT hostname, not the encrypted TLS SNI or HTTP requests
+inside the tunnel. A compromised client could use another virtual host at an
+allowed destination IP; DNS is also allowed separately. Standard NetworkPolicy
+does not identify hostnames, and CNI behavior, node traffic, non-RFC1918 cluster
+ranges and privileged cluster users remain limitations. This is local
+development defense in depth, not isolation for untrusted shared clusters.
+The new proxy path and deny rules still require live Kiri enforcement and
+authenticated Auth0 validation; a TCP readiness probe does not establish either.
+NetworkPolicies are additive: the entrypoint rejects unexpected policies in
+`devices-local`, but cannot prevent later privileged changes. It checks for the
+NetworkPolicy API, not actual enforcement on each deployment; independently
+verify enforcement after any cluster or CNI change. The restrictive policies are
+installed before application updates; an upgrade interrupted before those updates
+can temporarily leave existing applications unable to reach Auth0.
+After applying policies, the script compares their live specifications with the
+rendered specifications and stops on drift. It does not repair drift or stop
+already-running workloads; a pre-existing permissive rule can remain effective
+until an operator safely corrects it.
 
 To check input paths, file permissions, required settings, pinned-image
 references, and MQTT certificate/key consistency without querying or changing

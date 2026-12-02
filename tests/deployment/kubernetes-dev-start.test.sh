@@ -81,7 +81,8 @@ printf '%s\n' \
     "ASPNET_BASE_IMAGE=mcr.microsoft.com/dotnet/aspnet:11.0@sha256:$digest" \
     "NGINX_BASE_IMAGE=nginx:1.28-alpine@sha256:$digest" \
     "POSTGRES_IMAGE=postgres:18@sha256:$digest" \
-    "MQTT_IMAGE=eclipse-mosquitto:2@sha256:$digest" > "$images"
+    "MQTT_IMAGE=eclipse-mosquitto:2@sha256:$digest" \
+    "SQUID_IMAGE=ubuntu/squid:6.6-24.04_beta@sha256:$digest" > "$images"
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
     -keyout "$key" -out "$cert" -subj '/CN=mqtt' \
@@ -178,6 +179,23 @@ cp "$images" "$config/bad-digest.env"
 sed -i 's/sha256:[a-f0-9]*/sha256:bad/' "$config/bad-digest.env"
 chmod 600 "$config/bad-digest.env"
 run_with_replacement "malformed image digest" --images-file "$config/bad-digest.env"
+
+grep -v '^SQUID_IMAGE=' "$images" > "$config/missing-proxy-image.env"
+chmod 600 "$config/missing-proxy-image.env"
+run_with_replacement "missing proxy image" --images-file "$config/missing-proxy-image.env"
+sed 's#ubuntu/squid:6.6-24.04_beta@#example.invalid/squid:6.6-24.04_beta@#' "$images" > "$config/untrusted-proxy.env"
+chmod 600 "$config/untrusted-proxy.env"
+run_with_replacement "untrusted proxy image" --images-file "$config/untrusted-proxy.env"
+
+for domain in 'https://tenant.example.invalid' 'tenant.example.invalid:443' 'tenant.example.invalid/path' \
+    'tenant.example.invalid.' '*.example.invalid' '127.0.0.1' 'tenant..invalid' '-tenant.invalid' \
+    'tenant.invalid#comment' 'TENANT.example.invalid' 'localhost'; do
+    invalid_settings="$config/invalid-domain.env"
+    sed "s|^Auth0__Domain=.*|Auth0__Domain=$domain|; s|^Security__Authority=.*|Security__Authority=https://$domain/|; s|^Auth0__ManagementAudience=.*|Auth0__ManagementAudience=https://$domain/api/v2/|" \
+        "$settings" > "$invalid_settings"
+    chmod 600 "$invalid_settings"
+    run_with_replacement "invalid proxy destination: $domain" --settings-file "$invalid_settings"
+done
 
 run_with_replacement "tracked repository input" --settings-file "$root/deploy/kubernetes/settings.env.example"
 

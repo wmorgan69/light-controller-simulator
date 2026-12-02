@@ -3,3 +3,6 @@ kind: Kustomization
 namespace: devices-local
 resources:
   - ../../../base/policies
+  - proxy-policies.yaml
+patches:
+  - path: auth0-egress-patch.yaml

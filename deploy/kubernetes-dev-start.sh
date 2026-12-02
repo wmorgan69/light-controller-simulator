@@ -7,8 +7,9 @@ if [[ $- == *x* ]]; then
 fi
 
 readonly script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-readonly repo_root="$(cd -- "$script_dir/.." && pwd -P)"
-readonly manifest_dir="$script_dir/kubernetes"
+readonly workspace_root="$(cd -- "$script_dir/.." && pwd -P)"
+repo_root="$workspace_root"
+manifest_dir="$repo_root/deploy/kubernetes"
 readonly expected_namespace="devices-local"
 readonly owner_value="devices-kubernetes"
 
@@ -17,6 +18,8 @@ secrets_file="" settings_file="" images_file=""
 mqtt_cert="" mqtt_key="" mqtt_ca="" browser_port="5082"
 docker_bin="${DOCKER_BIN:-docker}" kubectl_bin="${KUBECTL_BIN:-kubectl}"
 validate_inputs_only=false
+source_revision=""
+source_commit=""
 
 declare -A settings=() images=() secret_keys=() image_ids=() release_images=()
 
@@ -105,12 +108,12 @@ for input in "$kubeconfig" "$secrets_file" "$settings_file" "$images_file" "$mqt
     [[ -n "$input" ]] || fail "kubeconfig, secrets, settings, pinned images, and MQTT certificate/key/CA paths are required" 2
 done
 
-for tool in git python3 realpath stat openssl sha256sum awk; do
+for tool in git python3 realpath stat openssl sha256sum awk tar; do
     command -v "$tool" >/dev/null 2>&1 || fail "$tool is required"
 done
 
 is_repo_path() {
-    case "$1" in "$repo_root"|"$repo_root"/*) return 0 ;; *) return 1 ;; esac
+    case "$1" in "$workspace_root"|"$workspace_root"/*) return 0 ;; *) return 1 ;; esac
 }
 
 resolve_file() {
@@ -175,7 +178,7 @@ validate_data_file() {
             settings:Map__TileUrl|settings:Map__AttributionText|settings:Map__AttributionUrl)
                 settings["$key"]="$value"
                 ;;
-            images:NODE_BASE_IMAGE|images:DOTNET_SDK_BASE_IMAGE|images:ASPNET_BASE_IMAGE|images:NGINX_BASE_IMAGE|images:POSTGRES_IMAGE|images:MQTT_IMAGE)
+            images:NODE_BASE_IMAGE|images:DOTNET_SDK_BASE_IMAGE|images:ASPNET_BASE_IMAGE|images:NGINX_BASE_IMAGE|images:POSTGRES_IMAGE|images:MQTT_IMAGE|images:SQUID_IMAGE)
                 [[ -n "$value" ]] || fail "pinned image reference cannot be empty"
                 images["$key"]="$value"
                 ;;
@@ -234,6 +237,24 @@ if invalid:
 '; then
                 fail "Map__TileUrl must be an HTTPS tile URL containing {z}, {x}, and {y}, without credentials or a fragment"
             fi
+            if ! printf '%s' "${settings[Auth0__Domain]}" | python3 -c '
+import ipaddress, re, sys
+domain = sys.stdin.read()
+labels = domain.split(".")
+if len(domain) > 253 or len(labels) < 2 or not all(
+    re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+    for label in labels
+) or not re.search(r"[a-z]", labels[-1]):
+    raise SystemExit(1)
+try:
+    ipaddress.ip_address(domain)
+except ValueError:
+    pass
+else:
+    raise SystemExit(1)
+'; then
+                fail "Auth0__Domain must be a lowercase DNS hostname without a scheme, port, wildcard, or trailing dot"
+            fi
             [[ "${settings[Security__Authority]}" == "https://${settings[Auth0__Domain]}/" ]] ||
                 fail "Security__Authority must match the configured Auth0 domain"
             [[ "${settings[Auth0__ManagementAudience]}" == "https://${settings[Auth0__Domain]}/api/v2/" ]] ||
@@ -278,7 +299,7 @@ if invalid_url:
             fi
             ;;
         images)
-            for key in NODE_BASE_IMAGE DOTNET_SDK_BASE_IMAGE ASPNET_BASE_IMAGE NGINX_BASE_IMAGE POSTGRES_IMAGE MQTT_IMAGE; do
+            for key in NODE_BASE_IMAGE DOTNET_SDK_BASE_IMAGE ASPNET_BASE_IMAGE NGINX_BASE_IMAGE POSTGRES_IMAGE MQTT_IMAGE SQUID_IMAGE; do
                 [[ -n "${images[$key]+present}" ]] || fail "images file is missing a required key"
             done
             ;;
@@ -301,6 +322,7 @@ validate_pinned_image ASPNET_BASE_IMAGE 'mcr\.microsoft\.com/dotnet/aspnet:11\.0
 validate_pinned_image NGINX_BASE_IMAGE '(nginx:1\.28-alpine|docker\.io/library/nginx:1\.28-alpine)'
 validate_pinned_image POSTGRES_IMAGE '(postgres:18|docker\.io/library/postgres:18)'
 validate_pinned_image MQTT_IMAGE '(eclipse-mosquitto:2|docker\.io/library/eclipse-mosquitto:2)'
+validate_pinned_image SQUID_IMAGE '(ubuntu/squid:6\.6-24\.04_beta|docker\.io/ubuntu/squid:6\.6-24\.04_beta)'
 
 if ! python3 - "$browser_port" <<'PY'
 import socket
@@ -448,8 +470,8 @@ for pod in json.load(open(sys.argv[2], encoding="utf-8"))["items"]:
     init_mem=max((mem(c.get("resources",{}).get("requests",{}).get("memory","0")) for c in spec.get("initContainers",[])),default=0)
     used_cpu+=max(app_cpu,init_cpu)
     used_mem+=max(app_mem,init_mem)
-assert cpu(alloc["cpu"])-used_cpu >= 1300*1.15
-assert mem(alloc["memory"])-used_mem >= 1888*1024**2*1.15
+assert cpu(alloc["cpu"])-used_cpu >= 1350*1.15
+assert mem(alloc["memory"])-used_mem >= 2016*1024**2*1.15
 PY
     then
         fail "Kiri does not have requested resource headroom"
@@ -473,23 +495,296 @@ check_existing_ownership() {
     local pair kind name
     local resources=(
         "deployment postgres" "deployment mqtt" "deployment simulator-api" "deployment instrumentation-api"
-        "deployment accounts-api" "deployment gateway" "deployment nginx"
+        "deployment accounts-api" "deployment gateway" "deployment nginx" "deployment auth0-proxy"
         "service postgres" "service mqtt" "service simulator-api" "service instrumentation-api"
-        "service accounts-api" "service gateway" "service nginx"
+        "service accounts-api" "service gateway" "service nginx" "service auth0-proxy"
         "persistentvolumeclaim postgres-data" "persistentvolumeclaim mqtt-data" "persistentvolumeclaim gateway-keys"
         "configmap postgres-bootstrap" "configmap mqtt-config" "configmap devices-runtime" "configmap nginx-template"
-        "configmap devices-settings" "secret devices-secrets" "secret mqtt-broker-tls" "secret mqtt-ca"
+        "configmap devices-settings" "configmap auth0-proxy-config" "secret devices-secrets" "secret mqtt-broker-tls" "secret mqtt-ca"
         "networkpolicy default-deny" "networkpolicy allow-dns" "networkpolicy auth0-egress"
         "networkpolicy postgres-access" "networkpolicy mqtt-access" "networkpolicy control-ingress"
         "networkpolicy instrumentation-ingress" "networkpolicy accounts-ingress" "networkpolicy gateway-ingress"
         "networkpolicy nginx-ingress" "networkpolicy simulator-egress" "networkpolicy instrumentation-egress"
         "networkpolicy accounts-egress" "networkpolicy gateway-egress" "networkpolicy nginx-egress"
-        "networkpolicy schema-jobs-egress"
+        "networkpolicy schema-jobs-egress" "networkpolicy auth0-proxy-ingress" "networkpolicy auth0-proxy-egress"
     )
     for pair in "${resources[@]}"; do
         read -r kind name <<< "$pair"
         require_owned_or_absent "$kind" "$name"
     done
+    check_network_policies
+}
+
+check_network_policies() {
+    # NetworkPolicies are additive, including policies not created by this
+    # deployment. Reject extras instead of assuming default-deny wins.
+    kube_ns get networkpolicies -o json | python3 -c '
+import json, sys
+allowed = {
+    "default-deny", "allow-dns", "auth0-egress", "postgres-access", "mqtt-access",
+    "control-ingress", "instrumentation-ingress", "accounts-ingress", "gateway-ingress",
+    "nginx-ingress", "simulator-egress", "instrumentation-egress", "accounts-egress",
+    "gateway-egress", "nginx-egress", "schema-jobs-egress", "auth0-proxy-ingress",
+    "auth0-proxy-egress",
+}
+items = json.load(sys.stdin)["items"]
+if any(item["metadata"]["name"] not in allowed for item in items):
+    raise SystemExit(1)
+' || fail "unexpected NetworkPolicy in target namespace; refusing additive policy bypass"
+}
+
+verify_network_policies() {
+    local desired
+    desired="$(kube_ns create --dry-run=client -k "$(kubectl_path "$1")" -o json)" ||
+        fail "cannot render expected NetworkPolicies"
+    kube_ns get networkpolicies -o json | python3 -c '
+import json, sys
+text = sys.argv[1]
+decoder = json.JSONDecoder()
+objects = []
+while text.strip():
+    text = text.lstrip()
+    obj, end = decoder.raw_decode(text)
+    objects.extend(obj["items"] if obj.get("kind") == "List" else [obj])
+    text = text[end:]
+expected = {obj["metadata"]["name"]: obj["spec"] for obj in objects}
+actual = {obj["metadata"]["name"]: obj["spec"] for obj in json.load(sys.stdin)["items"]}
+if not expected or expected != actual:
+    raise SystemExit(1)
+' "$desired" || fail "live NetworkPolicies differ from the rendered policy specifications"
+}
+
+validate_egress_controls() {
+    local security_json applications_json
+    security_json="$(kube_ns create --dry-run=client -k "$(kubectl_path "$1/security")" -o json)" ||
+        fail "cannot render NetworkPolicies for egress validation"
+    applications_json="$(kube_ns create --dry-run=client -k "$(kubectl_path "$1/applications")" -o json)" ||
+        fail "cannot render applications for egress validation"
+    if ! python3 - "$security_json" "$applications_json" "${settings[Auth0__Domain]}" <<'PY'
+import json, re, sys
+
+def decode_objects(text):
+    decoder = json.JSONDecoder()
+    result = []
+    while text.strip():
+        text = text.lstrip()
+        item, end = decoder.raw_decode(text)
+        result.extend(item.get("items", []) if item.get("kind") == "List" else [item])
+        text = text[end:]
+    return result
+
+security = decode_objects(sys.argv[1])
+apps = decode_objects(sys.argv[2])
+domain = sys.argv[3]
+api_names = {"simulator-api", "instrumentation-api", "accounts-api", "gateway"}
+policies = {
+    item.get("metadata", {}).get("name"): item
+    for item in security if item.get("kind") == "NetworkPolicy"
+}
+expected_policy_names = {
+    "default-deny", "allow-dns", "auth0-egress", "postgres-access", "mqtt-access",
+    "control-ingress", "instrumentation-ingress", "accounts-ingress", "gateway-ingress",
+    "nginx-ingress", "simulator-egress", "instrumentation-egress", "accounts-egress",
+    "gateway-egress", "nginx-egress", "schema-jobs-egress", "auth0-proxy-ingress",
+    "auth0-proxy-egress",
+}
+if set(policies) != expected_policy_names:
+    raise SystemExit(1)
+
+if policies["default-deny"].get("spec") != {
+    "podSelector": {},
+    "policyTypes": ["Ingress", "Egress"],
+}:
+    raise SystemExit(1)
+if policies["allow-dns"].get("spec") != {
+    "podSelector": {},
+    "policyTypes": ["Egress"],
+    "egress": [{
+        "to": [{
+            "namespaceSelector": {
+                "matchLabels": {"kubernetes.io/metadata.name": "kube-system"},
+            },
+            "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+        }],
+        "ports": [
+            {"protocol": "UDP", "port": 53},
+            {"protocol": "TCP", "port": 53},
+        ],
+    }],
+}:
+    raise SystemExit(1)
+
+def pod(name):
+    return {"podSelector": {"matchLabels": {"app.kubernetes.io/name": name}}}
+
+def app_ingress(name, sources, port):
+    return {
+        "podSelector": {"matchLabels": {"app.kubernetes.io/name": name}},
+        "policyTypes": ["Ingress"],
+        "ingress": [{
+            "from": sources,
+            "ports": [{"protocol": "TCP", "port": port}],
+        }],
+    }
+
+expected_ingress_specs = {
+    "postgres-access": {
+        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "postgres"}},
+        "policyTypes": ["Ingress"],
+        "ingress": [{
+            "from": [{
+                "podSelector": {
+                    "matchExpressions": [{
+                        "key": "app.kubernetes.io/name",
+                        "operator": "In",
+                        "values": [
+                            "simulator-api", "instrumentation-api", "accounts-api", "gateway",
+                            "control-schema-initializer", "telemetry-schema-initializer",
+                        ],
+                    }],
+                },
+            }],
+            "ports": [{"protocol": "TCP", "port": 5432}],
+        }],
+    },
+    "mqtt-access": app_ingress("mqtt", [pod("simulator-api"), pod("instrumentation-api")], 8883),
+    "control-ingress": app_ingress("simulator-api", [pod("gateway"), pod("instrumentation-api")], 8080),
+    "instrumentation-ingress": app_ingress("instrumentation-api", [pod("gateway")], 8080),
+    "accounts-ingress": app_ingress("accounts-api", [pod("gateway"), pod("simulator-api")], 8080),
+    "gateway-ingress": app_ingress("gateway", [pod("nginx"), pod("accounts-api")], 8080),
+    "nginx-ingress": {
+        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "nginx"}},
+        "policyTypes": ["Ingress"],
+        "ingress": [{
+            "from": [{
+                "namespaceSelector": {
+                    "matchLabels": {"kubernetes.io/metadata.name": "kube-system"},
+                },
+            }],
+            "ports": [{"protocol": "TCP", "port": 5080}],
+        }],
+    },
+    "auth0-proxy-ingress": {
+        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "auth0-proxy"}},
+        "policyTypes": ["Ingress"],
+        "ingress": [{
+            "from": [{
+                "podSelector": {
+                    "matchExpressions": [{
+                        "key": "app.kubernetes.io/name",
+                        "operator": "In",
+                        "values": [
+                            "simulator-api", "instrumentation-api", "accounts-api", "gateway",
+                        ],
+                    }],
+                },
+            }],
+            "ports": [{"protocol": "TCP", "port": 3128}],
+        }],
+    },
+}
+for name, expected in expected_ingress_specs.items():
+    if policies[name].get("spec") != expected:
+        raise SystemExit(1)
+
+for name, policy in policies.items():
+    if name == "default-deny" or name in expected_ingress_specs:
+        continue
+    spec = policy.get("spec", {})
+    if spec.get("policyTypes") != ["Egress"] or spec.get("ingress"):
+        raise SystemExit(1)
+
+auth0 = policies.get("auth0-egress", {}).get("spec", {})
+proxy_egress = policies.get("auth0-proxy-egress", {}).get("spec", {})
+
+if not auth0 or "Egress" not in auth0.get("policyTypes", []):
+    raise SystemExit(1)
+if auth0.get("egress") != [{
+    "to": [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "auth0-proxy"}}}],
+    "ports": [{"protocol": "TCP", "port": 3128}],
+}]:
+    raise SystemExit(1)
+selector = auth0.get("podSelector", {}).get("matchExpressions", [])
+if len(selector) != 1 or selector[0].get("key") != "app.kubernetes.io/name":
+    raise SystemExit(1)
+if selector[0].get("operator") != "In" or set(selector[0].get("values", [])) != api_names:
+    raise SystemExit(1)
+
+expected_proxy_egress = [{
+    "to": [{
+        "ipBlock": {
+            "cidr": "0.0.0.0/0",
+            "except": [
+                "10.0.0.0/8",
+                "172.16.0.0/12",
+                "192.168.0.0/16",
+                "100.64.0.0/10",
+                "127.0.0.0/8",
+                "169.254.0.0/16",
+            ],
+        },
+    }],
+    "ports": [{"protocol": "TCP", "port": 443}],
+}]
+if proxy_egress.get("egress") != expected_proxy_egress:
+    raise SystemExit(1)
+if proxy_egress.get("podSelector") != {"matchLabels": {"app.kubernetes.io/name": "auth0-proxy"}}:
+    raise SystemExit(1)
+if proxy_egress.get("policyTypes") != ["Egress"]:
+    raise SystemExit(1)
+
+for name, policy in policies.items():
+    spec = policy.get("spec", {})
+    for rule in spec.get("egress", []):
+        destinations = rule.get("to", [])
+        if not destinations:
+            raise SystemExit(1)
+        for destination in destinations:
+            if "ipBlock" in destination and name != "auth0-proxy-egress":
+                raise SystemExit(1)
+
+objects = {
+    (item.get("kind"), item.get("metadata", {}).get("name")): item
+    for item in apps
+}
+config_map = objects.get(("ConfigMap", "auth0-proxy-config"), {})
+squid_config = config_map.get("data", {}).get("squid.conf", "")
+expected_squid = [
+    "http_port 3128",
+    "acl connect_method method CONNECT",
+    "acl https_port port 443",
+    f"acl auth0_host dstdom_regex -n -i ^{re.escape(domain)}$",
+    "http_access allow connect_method https_port auth0_host",
+    "http_access deny all",
+    "cache deny all",
+    "access_log none",
+    "cache_log stdio:/dev/stderr",
+    "pid_filename /tmp/squid.pid",
+    "coredump_dir /tmp",
+    "visible_hostname auth0-proxy",
+    "max_filedescriptors 1024",
+]
+actual_squid = [line.strip() for line in squid_config.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+if actual_squid != expected_squid:
+    raise SystemExit(1)
+
+expected_no_proxy = (
+    "localhost,127.0.0.1,::1,simulator-api,instrumentation-api,accounts-api,"
+    "gateway,postgres,mqtt,auth0-proxy,.svc,.svc.cluster.local"
+)
+for name in api_names:
+    deployment = objects.get(("Deployment", name), {})
+    containers = deployment.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])
+    matches = [container for container in containers if container.get("name") == name]
+    if len(matches) != 1:
+        raise SystemExit(1)
+    env = {item.get("name"): item.get("value") for item in matches[0].get("env", [])}
+    if env.get("HTTPS_PROXY") != "http://auth0-proxy:3128" or env.get("NO_PROXY") != expected_no_proxy:
+        raise SystemExit(1)
+PY
+        then
+            fail "rendered Auth0 egress controls do not satisfy the required proxy restrictions"
+        fi
 }
 
 ensure_namespace() {
@@ -576,6 +871,7 @@ canonical_repo() {
         nginx:*|docker.io/library/nginx:*) printf docker.io/library/nginx ;;
         postgres:*|docker.io/library/postgres:*) printf docker.io/library/postgres ;;
         eclipse-mosquitto:*|docker.io/library/eclipse-mosquitto:*) printf docker.io/library/eclipse-mosquitto ;;
+        ubuntu/squid:*|docker.io/ubuntu/squid:*) printf docker.io/ubuntu/squid ;;
         mcr.microsoft.com/*@*)
             local tagged="${1%%@*}"
             printf '%s' "${tagged%:*}"
@@ -598,6 +894,8 @@ expected = sys.argv[1]
 accepted = {expected}
 if expected.startswith("docker.io/library/"):
     accepted.add(expected.removeprefix("docker.io/library/"))
+if expected.startswith("docker.io/ubuntu/"):
+    accepted.add(expected.removeprefix("docker.io/"))
 assert accepted.intersection(json.load(sys.stdin) or [])
 ' "$expected" || fail "downloaded $key image does not match its required digest"
 }
@@ -642,13 +940,13 @@ ensure_new_release_tag() {
 build_and_import() {
     local revision target ref id docker_root dockerfile
     local -a targets=(simulator instrumentation accounts gateway proxy)
-    revision="$(git -C "$repo_root" rev-parse --short=12 HEAD)" || fail "cannot identify the source revision"
+    revision="$source_revision"
     release="r${revision}-$(date -u +%s)-$(openssl rand -hex 4)"
     [[ "$release" =~ ^[a-z0-9-]{1,34}$ ]] || fail "invalid generated release tag"
-    for key in NODE_BASE_IMAGE DOTNET_SDK_BASE_IMAGE ASPNET_BASE_IMAGE NGINX_BASE_IMAGE POSTGRES_IMAGE MQTT_IMAGE; do
+    for key in NODE_BASE_IMAGE DOTNET_SDK_BASE_IMAGE ASPNET_BASE_IMAGE NGINX_BASE_IMAGE POSTGRES_IMAGE MQTT_IMAGE SQUID_IMAGE; do
         pull_pinned "$key"
     done
-    for pair in "POSTGRES_IMAGE:postgres" "MQTT_IMAGE:mqtt"; do
+    for pair in "POSTGRES_IMAGE:postgres" "MQTT_IMAGE:mqtt" "SQUID_IMAGE:auth0-proxy"; do
         key="${pair%%:*}"; target="${pair#*:}"
         id="$(docker_build image inspect --format '{{.Id}}' "${images[$key]}")" ||
             fail "cannot inspect source dependency image"
@@ -686,7 +984,8 @@ render_overlay() {
     cp -R -- "$manifest_dir/." "$root/"
     python3 - "$root" "$release" "${release_images[POSTGRES_IMAGE]}" "${release_images[MQTT_IMAGE]}" \
         "${release_images[simulator]}" "${release_images[instrumentation]}" "${release_images[accounts]}" \
-        "${release_images[gateway]}" "${release_images[proxy]}" <<'PY'
+        "${release_images[gateway]}" "${release_images[proxy]}" "${release_images[SQUID_IMAGE]}" \
+        "${settings[Auth0__Domain]}" <<'PY'
 from pathlib import Path
 import re, sys
 root=Path(sys.argv[1]); release=sys.argv[2]
@@ -698,10 +997,14 @@ images={
  "devices-k8s/accounts:placeholder":sys.argv[7],
  "devices-k8s/gateway:placeholder":sys.argv[8],
  "devices-k8s/proxy:placeholder":sys.argv[9],
+ "devices-k8s/auth0-proxy:placeholder":sys.argv[10],
 }
-for path in root.rglob("*.yaml"):
+domain=sys.argv[11]
+for path in list(root.rglob("*.yaml")) + [root / "overlays/kiri/applications/squid.conf"]:
     text=path.read_text(encoding="utf-8")
     for old,new in images.items(): text=text.replace(old,new)
+    text=text.replace("AUTH0_DOMAIN_REGEX_PLACEHOLDER", re.escape(domain))
+    text=text.replace("AUTH0_DOMAIN_PLACEHOLDER", domain)
     if path.name=="schema-jobs.yaml":
         text=re.sub(r"(?m)^  name: (control|telemetry)-schema-initializer$",
                     rf"  name: \1-schema-initializer-{release}",text)
@@ -745,6 +1048,26 @@ cleanup() {
 }
 trap cleanup EXIT
 
+snapshot_source() {
+    local changes source_dir
+    changes="$(git -C "$workspace_root" status --porcelain --untracked-files=all)" ||
+        fail "cannot inspect the source worktree"
+    [[ -z "$changes" ]] ||
+        fail "source worktree has uncommitted or untracked changes; commit or discard them before deployment"
+    source_commit="$(git -C "$workspace_root" rev-parse --verify HEAD)" ||
+        fail "cannot identify the committed source revision"
+    [[ "$source_commit" =~ ^[0-9a-f]{40,64}$ ]] ||
+        fail "Git returned an invalid source commit identifier"
+    source_revision="${source_commit:0:12}"
+    source_dir="$temporary_dir/source"
+    mkdir -m 700 -- "$source_dir"
+    git -C "$workspace_root" archive --format=tar "$source_commit" | tar -xf - -C "$source_dir" ||
+        fail "cannot create the committed source snapshot"
+    repo_root="$source_dir"
+    manifest_dir="$repo_root/deploy/kubernetes"
+}
+
+snapshot_source
 verify_cluster
 verify_capacity
 if verify_namespace; then check_existing_ownership; fi
@@ -765,33 +1088,36 @@ kube --namespace default apply --dry-run=server \
 
 build_and_import
 render_overlay
+rendered="$temporary_dir/kubernetes/overlays/kiri"
+validate_egress_controls "$rendered"
 
 # Recheck ownership just before namespaced changes. The default deny policy is
 # installed before any workload starts; the Kiri CNI was separately verified.
 if verify_namespace; then check_existing_ownership; fi
 ensure_namespace
+check_network_policies
 
 for resource in \
     "deployment postgres" "deployment mqtt" "deployment simulator-api" "deployment instrumentation-api" \
-    "deployment accounts-api" "deployment gateway" "deployment nginx" \
+    "deployment accounts-api" "deployment gateway" "deployment nginx" "deployment auth0-proxy" \
     "service postgres" "service mqtt" "service simulator-api" "service instrumentation-api" \
-    "service accounts-api" "service gateway" "service nginx" \
+    "service accounts-api" "service gateway" "service nginx" "service auth0-proxy" \
     "persistentvolumeclaim postgres-data" "persistentvolumeclaim mqtt-data" "persistentvolumeclaim gateway-keys" \
-    "configmap postgres-bootstrap" "configmap mqtt-config" "configmap devices-runtime" "configmap nginx-template" \
+    "configmap postgres-bootstrap" "configmap mqtt-config" "configmap devices-runtime" "configmap nginx-template" "configmap auth0-proxy-config" \
     "networkpolicy default-deny" "networkpolicy allow-dns" "networkpolicy auth0-egress" \
     "networkpolicy postgres-access" "networkpolicy mqtt-access" "networkpolicy control-ingress" \
     "networkpolicy instrumentation-ingress" "networkpolicy accounts-ingress" "networkpolicy gateway-ingress" \
     "networkpolicy nginx-ingress" "networkpolicy simulator-egress" "networkpolicy instrumentation-egress" \
     "networkpolicy accounts-egress" "networkpolicy gateway-egress" "networkpolicy nginx-egress" \
-    "networkpolicy schema-jobs-egress"; do
+    "networkpolicy schema-jobs-egress" "networkpolicy auth0-proxy-ingress" "networkpolicy auth0-proxy-egress"; do
     read -r kind name <<< "$resource"
     require_owned_or_absent "$kind" "$name"
 done
 ensure_credentials
 
-rendered="$temporary_dir/kubernetes/overlays/kiri"
 kube_ns apply -k "$(kubectl_path "$rendered/security")" >/dev/null ||
     fail "NetworkPolicy manifests could not be applied"
+verify_network_policies "$rendered/security"
 kube_ns apply -k "$(kubectl_path "$rendered/database")" >/dev/null ||
     fail "PostgreSQL or MQTT manifests could not be applied"
 rollout postgres 300s
@@ -812,6 +1138,8 @@ for job in "control-schema-initializer-$release" "telemetry-schema-initializer-$
 done
 kube_ns apply -k "$(kubectl_path "$rendered/applications")" >/dev/null ||
     fail "application manifests could not be applied"
+rollout auth0-proxy 180s
+verify_running_image auth0-proxy "${release_images[SQUID_IMAGE]}"
 rollout simulator-api 300s
 rollout instrumentation-api 300s
 rollout accounts-api 300s

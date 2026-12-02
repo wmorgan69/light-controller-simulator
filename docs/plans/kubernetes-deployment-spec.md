@@ -102,7 +102,11 @@ flowchart TD
   Gateway --> Keys[("Persistent gateway keys")]
   Database --> Data[("Persistent database storage")]
   Broker --> Retained[("Persistent broker storage")]
-  Gateway <-->|OIDC| Auth0("External Auth0 development tenant")
+  Gateway -->|HTTPS CONNECT| Auth0Proxy("Auth0 egress proxy")
+  Control -->|HTTPS CONNECT| Auth0Proxy
+  Instrumentation -->|HTTPS CONNECT| Auth0Proxy
+  Accounts -->|HTTPS CONNECT| Auth0Proxy
+  Auth0Proxy -->|TCP 443| Auth0("External Auth0 development tenant")
   classDef default fill:#1E293B,stroke:#60A5FA,color:#F8FAFC;
 ```
 
@@ -219,13 +223,17 @@ of terminating another process.
   account token mounting. Define and test NetworkPolicies on the chosen Kiri
   configuration, including DNS, required Auth0 egress and internal calls; do not
   claim isolation merely because policy resources were accepted by the API.
-- The current `auth0-egress` standard NetworkPolicy permits application pods
-  TCP port 443 to any IPv4 destination because standard NetworkPolicy cannot
-  match the configurable Auth0 hostname. This is not a hostname allowlist:
-  compromised pods could make other HTTPS connections. Treat this as a local
-  development residual risk, not protection for untrusted workloads. A shared
-  or untrusted cluster requires a hostname-aware egress gateway/proxy with
-  explicit destination allowlists and separate validation.
+- The Kiri overlay routes API HTTPS through a non-root Squid CONNECT proxy.
+  The proxy permits only port 443 and the exact configured `Auth0__Domain`;
+  applications have no direct external TCP/443 policy, and internal service
+  names bypass the proxy. The proxy's IPv4 policy excludes common private,
+  loopback, link-local and carrier-grade NAT ranges. The proxy image is
+  allow-listed, digest-pinned, imported and verified with other dependencies.
+  Squid checks the CONNECT hostname, not tunnelled TLS SNI or HTTP, and DNS
+  remains separately allowed. Shared destination IPs, other cluster ranges,
+  CNI/node behavior and privileged operators remain limitations. Live Kiri
+  enforcement and authenticated Auth0 acceptance of this new path are pending;
+  this is not protection for untrusted shared clusters.
 - Define workload security contexts: non-root execution where supported, no
   privilege escalation, dropped Linux capabilities and runtime-default seccomp.
   Prefer read-only root filesystems with explicit writable mounts. Do not use
@@ -311,7 +319,9 @@ Adding these files must not change Compose behavior. Specifically:
    verify initializer failure prevents dependent startup and incompatible schemas
    are not reset. Exercise documented backup/restore on disposable data.
 7. Verify only the intended proxy is forwarded and effective network policy allows
-   required traffic while denying prohibited cross-workload access.
+   required traffic while denying prohibited cross-workload access. Verify API
+   pods cannot reach external TCP/443 directly, the Auth0 proxy accepts the
+   configured hostname only, and internal services bypass it.
 8. With an existing Compose stack, verify its files, credentials, data and current
    contexts are unchanged. Where resources permit, exercise both isolated stacks
    concurrently and confirm no port, MQTT or database cross-talk.

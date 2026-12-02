@@ -24,6 +24,8 @@ assert not (KUBE / "deploy.sh").exists()
 
 documents = []
 for path in list((KUBE / "base").rglob("*.yaml")) + list((KUBE / "overlays").rglob("*.yaml")):
+    if path.name in {"proxy-env.yaml", "auth0-egress-patch.yaml"}:
+        continue  # Strategic merge patches are not standalone deployments.
     for doc in yaml.safe_load_all(path.read_text(encoding="utf-8")):
         if isinstance(doc, dict) and doc.get("apiVersion") != "kustomize.config.k8s.io/v1beta1":
             documents.append(doc)
@@ -76,6 +78,7 @@ required_policies = {
     "control-ingress", "instrumentation-ingress", "accounts-ingress", "gateway-ingress",
     "nginx-ingress", "simulator-egress", "instrumentation-egress", "accounts-egress",
     "gateway-egress", "nginx-egress", "schema-jobs-egress",
+    "auth0-proxy-ingress", "auth0-proxy-egress",
 }
 assert required_policies.issubset(policies)
 deny = policies["default-deny"]["spec"]
@@ -84,6 +87,42 @@ assert set(deny["policyTypes"]) == {"Ingress", "Egress"}
 for policy in policies.values():
     labels = policy["metadata"]["labels"]
     assert labels["app.kubernetes.io/managed-by"] == "devices-kubernetes"
+
+app_names = {"simulator-api", "instrumentation-api", "accounts-api", "gateway"}
+auth0_egress = yaml.safe_load(
+    (KUBE / "overlays/kiri/security/auth0-egress-patch.yaml").read_text()
+)["spec"]["egress"]
+assert auth0_egress == [{
+    "to": [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "auth0-proxy"}}}],
+    "ports": [{"protocol": "TCP", "port": 3128}],
+}]
+for name in ("simulator-egress", "instrumentation-egress", "accounts-egress", "gateway-egress", "allow-dns"):
+    for rule in policies[name]["spec"]["egress"]:
+        assert all("ipBlock" not in peer for peer in rule["to"])
+        assert all(port["port"] != 443 for port in rule["ports"])
+proxy_egress = policies["auth0-proxy-egress"]["spec"]
+assert proxy_egress["podSelector"]["matchLabels"]["app.kubernetes.io/name"] == "auth0-proxy"
+assert proxy_egress["egress"] == [{
+    "to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": [
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+        "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+    ]}}],
+    "ports": [{"protocol": "TCP", "port": 443}],
+}]
+proxy_ingress = policies["auth0-proxy-ingress"]["spec"]["ingress"][0]
+assert set(proxy_ingress["from"][0]["podSelector"]["matchExpressions"][0]["values"]) == app_names
+assert proxy_ingress["ports"] == [{"protocol": "TCP", "port": 3128}]
+patches = list(yaml.safe_load_all((KUBE / "overlays/kiri/applications/proxy-env.yaml").read_text()))
+assert {patch["metadata"]["name"] for patch in patches} == app_names
+for patch in patches:
+    env = {item["name"]: item["value"] for item in patch["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env["HTTPS_PROXY"] == "http://auth0-proxy:3128"
+    assert app_names.issubset(set(env["NO_PROXY"].split(",")))
+    assert {".svc", ".svc.cluster.local", "localhost", "postgres", "mqtt"}.issubset(set(env["NO_PROXY"].split(",")))
+config = (KUBE / "overlays/kiri/applications/squid.conf").read_text()
+assert "acl auth0_host dstdom_regex -n -i ^AUTH0_DOMAIN_REGEX_PLACEHOLDER$" in config
+assert "http_access allow connect_method https_port auth0_host\nhttp_access deny all" in config
+assert "acl https_port port 443" in config
 
 base_documents = []
 for path in (KUBE / "base").rglob("*.yaml"):
