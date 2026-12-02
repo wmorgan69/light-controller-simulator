@@ -293,7 +293,8 @@ h1 { font-size: clamp(1.75rem, 5vw, 2.5rem); }
   .building-list-item, .building-more-panel { padding: .5rem; }
   .building-more-panel > .shell-panel { padding: .75rem; }
   .building-map-panel { display: block; }
-  .building-map-panel:not(.building-map-panel--expanded) > :not(.building-map-credit) { display: none; }
+  .building-map-panel:not(.building-map-panel--expanded) > :not(.building-map-footer) { display: none; }
+  .building-map-panel:not(.building-map-panel--expanded) .building-map-credit { display: none; }
   .building-map-panel:not(.building-map-panel--expanded) {
     width: 100%;
     padding: 0 .25rem;

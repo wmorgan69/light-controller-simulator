@@ -271,8 +271,6 @@ export function BuildingMap<T extends MapBuilding>({
         </details>
       </div>}
       {(privacy.visible || mapPhase === 'list-only') && <p>{text.mapQueuedRequests}</p>}
-      <p className="building-map-credit"><a href={config.value.attributionUrl}
-        target="_blank" rel="noopener noreferrer">{config.value.attributionText}</a></p>
       {mapPhase === 'list-only' && <p role="status">{text.listOnlyMode}</p>}
       {mapPhase === 'loading' && <p role="status">{text.mapLoading}</p>}
       {mapPhase === 'error' && <div role="alert">
@@ -280,14 +278,6 @@ export function BuildingMap<T extends MapBuilding>({
         <button type="button" onClick={retryMap}>{text.retryMap}</button>
       </div>}
       {privacy.storageFailed && <p role="alert">{text.mapPrivacyStorageFailed}</p>}
-      <div className="building-map-notice-actions">
-        <button type="button" aria-expanded={privacy.visible} onClick={togglePrivacy}>
-          {privacy.visible ? text.dismissMapPrivacy : text.mapPrivacyButton}
-        </button>
-        <button ref={mapOptionsRef} type="button" onClick={mapPhase === 'list-only' ? loadMap : continueListOnly}>
-          {mapPhase === 'list-only' ? text.loadMap : text.listOnly}
-        </button>
-      </div>
     </aside>}
     <div className="building-list-panel">
       <h2>{text.listHeading}</h2>
@@ -336,9 +326,19 @@ export function BuildingMap<T extends MapBuilding>({
         {(mapPhase === 'loading' || mapPhase === 'ready') &&
           <div className="building-map-viewport" ref={containerRef} role="img" aria-label={text.mapDescription}
             aria-describedby="building-map-hint" />}
-        {(mapPhase === 'loading' || mapPhase === 'ready') &&
-          <p className="building-map-credit"><a href={config.value.attributionUrl}
-            target="_blank" rel="noopener noreferrer">{config.value.attributionText}</a></p>}
+        <div className="building-map-footer">
+          <div className="building-map-controls">
+            <button type="button" aria-expanded={privacy.visible} onClick={togglePrivacy}>
+              {privacy.visible ? text.dismissMapPrivacy : text.mapPrivacyButton}
+            </button>
+            <button ref={mapOptionsRef} type="button" onClick={mapPhase === 'list-only' ? loadMap : continueListOnly}>
+              {mapPhase === 'list-only' ? text.loadMap : text.listOnly}
+            </button>
+          </div>
+          {(mapPhase === 'loading' || mapPhase === 'ready') &&
+            <p className="building-map-credit"><a href={config.value.attributionUrl}
+              target="_blank" rel="noopener noreferrer">{config.value.attributionText}</a></p>}
+        </div>
       </>}
     </section>
   </section>;

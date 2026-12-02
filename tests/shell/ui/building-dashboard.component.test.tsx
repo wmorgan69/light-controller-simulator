@@ -902,7 +902,7 @@ it('automatically loads the configured map and keeps its privacy notice and attr
   expect(within(notice).getByText(/provider receives your IP address and approximate viewed area/).closest('details')).toBeNull();
   expect(within(notice).getAllByText(/queued tile requests may still start or finish/)
     .some(element => element.closest('details') === null)).toBe(true);
-  expect(within(notice).getByRole('button', { name: 'Continue with list only' })).toBeTruthy();
+  expect(within(notice).queryByRole('button', { name: 'Continue with list only' })).toBeNull();
   expect(notice.compareDocumentPosition(screen.getByRole('heading', { name: 'Authorized buildings' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   const details = screen.getByText('Map privacy details').closest('details');
   expect(details?.open).toBe(false);
@@ -910,9 +910,15 @@ it('automatically loads the configured map and keeps its privacy notice and attr
   expect(details?.open).toBe(true);
   expect(fetcher.mock.calls.every(([url]) => url === '/map/config')).toBe(true);
   await waitFor(() => expect(engine.create).toHaveBeenCalledOnce());
-  expect(within(notice).getByRole('link', { name: attribution.attributionText }).getAttribute('href'))
+  expect(within(notice).queryByRole('link', { name: attribution.attributionText })).toBeNull();
+  const mapPanel = screen.getByRole('region', { name: 'Building map' });
+  const mapFooter = mapPanel.querySelector<HTMLElement>('.building-map-footer');
+  expect(mapFooter).not.toBeNull();
+  expect(within(mapFooter!).getByRole('button', { name: 'Continue with list only' })).toBeTruthy();
+  expect(within(mapFooter!).getByRole('button', { name: /Dismiss|Map privacy/ })).toBeTruthy();
+  expect(within(mapFooter!).getByRole('link', { name: attribution.attributionText }).getAttribute('href'))
     .toBe(attribution.attributionUrl);
-  expect(screen.getAllByRole('link', { name: attribution.attributionText })).toHaveLength(2);
+  expect(screen.getAllByRole('link', { name: attribution.attributionText })).toHaveLength(1);
   expect(screen.queryByRole('link', { name: 'OpenStreetMap' })).toBeNull();
   expect(engine.create.mock.calls[0]?.[1]).toBe('https://tiles.example.test/{z}/{x}/{y}.png');
 });
@@ -1291,6 +1297,7 @@ it('applies current selection and filters after initialization without recreatin
 });
 
 it('supports explicit list-only choice and keeps selection and search synchronized', async () => {
+  injectShellStyles();
   window.innerWidth = 390;
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   vi.stubGlobal('fetch', vi.fn(async () => response(200, {
@@ -1309,13 +1316,24 @@ it('supports explicit list-only choice and keeps selection and search synchroniz
   await screen.findByText('tiles.example.test');
   await waitFor(() => expect(engine.update).toHaveBeenCalled());
   expect(screen.getByRole('button', { name: 'Hide map' }).getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByRole('link', { name: attribution.attributionText })).toBeTruthy();
+  const mapPanel = screen.getByRole('region', { name: 'Building map' });
+  fireEvent.click(screen.getByRole('button', { name: 'Hide map' }));
+  expect(mapPanel.classList.contains('building-map-panel--expanded')).toBe(false);
+  expect(shellStyles).toContain('.building-map-panel:not(.building-map-panel--expanded) > :not(.building-map-footer) { display: none; }');
+  expect(shellStyles).toContain('.building-map-panel:not(.building-map-panel--expanded) .building-map-credit { display: none; }');
+  expect(screen.getByRole('button', { name: 'Continue with list only' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Show map' }));
+  expect(screen.getByRole('link', { name: attribution.attributionText })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Continue with list only' }));
+  expect(screen.queryByRole('link', { name: attribution.attributionText })).toBeNull();
   expect(screen.getByText(/map is not loaded/i)).toBeTruthy();
   expect(engine.destroy).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole('button', { name: 'Show map' }));
   fireEvent.click(screen.getByRole('button', { name: 'Load map imagery' }));
   await waitFor(() => expect(engine.create).toHaveBeenCalledTimes(2));
   fireEvent.click(screen.getByRole('button', { name: 'Continue with list only' }));
+  expect(screen.queryByRole('link', { name: attribution.attributionText })).toBeNull();
   expect(screen.getByRole('button', { name: 'Select North Campus' }).getAttribute('aria-pressed')).toBe('true');
   expect(screen.getByText('Location not set')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Select South Annex' }));
@@ -1365,6 +1383,7 @@ it('reports map settings and renderer failures with retry while preserving the l
     renderBuildingActions={actions} />);
 
   expect((await screen.findByRole('alert')).textContent).toContain('Map settings could not be loaded');
+  expect(screen.queryByRole('link', { name: attribution.attributionText })).toBeNull();
   expect(screen.getByRole('button', { name: 'Select North Campus' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Hide map' }));
   const retrySettings = within(screen.getByRole('complementary', { name: 'Map privacy details' }))
@@ -1374,10 +1393,11 @@ it('reports map settings and renderer failures with retry while preserving the l
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('status')));
   await screen.findByText('tiles.example.test');
   expect((await screen.findByRole('alert')).textContent).toContain('list and its actions are still available');
+  expect(screen.queryByRole('link', { name: attribution.attributionText })).toBeNull();
   expect(screen.getByRole('button', { name: 'Select South Annex' })).toBeTruthy();
   const notice = screen.getByRole('complementary', { name: 'Map privacy details' });
   fireEvent.click(within(notice).getByRole('button', { name: 'Try loading the map again' }));
-  expect(document.activeElement).toBe(within(notice).getByRole('button', { name: 'Continue with list only' }));
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Continue with list only' }));
   await waitFor(() => expect(engine.create).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(engine.update).toHaveBeenCalled());
 });

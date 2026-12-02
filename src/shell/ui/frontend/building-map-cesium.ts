@@ -18,17 +18,21 @@ function buildingMarker(floorCount: number | undefined, selected: boolean): { im
   const window = selected ? '#fff' : '#174783';
   const rows = Array.from({ length: floors }, (_, index) => {
     const y = top + index * 9;
-    return `<g><path d="M6 ${y}H38" stroke="${window}" stroke-opacity=".6"/>
-      <rect x="12" y="${y + 2}" width="5" height="4" fill="${window}"/>
-      <rect x="27" y="${y + 2}" width="5" height="4" fill="${window}"/></g>`;
+    return `<g><path d="M6 ${y}H38" stroke="${window}" stroke-opacity=".45"/>
+      <rect x="12" y="${y + 2}" width="5" height="4" rx="1" fill="${window}"/>
+      <rect x="27" y="${y + 2}" width="5" height="4" rx="1" fill="${window}"/></g>`;
   }).join('');
   const unknown = floors ? '' : `<text x="22" y="${top + 17}" text-anchor="middle" fill="${window}"
     font-family="sans-serif" font-size="16">?</text>`;
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="56" height="${height}" viewBox="0 0 56 ${height}">
-    <path d="M22 ${base}L28 ${height - 1}L34 ${base}" fill="#174783"/>
-    <path d="M6 ${top}L18 ${top - 7}H50L38 ${top}Z" fill="${roof}" stroke="#174783" stroke-width="2"/>
-    <path d="M38 ${top}L50 ${top - 7}V${base - 7}L38 ${base}Z" fill="${side}" stroke="#174783" stroke-width="2"/>
-    <path d="M6 ${top}H38V${base}H6Z" fill="${front}" stroke="#174783" stroke-width="2"/>
+    <defs><radialGradient id="ground-shadow">
+      <stop offset="0" stop-color="#18324b" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#18324b" stop-opacity="0"/>
+    </radialGradient></defs>
+    <ellipse cx="28" cy="${height - 4}" rx="19" ry="4" fill="url(#ground-shadow)"/>
+    <path d="M6 ${top}L18 ${top - 7}H50L38 ${top}Z" fill="${roof}" stroke="#174783" stroke-width="1.5" stroke-linejoin="round"/>
+    <path d="M38 ${top}L50 ${top - 7}V${base - 7}L38 ${base}Z" fill="${side}" stroke="#174783" stroke-width="1.5" stroke-linejoin="round"/>
+    <path d="M6 ${top}H38V${base}H6Z" fill="${front}" stroke="#174783" stroke-width="1.5" stroke-linejoin="round"/>
     ${rows}${unknown}</svg>`;
   return { image: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`, height };
 }

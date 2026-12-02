@@ -126,6 +126,9 @@ it('draws one visible storey per active floor and keeps a lone unselected buildi
     const svg = new DOMParser().parseFromString(decodeURIComponent(marker.image.split(',')[1]), 'image/svg+xml');
     expect(svg.querySelector('parsererror')).toBeNull();
     expect(svg.querySelectorAll('g')).toHaveLength(floorCount);
+    expect(svg.querySelector('radialGradient#ground-shadow')).not.toBeNull();
+    expect(svg.querySelectorAll('path[stroke-linejoin="round"]')).toHaveLength(3);
+    expect(svg.querySelectorAll('rect[rx="1"]')).toHaveLength(floorCount * 2);
     expect(marker.width).toBeGreaterThanOrEqual(44);
     expect(marker.height).toBeGreaterThanOrEqual(44);
   }

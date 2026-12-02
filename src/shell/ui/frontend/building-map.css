@@ -2,9 +2,7 @@
 .building-list-panel, .building-map-panel, .building-map-notice { min-width: 0; background: white; border: 1px solid #d5deea; border-radius: .75rem; padding: 1rem; }
 .building-map-notice { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .building-map-notice p:first-child { margin-top: 0; }
-.building-map-notice-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .5rem; }
 .building-map-notice--compact { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; padding: 0; border: 0; background: transparent; }
-.building-map-notice--compact > p, .building-map-notice--compact .building-map-notice-actions { margin: 0; }
 .building-map-notice--compact > [role], .building-map-notice--compact > p:not(.building-map-credit) { flex-basis: 100%; }
 .building-map-notice summary { min-height: 44px; padding: .5rem 0; cursor: pointer; }
 .building-list-panel { grid-column: 2; grid-row: 2; }
@@ -27,7 +25,20 @@
 .building-map-viewport { margin-top: .5rem; }
 .building-map-viewport canvas { display: block; width: 100%; height: 100%; }
 .building-map-viewport .cesium-viewer, .building-map-viewport .cesium-widget { width: 100%; height: 100%; }
-.building-map-credit { margin: .5rem 0 0; overflow-wrap: anywhere; }
+.building-map-footer { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; margin-top: .5rem; }
+.building-map-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1rem; }
+.shell-main .building-map-controls button {
+  min-height: 44px;
+  padding: .25rem 0;
+  border: 0;
+  background: transparent;
+  color: #174783;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+.shell-main .building-map-controls button:hover { background: transparent; color: #1759b1; }
+.building-map-credit { margin: 0; overflow-wrap: anywhere; }
 .building-map-credit a { color: #174783; }
 @media (max-width: 760px) {
   .building-dashboard-layout { display: flex; flex-direction: column; }

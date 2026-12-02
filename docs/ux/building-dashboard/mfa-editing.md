@@ -41,7 +41,7 @@ If a same-tab fallback is introduced later, it will navigate away from the origi
 ## Layout and accessibility
 
 - Keep invitations between the dashboard introduction and the map/list workspace.
-- After map privacy dismissal, retain compact attribution and controls, not a mostly empty explanation card.
+- Place link-styled **Map privacy** and list-only/reload buttons beside the single provider-attribution link in the map footer. With map configuration loaded, keep those controls available in list-only, renderer-error and mobile-collapsed states; hide attribution whenever the map is not visible.
 - Align mixed icon links and buttons in wrapping action groups with consistent gaps and intended heights. Keep visible action labels, meaningful accessible names and at least 44 CSS-pixel targets.
 - Check desktop, 320px mobile and both sides of the 760px breakpoint. Preserve reading order and avoid page-level horizontal overflow.
 - Keep keyboard focus in an active dialog/window appropriately. On cancellation, restore focus to the initiating save or verification action; after successful verification, return focus to the preserved form and make the required explicit save clear.
