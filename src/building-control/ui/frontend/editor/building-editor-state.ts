@@ -9,7 +9,7 @@ import type {
 } from './BuildingEditor.types.js';
 import { t } from '../shared/localization.en.js';
 import { PendingEditorSaves } from './editor-pending-saves.js';
-import { responseDetail } from '../shared/mutation-access.js';
+import { MutationAccessDeniedError, responseDetail } from '../shared/mutation-access.js';
 import { materializeLegacyAccess } from '../shared/building-editor-access.js';
 
 type EditorState = BuildingEditorStateDto;
@@ -507,7 +507,8 @@ export class EditorSession {
         this.ensureCurrent(requestVersion);
       } catch (error) {
         if (!pending) throw error;
-        if (error instanceof EditorRequestError && error.status < 500 && error.status !== 408) {
+        if (error instanceof MutationAccessDeniedError ||
+            (error instanceof EditorRequestError && error.status < 500 && error.status !== 408)) {
           const key = pending.key;
           try { await this.withPendingLock(requestVersion, () => this.pendingSaves.remove(key)); }
           catch {
@@ -515,7 +516,7 @@ export class EditorSession {
             this.saveUncertain = true;
             this.uncertainRevision = pending.expectedRevision;
           }
-          if (error.status === 409) this.conflict = true;
+          if (error instanceof EditorRequestError && error.status === 409) this.conflict = true;
         } else {
           this.conflict = true;
           this.saveUncertain = true;

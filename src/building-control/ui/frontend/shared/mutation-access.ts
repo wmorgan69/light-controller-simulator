@@ -5,6 +5,13 @@ import { selectedBuildingId, signalBuildingUnavailable } from '../../../../share
 
 type AccessState = 'checking' | 'enabled' | 'viewOnly' | 'unavailable';
 
+export class MutationAccessDeniedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MutationAccessDeniedError';
+  }
+}
+
 export function createMutationAccess(fetcher: typeof fetch = fetch) {
   let state: AccessState = 'checking', editorAllowed = false, mfaRequired = false, version = 0;
   let pending: Promise<void> | null = null;
@@ -62,8 +69,8 @@ export function createMutationAccess(fetcher: typeof fetch = fetch) {
     },
     async request(url: string, options: RequestInit = {}, editor = false): Promise<Response> {
       const mutation = !['GET', 'HEAD', 'OPTIONS'].includes((options.method || 'GET').toUpperCase());
-      if (mutation && !(editor ? access.editorAllowed : access.allowed))
-        throw new Error(editor ? access.editorMessage : access.message);
+      if (mutation && !(editor ? access.editorAllowed && !access.mfaRequired : access.allowed))
+        throw new MutationAccessDeniedError(editor ? access.editorMessage : access.message);
       const requestHeaders = mutation ? new Headers(options.headers) : undefined;
       requestHeaders?.set('X-CSRF', '1');
       const requestOptions = requestHeaders ? { ...options, headers: requestHeaders } : options;
