@@ -274,7 +274,12 @@ it('returns from a failed direct editor load to the live viewer', async () => {
   render(<BuildingSiteBoundary currentSite="control">{() =>
     <App showLegacyAccountNavigation={false} />}</BuildingSiteBoundary>);
   const siteHeading = await screen.findByRole('heading', { name: 'Selected building', level: 1 });
-  fireEvent.click(await screen.findByRole('button', { name: 'Return to simulator' }));
+  expect(await screen.findByText(/Editor unavailable/)).toBeTruthy();
+  expect(fetcher.mock.calls.some(([url, options]) =>
+    url.includes('/building-editor') && (options?.method ?? 'GET') === 'GET')).toBe(true);
+  const returnToSimulator = await screen.findByRole('button', { name: 'Return to simulator' });
+  await waitFor(() => expect(returnToSimulator.matches(':disabled')).toBe(false));
+  fireEvent.click(returnToSimulator);
   await waitFor(() => {
     expect(screen.getByRole('main').querySelector('.canvas-panel')).not.toBeNull();
     expect(screen.getByRole('img', { name: /Interactive 3D view of the building/ })).toBeTruthy();

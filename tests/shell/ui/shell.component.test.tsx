@@ -156,7 +156,8 @@ it('shows both sites for an authorized building without global site permissions'
   render(<AccountBoundary>{account => <Dashboard account={account} />}</AccountBoundary>);
   expect((await screen.findByRole('button', { name: text.accountMenu })).textContent).toContain('Taylor');
   fireEvent.click(screen.getByRole('button', { name: text.accountMenu }));
-  expect(screen.getByRole('menuitem', { name: 'People and access' }).getAttribute('href')).toBe('/people');
+  await waitFor(() => expect(screen.getByRole('menuitem', { name: 'People and access' }).getAttribute('href'))
+    .toBe(`/people?buildingId=${buildingId}`));
   fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
   expect((await screen.findByRole('link', { name: 'Building Control' })).getAttribute('href'))
     .toBe(`/building-control/?buildingId=${buildingId}`);
