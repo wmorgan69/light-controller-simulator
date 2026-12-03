@@ -6,6 +6,12 @@ type GuardEntry = { state: GuardState; scope?: string };
 type GuardEvent = CustomEvent<{ states: GuardEntry[] }>;
 
 const guardEvent = 'devices:navigation-guard';
+const navigationRequestEvent = 'devices:navigation-request';
+interface NavigationRequest {
+  path: string;
+  mode: 'push' | 'replace';
+  result?: boolean;
+}
 export const navigationEvent = 'devices:navigation';
 const indexKey = 'devicesNavigationIndex';
 
@@ -80,6 +86,12 @@ export function navigate(path: string, mode: 'push' | 'replace' = 'push'): boole
   if (url.origin !== window.location.origin) throw new TypeError('Navigation must stay on the same origin.');
   const target = `${url.pathname}${url.search}${url.hash}`;
   if (target === `${window.location.pathname}${window.location.search}${window.location.hash}`) return true;
+  if (!installed) {
+    // Microsite bundles share DOM events, not the shell's module-local history index.
+    const detail: NavigationRequest = { path: target, mode };
+    window.dispatchEvent(new CustomEvent(navigationRequestEvent, { detail }));
+    if (detail.result !== undefined) return detail.result;
+  }
   if (!canNavigate()) return false;
   if (mode === 'push') {
     index++;
@@ -103,6 +115,12 @@ export function installNavigation(): () => void {
   index = historyIndex() ?? 0;
   currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   window.history.replaceState(historyState(index), '', currentUrl);
+  const requested = (event: Event) => {
+    if (!(event instanceof CustomEvent)) return;
+    const detail = event.detail as NavigationRequest | null;
+    if (!detail || typeof detail.path !== 'string' || (detail.mode !== 'push' && detail.mode !== 'replace')) return;
+    detail.result = navigate(detail.path, detail.mode);
+  };
   const click = (event: MouseEvent) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
         event.shiftKey || event.altKey || !(event.target instanceof Element)) return;
@@ -139,11 +157,13 @@ export function installNavigation(): () => void {
     emitNavigation();
   };
   document.addEventListener('click', click);
+  window.addEventListener(navigationRequestEvent, requested);
   window.addEventListener('popstate', pop, true);
   return () => {
     installed = false;
     restoringIndex = null;
     document.removeEventListener('click', click);
+    window.removeEventListener(navigationRequestEvent, requested);
     window.removeEventListener('popstate', pop, true);
   };
 }

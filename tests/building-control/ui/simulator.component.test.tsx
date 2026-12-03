@@ -98,6 +98,14 @@ it('keeps viewer reads available without an MFA prompt when editor access is una
   expect(fetcher.mock.calls.every(([url]) => !url.includes('/building-editor'))).toBe(true);
 });
 
+it.each([true, false])('renders the control workspace landmark appropriately when embedded=%s', embedded => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 503 })));
+  const view = render(<App embedded={embedded} showLegacyAccountNavigation={false} />);
+  expect(view.container.querySelectorAll('main')).toHaveLength(embedded ? 0 : 1);
+  if (embedded) expect(screen.getByRole('region', { name: 'Building Control' })).toBeTruthy();
+});
+
 it('opens a requested editor directly with a read-only load and no automatic reconciliation', async () => {
   window.history.replaceState({ example: true }, '', `/building-control/?buildingId=${buildingId}&editDesign=1&other=keep#section`);
   window.localStorage.clear();

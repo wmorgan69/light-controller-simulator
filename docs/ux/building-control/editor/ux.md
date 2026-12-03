@@ -23,6 +23,8 @@ The local editor is implemented; this guide distinguishes current behavior from 
 
 Choose **Edit design** on the selected dashboard building to open the floor-plan editor directly. There is no intermediate **Open building editor** confirmation. The separate **Building Control** action opens the live viewer, without an editor header action or a proactive MFA warning. In Compose, both destinations use the gateway and selected building; editor or owner authorization is required to load and change a design locally.
 
+The dashboard's **Create building and open editor** action also opens the editor directly after creation. Both dashboard entry paths carry `returnTo=dashboard`; **Exit editor** returns to the dashboard with that building selected. A direct editor URL without that marker returns to Building Control instead.
+
 Loading an authorized read-only saved design does not require MFA, reconcile pending saves or advance a revision. Loading failure has retry and return controls. An explicit save, activation, cleanup retry or recovery mutation still requires server-authorized MFA. Valid login MFA is reused; missing proof initiates hosted verification from the protected interaction, preserves the same-account draft, automatically refreshes access and returns for review and another explicit action. Verification never replays a mutation. Multiple editors can work concurrently.
 
 Building dimensions and floor selection, an SVG floor plan and icon tool selector, and an item list and properties forms share the current in-memory design. The plan is illustrative and does not change the live building. The simulator header shows a brief building status, with saved and running revisions, activation and cleanup counts in expandable details, including when the editor is closed.
@@ -32,11 +34,11 @@ Building dimensions and floor selection, an SVG floor plan and icon tool selecto
 | Task | Current interaction |
 |---|---|
 | Change floors and dimensions | Apply the building form; reducing floors requests confirmation with affected item counts. |
-| Add a room | Use the room tool or the add-room form; a sensor and stable IDs are created. |
+| Add a room | Use the room tool or the add-room form; stable IDs and a sensor at the room centre (snapped to the 0.5 m grid) are created. |
 | Start a building | Choose **Start blank** for one empty floor or **Start with default building** for the original four floors. Confirm replacement; the saved building is unchanged until saved. |
 | Add a door or light | Use the plan tool with a selected room, or add from the selected room's properties and adjust position. |
 | Add a walkway or stairs | Use a plan tool, or add at the origin from the item panel and edit properties. Stairs start on the lower floor and connect to the next floor. |
-| Select, move or resize | Drag an existing item in select or move mode, or select it and use its properties; the move tool also places a selected item. Resize rooms with properties. |
+| Select, move or resize | Drag an existing item in select or move mode, or select it and use its properties; the move tool also places a selected item. Drag a selected room's bottom-right handle to resize, or click, tap, or activate the handle with Enter or Space to focus its width in Properties. |
 | Connect devices | Use sensor or light properties to connect to the floor controller or leave it disconnected. The plan displays logical connections, not physical cable routes. |
 | Delete an item | Select a room, door, light, walkway or stairs and use **Delete selected item** beside the plan. Confirm removal; room removal includes its dependent devices. Sensors and controllers are required by the current model. |
 | Inspect the plan | Zoom in or out, pan when zoomed and use **Fit all** to return to the whole plan. Room labels are clipped to their rooms; full names remain in the item list and selection. |
@@ -44,7 +46,7 @@ Building dimensions and floor selection, an SVG floor plan and icon tool selecto
 
 The default four-floor building is 10 × 8 m; **Start blank** creates a 20 × 20 m building. Existing designs retain their saved dimensions. The plan and 3D view use the same geometry when they show the same design; local edits do not affect the running view until activated. The plan includes extra space around the footprint for exterior access. Grid, bounds, names, wiring and save validation are detailed in [building design and validation](../../../plans/building-editor-spec.md#building-design-and-validation). Invalid intermediate changes remain in the open editor until corrected or discarded. Existing generated access is represented as editable objects. The baseline seed approximates the original room layout; access objects do not guarantee routes from interior doors.
 
-Starting over discards unapplied form values, but the design replacement can be undone. Replacement objects receive new IDs; saving replaces the previous devices and queues controller cleanup. Doors are rectangles aligned with room walls, and controllers are boxes. The selected item and delete action appear above the plan, while **Items and connections** is right of the plan on desktop and below it on narrow screens.
+Starting over discards unapplied form values, but the design replacement can be undone. Replacement objects receive new IDs; saving replaces the previous devices and queues controller cleanup. Doors are rectangles aligned with room walls, and controllers are boxes. The selected item, **Clear selection** and delete actions appear above the plan, while **Items and connections** is right of the plan on desktop and below it on narrow screens. Choose **Select**, then **Clear selection** to remove a resize handle that overlaps another item, then select that item on the plan; the item list is also always available. Clearing selection confirms before discarding unapplied properties.
 
 ## Save and exit
 
@@ -78,18 +80,20 @@ flowchart TD
     Activate -->|success| Active("Running design updated")
     Activate -->|failure| Failed("Saved; activation failed")
     Failed -->|retry in editor or restart| Activate
-    Edit -->|confirmed exit| Leave("Leave editor")
-    Active --> Leave
+    Edit -->|confirmed exit| Leave("Return to launch destination")
+    Active -->|exit editor| Leave
+    Leave -->|dashboard launch| Dashboard("Dashboard; building remains selected")
+    Leave -->|direct editor URL| Viewer("Building Control")
     classDef default fill:#1E293B,stroke:#60A5FA,color:#F8FAFC;
 ```
 
 Save reports validation or persistence errors and keeps the editor open. A successful save updates the persisted design but may still report failed activation; the UI identifies saved and running revisions in expandable details and offers activation retry. Restart restores the active design and retries a different saved revision. There is no periodic activation retry. Pending or failed cleanup is highlighted in the brief status; expandable details show pending, failed, completed or cancelled counts in the editor, and pending, failed and completed counts in the header. Failed cleanup is retried in the background when MQTT is connected, with an editor retry control.
 
-**Exit editor** confirms before discarding unsaved changes, including unapplied form values. If a save's outcome is uncertain, the confirmation warns that it may have completed. Other actions that replace unapplied form changes request their own confirmation. Unsaved changes do not survive exit or reload. The editor keeps only the attempted revision in browser storage; opening a read-only snapshot does not fence it. Uncertain-save recovery remains a separate explicit, MFA-protected operation before another save; storage limitations are described in [failure and recovery](../../../technical/building-editor.md#failure-and-recovery).
+**Exit editor** confirms before discarding unsaved changes, including unapplied form values. Dashboard **Edit design** links, including entry after creating a building, return to the dashboard with that building selected. A direct editor URL without the dashboard return marker still exits to Building Control. If a save's outcome is uncertain, the confirmation warns that it may have completed. Other actions that replace unapplied form changes request their own confirmation. Unsaved changes do not survive exit or reload. The editor keeps only the attempted revision in browser storage; opening a read-only snapshot does not fence it. Uncertain-save recovery remains a separate explicit, MFA-protected operation before another save; storage limitations are described in [failure and recovery](../../../technical/building-editor.md#failure-and-recovery).
 
 ## Feedback and accessibility
 
-Activating **Edit design** moves focus to the editor heading. Exiting restores the live workspace and moves focus to its building heading, rather than a removed viewer edit button. The editor uses labelled controls, headings, an item list, forms and text status in addition to the visual plan. The selected item is highlighted in both the list and plan, and its name appears in the properties heading. It reports loading, persistence errors, conflicts and activation/cleanup state. If saving succeeds but refreshing the live simulator fails, the editor explicitly distinguishes the saved design from the stale live view. A revision conflict or uncertain save disables edits; local JSON export remains available, and the user can explicitly discard local changes and load the saved design. For an uncertain save this action first fences the outstanding save; a failure leaves the draft and uncertain state intact. If pending form values cannot form a valid design, export produces a clearly marked recovery JSON file containing the unchanged design and raw form values rather than a valid design export.
+Activating **Edit design** moves focus to the editor heading. Dashboard-launched exits move focus to the dashboard route region; direct editor exits restore the live workspace and its building heading. The editor uses labelled controls, headings, an item list, forms and text status in addition to the visual plan. The selected item is highlighted in both the list and plan, and its name appears in the properties heading. It reports loading, persistence errors, conflicts and activation/cleanup state. If saving succeeds but refreshing the live simulator fails, the editor explicitly distinguishes the saved design from the stale live view. A revision conflict or uncertain save disables edits; local JSON export remains available, and the user can explicitly discard local changes and load the saved design. For an uncertain save this action first fences the outstanding save; a failure leaves the draft and uncertain state intact. If pending form values cannot form a valid design, export produces a clearly marked recovery JSON file containing the unchanged design and raw form values rather than a valid design export.
 
 The editor panel is a React and strict TypeScript component using Material UI controls and the simulator's shared light workspace theme. The SVG plan and item-list/form paths are composed in `frontend/editor/BuildingEditor.tsx`; validation and session history remain in the existing browser helper modules. The complete app is bundled locally with Vite before publish.
 
@@ -103,7 +107,7 @@ The current editor uses a three-column layout at wider widths and stacks its reg
 
 The [desktop and mobile concepts](ui.md#proposed-high-fidelity-designs) explore a compact icon toolbar and a larger plan workspace. The named icon toolbar and dragging existing items are implemented; creation tools retain click-to-place. Dragging new items from a palette is not in the agreed scope. Selection and precise positioning remain available through the item list and labelled forms without a pointer, as do undo, validation, conflict recovery and saving.
 
-A drag shows a grid-snapped preview; Escape cancels it. Room fixtures move with their room, and a completed move is one history entry. Pending form changes require confirmation before a move replaces them. Invalid drops remain editable and report a validation issue before save.
+A drag shows a grid-snapped preview; Escape cancels it. Room fixtures move with their room, and a completed move or resize is one history entry. Resizing keeps the top-left fixed, clamps dimensions to at least 1 m and the building bounds, and leaves fixture positions unchanged. A resize that would strand a sensor or light outside the room or a door off its boundary is rejected with a message, matching the properties form. Pending form changes require confirmation before a move or resize replaces them. Other invalid drops, such as room overlaps, remain editable and report a validation issue before save.
 
 ## Remaining work
 

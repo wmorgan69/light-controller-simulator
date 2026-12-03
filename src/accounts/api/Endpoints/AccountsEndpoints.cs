@@ -13,6 +13,8 @@ public static class AccountsEndpoints
 {
     public const string SessionRevocationPendingProblem = "urn:devices:problem:session-revocation-pending";
     public const string IncompleteInvitationProblem = "urn:devices:problem:incomplete-invitation";
+    public const string InvitationNotPendingProblem = "urn:devices:problem:invitation-not-pending";
+    public const string InvitationResendRateLimitedProblem = "urn:devices:problem:invitation-resend-rate-limited";
 
     public static WebApplication MapAccountsEndpoints(this WebApplication app)
     {
@@ -203,9 +205,55 @@ public static class AccountsEndpoints
             })
             .WithName("InviteAccount")
             .WithSummary("Invite a user by email.")
-            .WithDescription("Creates or resumes an invited account and requests an Auth0 password-change email.")
+            .WithDescription("Creates or resumes an invited account, optionally grants building-creation permission, and requests an Auth0 password-change email.")
             .Produces<AccountInvitationResponse>(StatusCodes.Status201Created)
             .ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status502BadGateway);
+
+        administrators.MapPost("/{userId:guid}/resend-invitation", async Task<IResult> (
+                Guid userId,
+                ClaimsPrincipal principal,
+                IAccountsService service,
+                HttpContext context,
+                CancellationToken cancellationToken) =>
+            {
+                try
+                {
+                    var result = await service.ResendInvitationAsync(
+                        userId, principal, context.TraceIdentifier, cancellationToken);
+                    return result switch
+                    {
+                        InvitationResendResult.Requested => TypedResults.Accepted($"/api/accounts/users/{userId}"),
+                        InvitationResendResult.NotFound => TypedResults.NotFound(),
+                        InvitationResendResult.NotPending => TypedResults.Problem(
+                            statusCode: StatusCodes.Status409Conflict, type: InvitationNotPendingProblem,
+                            title: "Invitation not pending", detail: "Only pending invitations can be resent."),
+                        InvitationResendResult.Incomplete => TypedResults.Problem(
+                            statusCode: StatusCodes.Status409Conflict, type: IncompleteInvitationProblem,
+                            title: "Invitation incomplete",
+                            detail: "Retry the original invitation form with the same email to complete setup."),
+                        InvitationResendResult.RateLimited => TypedResults.Problem(
+                            statusCode: StatusCodes.Status429TooManyRequests, type: InvitationResendRateLimitedProblem,
+                            title: "Invitation resend rate limited", detail: "Wait 60 seconds between invitation email requests."),
+                        _ => throw new InvalidOperationException("Unknown invitation resend result.")
+                    };
+                }
+                catch (Exception exception) when (exception is IdentityProviderException or HttpRequestException ||
+                    exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+                {
+                    return TypedResults.Problem(
+                        statusCode: StatusCodes.Status502BadGateway,
+                        title: "Invitation provider unavailable",
+                        detail: "The email request failed or its delivery is uncertain. Wait 60 seconds before retrying.");
+                }
+            })
+            .WithName("ResendAccountInvitation")
+            .WithSummary("Request another email for a completed pending invitation.")
+            .WithDescription("A 202 means the provider accepted the request, not that email was delivered.")
+            .Produces(StatusCodes.Status202Accepted)
+            .Produces(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests)
             .ProducesProblem(StatusCodes.Status502BadGateway);
 
         administrators.MapPost("/{userId:guid}/disable", async Task<IResult> (

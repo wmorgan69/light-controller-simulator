@@ -7,5 +7,5 @@ import './simulator.css';
 
 export const contractVersion = MICROSITE_CONTRACT_VERSION;
 export const mount = createMicrositeMount('control', '/building-control/dist/microsite.css',
-  () => <BuildingSiteBoundary currentSite="control">{() =>
-    <App showLegacyAccountNavigation={false} />}</BuildingSiteBoundary>, setEmbeddedApiBase);
+  ({ onHeaderSlot }) => <BuildingSiteBoundary currentSite="control" embedded onHeaderSlot={onHeaderSlot}>{() =>
+    <App embedded showLegacyAccountNavigation={false} />}</BuildingSiteBoundary>, setEmbeddedApiBase);

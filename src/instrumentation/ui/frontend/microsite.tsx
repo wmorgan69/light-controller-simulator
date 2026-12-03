@@ -14,5 +14,5 @@ const theme = createTheme({
 
 export const contractVersion = MICROSITE_CONTRACT_VERSION;
 export const mount = createMicrositeMount('instrumentation', '/instrumentation/dist/microsite.css',
-  () => <ThemeProvider theme={theme}><BuildingSiteBoundary currentSite="instrumentation">{() =>
+  ({ onHeaderSlot }) => <ThemeProvider theme={theme}><BuildingSiteBoundary currentSite="instrumentation" embedded onHeaderSlot={onHeaderSlot}>{() =>
     <Dashboard embedded showLegacyAccountNavigation={false} />}</BuildingSiteBoundary></ThemeProvider>, setEmbeddedApiBase);

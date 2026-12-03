@@ -124,7 +124,7 @@ test('dashboard workspaces share a positive width, gutter, and status/editor bou
     'min(var(--workspace-max-width), calc(100% - 2 * var(--workspace-gutter)))');
   assert.equal(declaration(mobileWorkspace, '--workspace-gutter'), '1rem');
   assert.equal(declaration(findRule(controlCss, '.simulator-app'), 'width'), 'var(--workspace-width)');
-  assert.equal(declaration(findRule(instrumentationCss, 'main'), 'width'), 'var(--workspace-width)');
+  assert.equal(declaration(findRule(instrumentationCss, '.instrumentation-content'), 'width'), 'var(--workspace-width)');
   assert.equal(declaration(findRule(shellCss, '.shell-main.dashboard-page'), 'width'), 'var(--workspace-width)');
 
   const rootWidth = Number.parseFloat(declaration(workspace, '--workspace-max-width')) * 16;
@@ -182,6 +182,68 @@ test('edit mode hides only the instrumentation link in the Building Control head
     </header>
     <main class="instrumentation-dashboard"></main>`).window.document;
   assert.equal(instrumentation.querySelectorAll(rule.selector).length, 0);
+});
+
+test('both building headers present the other site as a text link', () => {
+  const dom = new JSDOM(`
+    <style>${source('src/shared/frontend/building-site.css')}</style>
+    <header class="building-site-context building-site-context--instrumentation">
+      <nav><a href="/building-control/?buildingId=selected">Open Building Control</a></nav>
+    </header>
+    <header class="building-site-context building-site-context--control">
+      <nav><a href="/instrumentation/?buildingId=selected">Open Lighting Instrumentation</a></nav>
+    </header>`);
+  const [controlLink, instrumentationLink] = dom.window.document.querySelectorAll('nav > a');
+  const linkStyle = dom.window.getComputedStyle(controlLink);
+  const otherStyle = dom.window.getComputedStyle(instrumentationLink);
+
+  assert.equal(controlLink.getAttribute('href'), '/building-control/?buildingId=selected');
+  assert.equal(linkStyle.textDecorationLine || linkStyle.textDecoration, 'underline');
+  assert.equal(linkStyle.borderTopWidth, '0px');
+  assert.equal(instrumentationLink.getAttribute('href'), '/instrumentation/?buildingId=selected');
+  assert.equal(otherStyle.textDecorationLine || otherStyle.textDecoration, 'underline');
+  assert.equal(otherStyle.borderTopWidth, '0px');
+});
+
+test('the Building Control divider follows the title and subtitle, before header actions', () => {
+  const css = source('src/shared/frontend/building-site.css');
+  const control = findRule(css, '.building-site-context--control');
+  const heading = findRule(css, '.building-site-context--control .building-site-heading');
+  assert.equal(declaration(control, 'border-bottom'), '0');
+  assert.equal(declaration(heading, 'border-bottom'), '1px solid #d5deea');
+});
+
+test('other-site links are hidden only while both sites are displayed', () => {
+  const dom = new JSDOM(`
+    <style>${source('src/shared/frontend/building-site.css')}</style>
+    <style>${source('src/shell/ui/frontend/shell.css')}</style>
+    <main class="site-workspace">
+      <header class="building-site-context building-site-context--control">
+        <nav><a class="building-site-switch" href="/instrumentation/">Open Lighting Instrumentation</a></nav>
+      </header>
+      <header class="building-site-context building-site-context--instrumentation">
+        <nav><a class="building-site-switch" href="/building-control/">Open Building Control</a></nav>
+      </header>
+    </main>`);
+  const workspace = dom.window.document.querySelector('main');
+  const links = [...workspace.querySelectorAll('nav > a')];
+  for (const link of links) assert.notEqual(dom.window.getComputedStyle(link).display, 'none');
+  workspace.classList.add('site-workspace--split');
+  for (const link of links) assert.equal(dom.window.getComputedStyle(link).display, 'none');
+  workspace.classList.remove('site-workspace--split');
+  for (const link of links) assert.notEqual(dom.window.getComputedStyle(link).display, 'none');
+});
+
+test('the split-view control shares the building header without covering its content', () => {
+  const css = source('src/shell/ui/frontend/shell.css');
+  assert.equal(declaration(findRule(css, '.site-view-actions--fallback'), 'display'), 'flex');
+  assert.equal(declaration(findRule(css, '.site-view-actions button'), 'min-height'), '44px');
+  assert.equal(declaration(findRule(css, '.site-view-actions button'), 'min-width'), '44px');
+  assert.equal(declaration(findRule(css, '.site-view-actions button'), 'border'), '0');
+  assert.equal(declaration(findRule(css, '.site-view-actions button'), 'background'), 'transparent');
+  assert.ok(declaration(findRule(css, '.site-view-actions button:focus-visible'), 'outline'));
+  const heading = findRule(source('src/shared/frontend/building-site.css'), '.building-site-heading');
+  assert.equal(declaration(heading, 'min-width'), '0');
 });
 
 test('people-access navigation and building selection fit the existing shell content width', () => {

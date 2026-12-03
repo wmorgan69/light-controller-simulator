@@ -52,23 +52,49 @@ public sealed class BuildingInvitationStore(string connectionString)
         };
     }
 
-    public IReadOnlyList<BuildingInvitation> ListForOwner(Guid buildingId, Guid ownerId, int offset, int limit)
+    public IReadOnlyList<BuildingInvitation> ListForOwner(Guid buildingId, Guid ownerId, int offset, int limit) =>
+        ListForOwnerWithTotalCount(buildingId, ownerId, offset, limit).Items;
+
+    public (IReadOnlyList<BuildingInvitation> Items, long TotalCount) ListForOwnerWithTotalCount(
+        Guid buildingId, Guid ownerId, int offset, int limit)
     {
         if (buildingId == Guid.Empty || ownerId == Guid.Empty)
             throw new ArgumentException("Building and owner IDs are required.");
+        ValidatePagination(offset, limit);
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT i.id, i.building_id, b.name, i.email, i.role, i.expires_at
-            FROM control.building_invitation i JOIN control.building b ON b.id = i.building_id
-            WHERE i.building_id = @building AND i.status = 'pending' AND i.expires_at > clock_timestamp()
-              AND EXISTS (SELECT 1 FROM control.building_member m
-                  WHERE m.building_id = i.building_id AND m.user_account_id = @owner AND m.role = 'owner')
-            ORDER BY i.created_at, i.id LIMIT @limit OFFSET @offset
+            WITH filtered AS MATERIALIZED (
+                SELECT i.id, i.building_id, b.name, i.email, i.role, i.expires_at, i.created_at
+                FROM control.building_invitation i JOIN control.building b ON b.id = i.building_id
+                WHERE i.building_id = @building AND i.status = 'pending' AND i.expires_at > clock_timestamp()
+                  AND EXISTS (SELECT 1 FROM control.building_member m
+                      WHERE m.building_id = i.building_id AND m.user_account_id = @owner AND m.role = 'owner')
+            ), page AS (
+                SELECT id, building_id, name, email, role, expires_at, created_at FROM filtered
+                ORDER BY created_at, id LIMIT @limit OFFSET @offset
+            )
+            SELECT page.id, page.building_id, page.name, page.email, page.role, page.expires_at,
+                totals.total_count
+            FROM (SELECT count(*) AS total_count FROM filtered) totals
+            LEFT JOIN page ON true
+            ORDER BY page.created_at, page.id
             """;
         command.Parameters.AddWithValue("building", buildingId);
         command.Parameters.AddWithValue("owner", ownerId);
-        return ReadList(command, offset, limit);
+        command.Parameters.AddWithValue("offset", offset);
+        command.Parameters.AddWithValue("limit", limit);
+        using var reader = command.ExecuteReader();
+        var invitations = new List<BuildingInvitation>();
+        long totalCount = 0;
+        while (reader.Read())
+        {
+            totalCount = reader.GetInt64(6);
+            if (!reader.IsDBNull(0))
+                invitations.Add(new(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetString(3),
+                    reader.GetString(4), new DateTimeOffset(reader.GetDateTime(5))));
+        }
+        return (invitations, totalCount);
     }
 
     public IReadOnlyList<BuildingInvitation> ListForInvitee(string email, bool emailVerified, int offset, int limit)

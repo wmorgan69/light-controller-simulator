@@ -14,7 +14,9 @@ import { resolve } from 'node:path';
 import { Drawer, Menu, MenuItem, ThemeProvider, createTheme } from '@mui/material';
 
 vi.mock('../../../src/shell/ui/frontend/building-map-cesium.js', () => ({
-  createBuildingMap: () => ({ setBuildings() {}, getView() {}, resize() {}, destroy() {} })
+  createBuildingMap: () => ({
+    setBuildings() {}, setLocationPicker() {}, setLocationPreview() {}, getView() {}, resize() {}, destroy() {}
+  })
 }));
 
 interface UserFixture {
@@ -108,7 +110,10 @@ function signOutFromMenu() {
   fireEvent.click(screen.getByRole('menuitem', { name: text.signOut }));
 }
 
-beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
+beforeEach(() => {
+  vi.stubGlobal('crypto', webcrypto);
+  window.localStorage.setItem('devices.map-choice.v1', JSON.stringify({ kind: 'list' }));
+});
 
 afterEach(() => {
   cleanup();
@@ -156,7 +161,7 @@ it('shows both sites for an authorized building without global site permissions'
   render(<AccountBoundary>{account => <Dashboard account={account} />}</AccountBoundary>);
   expect((await screen.findByRole('button', { name: text.accountMenu })).textContent).toContain('Taylor');
   fireEvent.click(screen.getByRole('button', { name: text.accountMenu }));
-  await waitFor(() => expect(screen.getByRole('menuitem', { name: 'People and access' }).getAttribute('href'))
+  await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Users & access' }).getAttribute('href'))
     .toBe(`/people?buildingId=${buildingId}`));
   fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
   expect((await screen.findByRole('link', { name: 'Building Control' })).getAttribute('href'))
@@ -576,6 +581,24 @@ it('keeps shell startup and no-script fallbacks synchronized with localization',
   expect(html).toContain(text.javascriptRequired);
 });
 
+it('uses nested heading levels when user management is embedded', async () => {
+  vi.stubGlobal('fetch', fetchMock(async () => response(200, page([]))));
+  render(<Users embedded />);
+  await screen.findByText('No users found.');
+  expect(screen.getByRole('heading', { level: 2, name: text.usersTitle })).toBeTruthy();
+  expect(screen.getByRole('heading', { level: 3, name: 'Invite to application' })).toBeTruthy();
+  expect(screen.getByRole('heading', { level: 3, name: text.peopleUsers })).toBeTruthy();
+});
+
+it.each([
+  { embedded: false, level: 3 },
+  { embedded: true, level: 4 }
+])('nests populated user names under the list heading (embedded: $embedded)', async ({ embedded, level }) => {
+  vi.stubGlobal('fetch', fetchMock(async () => response(200, page([user]))));
+  render(<Users embedded={embedded} />);
+  expect(await screen.findByRole('heading', { name: 'A User', level })).toBeTruthy();
+});
+
 it('invites by name and email with CSRF and reloads authoritative users', async () => {
   const fetcher = fetchMock(async (url, options) => {
     if (url.endsWith('/invitations')) return response(201, {});
@@ -585,7 +608,8 @@ it('invites by name and email with CSRF and reloads authoritative users', async 
   render(<Users />);
   await screen.findByText('No users found.');
   expect(screen.getByRole('heading', { name: 'Invite to application' })).toBeTruthy();
-  expect(screen.getByText(/This does not grant access to any building/)).toBeTruthy();
+  expect(screen.getByText(/Access to other buildings is granted by their owners separately/)).toBeTruthy();
+  expect((screen.getByRole('checkbox', { name: 'Can create buildings' }) as HTMLInputElement).checked).toBe(true);
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'A User' } });
   fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'user@example.test' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
@@ -593,7 +617,48 @@ it('invites by name and email with CSRF and reloads authoritative users', async 
   await screen.findByText('user@example.test');
   const [, options] = requiredCall(fetcher.mock.calls.find(([url]) => url.endsWith('/invitations')));
   expect(csrfToken(options ?? {})).toBe('1');
-  expect(JSON.parse(requestBody(options ?? {}))).toEqual({ name: 'A User', email: 'user@example.test' });
+  expect(JSON.parse(requestBody(options ?? {}))).toEqual({
+    name: 'A User', email: 'user@example.test', canCreateBuildings: true
+  });
+});
+
+it('returns to the first users page and reloads after an invitation', async () => {
+  let invited = false;
+  const firstPage = Array.from({ length: 50 }, (_, index) =>
+    ({ ...user, userId: String(index), name: `Person ${index}` }));
+  vi.stubGlobal('fetch', fetchMock(async url => {
+    if (url.endsWith('/invitations')) { invited = true; return response(201, {}); }
+    if (url.includes('offset=50')) return response(200, { users: [user], offset: 50, limit: 50, total: 51 });
+    return response(200, { users: invited ? [{ ...user, userId: 'new', name: 'New Person' }, ...firstPage.slice(0, 49)] :
+      firstPage, offset: 0, limit: 50, total: invited ? 52 : 51 });
+  }));
+  render(<Users />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Next' }));
+  await screen.findByText('Users 51–51 of 51');
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New Person' } });
+  fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'new@example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+  expect(await screen.findByText('New Person')).toBeTruthy();
+  expect(screen.getByText('Users 1–50 of 52')).toBeTruthy();
+});
+
+it('allows an application invite to omit building-creation permission', async () => {
+  const fetcher = fetchMock(async (url, options) => {
+    if (url.endsWith('/invitations')) return response(201, {});
+    return response(200, page([]));
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<Users />);
+  await screen.findByText('No users found.');
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'A User' } });
+  fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'user@example.test' } });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Can create buildings' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+  await screen.findByText('Invitation requested. The user will receive a password-set email.');
+  const [, options] = requiredCall(fetcher.mock.calls.find(([url]) => url.endsWith('/invitations')));
+  expect(JSON.parse(requestBody(options ?? {}))).toEqual({
+    name: 'A User', email: 'user@example.test', canCreateBuildings: false
+  });
 });
 
 it('preserves invitation input and offers retry after provider failure', async () => {
@@ -605,6 +670,66 @@ it('preserves invitation input and offers retry after provider failure', async (
   fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
   await screen.findByText('The invitation could not be completed. Retry the same email to resume it.');
   expect(inputByLabelText('Email').value).toBe('user@example.test');
+});
+
+it('resends a pending application invitation without changing account permissions', async () => {
+  const fetcher = fetchMock(async (_url, options) => options?.method === 'POST'
+    ? response(202) : response(200, page([{ ...user, status: 'invited' },
+      { ...user, userId: 'active-user', name: 'Active User', status: 'active' }])));
+  vi.stubGlobal('fetch', fetcher);
+  render(<Users />);
+  const resend = await screen.findByRole('button', { name: 'Resend invitation to A User' });
+  expect(screen.queryByRole('button', { name: 'Resend invitation to Active User' })).toBeNull();
+  resend.focus();
+  fireEvent.click(resend);
+  const outcome = await screen.findByText('Invitation email requested again. Delivery is not guaranteed.');
+  expect(document.activeElement).toBe(outcome);
+  const [url, options] = requiredCall(fetcher.mock.calls.find(([, init]) => init?.method === 'POST'));
+  expect(url).toBe('/api/accounts/users/user-2/resend-invitation');
+  expect(csrfToken(options ?? {})).toBe('1');
+  expect(options?.body).toBeUndefined();
+});
+
+it.each([
+  [429, 'urn:devices:problem:invitation-resend-rate-limited', 'Please wait at least 60 seconds between invitation emails.'],
+  [409, 'urn:devices:problem:incomplete-invitation', 'The invitation is incomplete. Retry the original invitation with the same email.'],
+  [409, 'urn:devices:problem:invitation-not-pending', 'This account is no longer invited. Refresh users to see its current status.'],
+  [404, '', 'This account is no longer invited. Refresh users to see its current status.'],
+  [502, '', 'The invitation email could not be confirmed. Wait at least 60 seconds before retrying.']
+])('explains invitation resend errors without claiming success (%s)', async (status, type, message) => {
+  vi.stubGlobal('fetch', fetchMock(async (_url, options) => options?.method === 'POST'
+    ? response(status, { type }) : response(200, page([{ ...user, status: 'invited' }]))));
+  render(<Users />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Resend invitation to A User' }));
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(screen.queryByText('Invitation email requested again. Delivery is not guaranteed.')).toBeNull();
+});
+
+it('blocks repeat resend while the request is pending and focuses the result', async () => {
+  let finish!: (value: FetchResponseFixture) => void;
+  const fetcher = fetchMock(async (_url, options) => options?.method === 'POST'
+    ? new Promise<FetchResponseFixture>(resolve => { finish = resolve; })
+    : response(200, page([{ ...user, status: 'invited' }])));
+  vi.stubGlobal('fetch', fetcher);
+  render(<Users />);
+  const resend = await screen.findByRole('button', { name: 'Resend invitation to A User' });
+  fireEvent.click(resend);
+  expect((resend as HTMLButtonElement).disabled).toBe(true);
+  expect(document.activeElement?.textContent).toBe(text.updatingAccount);
+  await act(async () => { finish(response(202)); });
+  expect(document.activeElement?.textContent).toBe('Invitation email requested again. Delivery is not guaranteed.');
+  expect(fetcher.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1);
+});
+
+it('offers MFA recovery when resending is forbidden without replaying the request', async () => {
+  const fetcher = fetchMock(async (_url, options) => options?.method === 'POST'
+    ? response(403) : response(200, page([{ ...user, status: 'invited' }])));
+  vi.stubGlobal('fetch', fetcher);
+  render(<Users />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Resend invitation to A User' }));
+  const stepUp = await screen.findByRole('link', { name: text.stepUp });
+  expect(document.activeElement).toBe(stepUp);
+  expect(fetcher.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1);
 });
 
 it('confirms disable and reloads after the server accepts revocation', async () => {
@@ -896,7 +1021,11 @@ it('pages using the bounded Accounts API offset', async () => {
     : response(200, { users: Array.from({ length: 50 }, (_, index) => ({ ...user, userId: String(index), name: `Person ${index}` })), offset: 0, limit: 50, total: 51 }));
   vi.stubGlobal('fetch', fetcher);
   render(<Users />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Next' }));
+  const previous = await screen.findByRole('button', { name: 'Previous' });
+  const next = screen.getByRole('button', { name: 'Next' });
+  expect(previous.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+  expect(next.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+  fireEvent.click(next);
   await screen.findByText('Users 51–51 of 51');
   expect(fetcher.mock.calls.some(([url]) => url.includes('offset=50&limit=50'))).toBe(true);
 });
@@ -1098,6 +1227,13 @@ it('aborts the selected-building request when its boundary unmounts', () => {
   expect(options?.signal?.aborted).toBe(true);
 });
 
+it.each([true, false])('renders selected-building recovery without a nested main when embedded=%s', embedded => {
+  window.history.replaceState({}, '', '/instrumentation/');
+  const view = render(<BuildingSiteBoundary currentSite="instrumentation" embedded={embedded}>{() => <p>Site</p>}</BuildingSiteBoundary>);
+  expect(screen.getByRole('alert').textContent).toContain(text.buildingSelectionRequired);
+  expect(view.container.querySelectorAll('main')).toHaveLength(embedded ? 0 : 1);
+});
+
 it('shows the selected building heading and links to the other site', async () => {
   const buildingId = '0195b7d0-96d1-7b11-9d8a-7744b0d1c516';
   window.history.replaceState({}, '', `/?buildingId=${buildingId}`);
@@ -1110,6 +1246,20 @@ it('shows the selected building heading and links to the other site', async () =
   expect(screen.queryByRole('link', { name: text.openInstrumentation })).toBeNull();
   expect(screen.queryByRole('link', { name: text.backToBuildings })).toBeNull();
   expect(screen.getByText('Site content')).toBeTruthy();
+});
+
+it('provides the shell action slot only while the selected building is available', async () => {
+  const buildingId = '0195b7d0-96d1-7b11-9d8a-7744b0d1c516';
+  window.history.replaceState({}, '', `/?buildingId=${buildingId}`);
+  vi.stubGlobal('fetch', vi.fn(async () => response(200, { id: buildingId, name: 'North Campus' })));
+  const onHeaderSlot = vi.fn();
+  render(<BuildingSiteBoundary currentSite="instrumentation" onHeaderSlot={onHeaderSlot}>{() => <p>Site</p>}</BuildingSiteBoundary>);
+  await screen.findByRole('heading', { name: 'North Campus' });
+  const slot = screen.getByRole('link', { name: text.openControl }).nextElementSibling;
+  expect(onHeaderSlot).toHaveBeenLastCalledWith(slot);
+  act(() => window.dispatchEvent(new CustomEvent('devices:building-unavailable', { detail: buildingId })));
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(onHeaderSlot.mock.lastCall?.[0]).toBeNull();
 });
 
 it('hides the previous building while the selection changes and keeps the applications link current', async () => {

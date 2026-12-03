@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Claims;
+using Devices.Contracts;
 using Devices.Security;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -25,8 +26,13 @@ public sealed class InstrumentationApiAuthorizationTests
             ["Auth0:InstrumentationClientId"] = "instrumentation",
             ["Auth0:InstrumentationClientSecret"] = "test-secret"
         });
-        var store = new TelemetryStore(configuration);
-        var stores = new TelemetryStoreRegistry(TelemetryTestDatabase.BuildingId, store);
+        var stores = new TelemetryStoreRegistry(configuration, NullLoggerFactory.Instance);
+        var buildingStore = stores.GetOrCreate(TelemetryTestDatabase.BuildingId);
+        var nonmemberBuildingId = Guid.NewGuid();
+        _ = stores.GetOrCreate(nonmemberBuildingId);
+        var oversizedControllerId = new string('c', 300);
+        stores.RecordTraffic(TelemetryTestDatabase.BuildingId,
+            "mqtt", oversizedControllerId, "telemetry.received", "received");
         var subscriber = new TelemetrySubscriber(
             NullLogger<TelemetrySubscriber>.Instance, configuration, stores,
             new TestInstrumentationTokenProvider());
@@ -37,7 +43,7 @@ public sealed class InstrumentationApiAuthorizationTests
         builder.Services.AddAuthentication("test")
             .AddScheme<AuthenticationSchemeOptions, TestAuthenticationHandler>("test", _ => { });
         builder.Services.AddSingleton<IBuildingAccessResolver>(
-            new TestAccessResolver(BuildingRole.Viewer));
+            new TestAccessResolver(TelemetryTestDatabase.BuildingId, BuildingRole.Viewer));
         builder.Services.AddSingleton(new BuildingAuthorizationOptions(
             AllowMachineSnapshots: false, AllowMachineDiscovery: false));
         builder.Services.AddSingleton(stores);
@@ -70,12 +76,86 @@ public sealed class InstrumentationApiAuthorizationTests
             using var success = await client.SendAsync(authorized);
             Assert.Equal(HttpStatusCode.OK, success.StatusCode);
 
+            var statusPath = $"/api/buildings/{TelemetryTestDatabase.BuildingId:D}/status";
+            using var initialStatusRequest = new HttpRequestMessage(HttpMethod.Get, statusPath);
+            initialStatusRequest.Headers.Add("X-Test-Authenticated", "true");
+            initialStatusRequest.Headers.Add("X-Test-User-Account-Id", Guid.NewGuid().ToString("D"));
+            using var initialStatusResponse = await client.SendAsync(initialStatusRequest);
+            Assert.Equal(HttpStatusCode.OK, initialStatusResponse.StatusCode);
+            using (var initialStatusJson = System.Text.Json.JsonDocument.Parse(
+                       await initialStatusResponse.Content.ReadAsStringAsync()))
+                Assert.False(initialStatusJson.RootElement.GetProperty("buildingSnapshotAvailable").GetBoolean());
+
+            Assert.True(buildingStore.ApplySnapshot(new BuildingControllerSnapshot(0, [])));
+            using var currentStatusRequest = new HttpRequestMessage(HttpMethod.Get, statusPath);
+            currentStatusRequest.Headers.Add("X-Test-Authenticated", "true");
+            currentStatusRequest.Headers.Add("X-Test-User-Account-Id", Guid.NewGuid().ToString("D"));
+            using var currentStatusResponse = await client.SendAsync(currentStatusRequest);
+            Assert.Equal(HttpStatusCode.OK, currentStatusResponse.StatusCode);
+            using (var currentStatusJson = System.Text.Json.JsonDocument.Parse(
+                       await currentStatusResponse.Content.ReadAsStringAsync()))
+                Assert.True(currentStatusJson.RootElement.GetProperty("buildingSnapshotAvailable").GetBoolean());
+
+            using var traffic = new HttpRequestMessage(HttpMethod.Get,
+                $"/api/buildings/{TelemetryTestDatabase.BuildingId:D}/traffic");
+            traffic.Headers.Add("X-Test-Authenticated", "true");
+            traffic.Headers.Add("X-Test-User-Account-Id", Guid.NewGuid().ToString("D"));
+            using var trafficSuccess = await client.SendAsync(traffic);
+            Assert.Equal(HttpStatusCode.OK, trafficSuccess.StatusCode);
+            using var trafficJson = System.Text.Json.JsonDocument.Parse(
+                await trafficSuccess.Content.ReadAsStringAsync());
+            Assert.Equal(System.Text.Json.JsonValueKind.Object, trafficJson.RootElement.ValueKind);
+            Assert.Equal(3, trafficJson.RootElement.EnumerateObject().Count());
+            var observedAt = trafficJson.RootElement.GetProperty("observedAt").GetDateTimeOffset();
+            var coverageStart = trafficJson.RootElement.GetProperty("coverageStart").GetDateTimeOffset();
+            Assert.Equal(TimeSpan.Zero, observedAt.Offset);
+            Assert.Equal(TimeSpan.Zero, coverageStart.Offset);
+            Assert.True(observedAt >= coverageStart);
+            var trafficRecord = Assert.Single(
+                trafficJson.RootElement.GetProperty("records").EnumerateArray().ToArray());
+            Assert.Equal("mqtt", trafficRecord.GetProperty("source").GetString());
+            var loggedControllerId = trafficRecord.GetProperty("controllerId").GetString()!;
+            Assert.Equal(256, loggedControllerId.Length);
+            Assert.EndsWith("...", loggedControllerId, StringComparison.Ordinal);
+            Assert.DoesNotContain(oversizedControllerId, loggedControllerId, StringComparison.Ordinal);
+            Assert.Equal("telemetry.received", trafficRecord.GetProperty("activity").GetString());
+            Assert.Equal("received", trafficRecord.GetProperty("outcome").GetString());
+            Assert.Equal(6, trafficRecord.EnumerateObject().Count());
+            Assert.NotEqual(System.Text.Json.JsonValueKind.Null,
+                trafficRecord.GetProperty("timestamp").ValueKind);
+            var recordTimestamp = trafficRecord.GetProperty("timestamp").GetDateTimeOffset();
+            Assert.Equal(TimeSpan.Zero, recordTimestamp.Offset);
+            Assert.True(observedAt >= recordTimestamp);
+            Assert.False(string.IsNullOrWhiteSpace(trafficRecord.GetProperty("id").GetString()));
+
+            using var unknownBuildingTraffic = new HttpRequestMessage(HttpMethod.Get,
+                $"/api/buildings/{Guid.NewGuid():D}/traffic");
+            unknownBuildingTraffic.Headers.Add("X-Test-Authenticated", "true");
+            unknownBuildingTraffic.Headers.Add("X-Test-User-Account-Id", Guid.NewGuid().ToString("D"));
+            using var unknownBuildingResponse = await client.SendAsync(unknownBuildingTraffic);
+            Assert.Equal(HttpStatusCode.NotFound, unknownBuildingResponse.StatusCode);
+
+            Assert.True(stores.TryGet(nonmemberBuildingId, out _));
+            using var registeredNonmemberTraffic = new HttpRequestMessage(HttpMethod.Get,
+                $"/api/buildings/{nonmemberBuildingId:D}/traffic");
+            registeredNonmemberTraffic.Headers.Add("X-Test-Authenticated", "true");
+            registeredNonmemberTraffic.Headers.Add("X-Test-User-Account-Id", Guid.NewGuid().ToString("D"));
+            using var registeredNonmemberResponse = await client.SendAsync(registeredNonmemberTraffic);
+            Assert.Equal(HttpStatusCode.NotFound, registeredNonmemberResponse.StatusCode);
+
             using var machine = new HttpRequestMessage(HttpMethod.Get, path);
             machine.Headers.Add("X-Test-Authenticated", "true");
             machine.Headers.Add("X-Test-Machine", "true");
             machine.Headers.Add("X-Test-Permissions", "simulator:read");
             using var machineDenied = await client.SendAsync(machine);
             Assert.Equal(HttpStatusCode.Forbidden, machineDenied.StatusCode);
+            using var machineTraffic = new HttpRequestMessage(HttpMethod.Get,
+                $"/api/buildings/{TelemetryTestDatabase.BuildingId:D}/traffic");
+            machineTraffic.Headers.Add("X-Test-Authenticated", "true");
+            machineTraffic.Headers.Add("X-Test-Machine", "true");
+            machineTraffic.Headers.Add("X-Test-Permissions", "simulator:read");
+            using var machineTrafficDenied = await client.SendAsync(machineTraffic);
+            Assert.Equal(HttpStatusCode.Forbidden, machineTrafficDenied.StatusCode);
         }
         finally
         {
@@ -107,11 +187,12 @@ public sealed class InstrumentationApiAuthorizationTests
         }
     }
 
-    private sealed class TestAccessResolver(BuildingRole role) : IBuildingAccessResolver
+    private sealed class TestAccessResolver(Guid accessibleBuildingId, BuildingRole role) : IBuildingAccessResolver
     {
         public Task<BuildingRole?> GetRoleAsync(
             Guid buildingId,
             Guid userAccountId,
-            CancellationToken cancellationToken) => Task.FromResult<BuildingRole?>(role);
+            CancellationToken cancellationToken) =>
+            Task.FromResult<BuildingRole?>(buildingId == accessibleBuildingId ? role : null);
     }
 }

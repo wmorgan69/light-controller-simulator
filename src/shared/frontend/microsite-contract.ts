@@ -11,6 +11,7 @@ export const MICROSITE_CONTRACT_VERSION = 1;
 export interface MicrositeOptions {
   active: boolean;
   accountGeneration: number;
+  onHeaderSlot?: (element: HTMLElement | null) => void;
 }
 
 export interface MicrositeHandle {
@@ -27,7 +28,8 @@ export interface MicrositeModule {
 
 function validOptions(options: MicrositeOptions): boolean {
   return typeof options?.active === 'boolean' &&
-    Number.isSafeInteger(options.accountGeneration) && options.accountGeneration >= 0;
+    Number.isSafeInteger(options.accountGeneration) && options.accountGeneration >= 0 &&
+    (options.onHeaderSlot === undefined || typeof options.onHeaderSlot === 'function');
 }
 
 class ModuleErrorBoundary extends Component<{
@@ -65,7 +67,7 @@ function Content({ active, children, onReady }: {
 export function createMicrositeMount(
   site: 'control' | 'instrumentation',
   stylesheet: string,
-  render: () => ReactElement,
+  render: (options: MicrositeOptions) => ReactElement,
   setEmbedded: (value: boolean) => void
 ): MicrositeModule['mount'] {
   let mounted = false;
@@ -142,7 +144,7 @@ export function createMicrositeMount(
           createElement(ModuleErrorBoundary, {
             onFailure: fail,
             children: createElement(Content, {
-              key: options.accountGeneration, active: options.active, children: render(), onReady: markReady
+              key: options.accountGeneration, active: options.active, children: render(options), onReady: markReady
             })
           }))));
       } catch (error) {

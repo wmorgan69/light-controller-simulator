@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { selectedBuildingId } from '../../../../shared/frontend/building-selection.js';
+import { selectedBuildingId, withBuildingSelection } from '../../../../shared/frontend/building-selection.js';
 import { loginHref, ProtectedContent, useAccountActive } from '../../../../shared/frontend/account.js';
-import { useNavigationGuard } from '../../../../shared/frontend/navigation.js';
+import { navigate as navigatePage, navigationEvent, useNavigationGuard } from '../../../../shared/frontend/navigation.js';
 import { MfaVerification, useMfaPopup } from '../../../../shared/frontend/mfa-popup.js';
 import { Alert, Box, Button, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material';
 import AddBoxOutlinedIcon from '@mui/icons-material/AddBoxOutlined';
@@ -49,6 +49,7 @@ interface EditorLookup {
 }
 
 interface PlanDrag {
+  operation: 'move' | 'resize';
   pointerId: number;
   plan: SVGSVGElement;
   design: BuildingDesign;
@@ -259,6 +260,7 @@ export default function BuildingEditor({
   const wasOpen = useRef(false);
   const closeRef = useRef<(confirmExit?: boolean) => void>(() => {});
   const closeFocusTarget = useRef<HTMLElement | null>(null);
+  const closeDestination = useRef<string | null>(null);
   const requestedBuilding = useRef(
     new URLSearchParams(window.location.search).get('editDesign') === '1' ? selectedBuildingId() : null
   );
@@ -414,6 +416,13 @@ export default function BuildingEditor({
   useEffect(() => {
     if (open) headingRef.current?.focus();
     else if (wasOpen.current) {
+      if (closeDestination.current) {
+        const destination = closeDestination.current;
+        closeDestination.current = null;
+        wasOpen.current = false;
+        navigatePage(destination, 'replace');
+        return;
+      }
       const target = closeFocusTarget.current ??
         rootRef.current?.closest<HTMLElement>('.protected-content')
           ?.querySelector<HTMLElement>('.building-site-name') ?? null;
@@ -578,7 +587,9 @@ export default function BuildingEditor({
     const url = new URL(window.location.href);
     if (url.searchParams.get('editDesign') !== '1') return;
     url.searchParams.delete('editDesign');
+    url.searchParams.delete('returnTo');
     window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+    window.dispatchEvent(new Event(navigationEvent));
   };
   useEffect(() => {
     if (!destinationPending || !allowed || !accountActive || routeAutoLoadStarted.current ||
@@ -591,6 +602,9 @@ export default function BuildingEditor({
     if (confirmExit && (session?.saving || session?.saveUncertain)) {
       if (!window.confirm(t('editorExitSavingConfirm'))) return;
     } else if (confirmExit && (session?.dirty || pending.length) && !window.confirm(t('editorExitConfirm'))) return;
+    const buildingId = selectedBuildingId();
+    if (confirmExit && buildingId && new URLSearchParams(window.location.search).get('returnTo') === 'dashboard')
+      closeDestination.current = withBuildingSelection('/', buildingId);
     clearEditRequest();
     closeFocusTarget.current = rootRef.current?.closest<HTMLElement>('.protected-content')
       ?.querySelector<HTMLElement>('.building-site-name') ?? null;
@@ -905,7 +919,9 @@ export default function BuildingEditor({
     const position = point.matrixTransform(matrix.inverse());
     return Number.isFinite(position.x) && Number.isFinite(position.y) ? { x: position.x, z: position.y } : null;
   };
-  const startPlanDrag = (event: React.PointerEvent<SVGElement>, target: EditorSelection): void => {
+  const startPlanDrag = (
+    event: React.PointerEvent<SVGElement>, target: EditorSelection, operation: PlanDrag['operation'] = 'move'
+  ): void => {
     if (busyRef.current || blocked || !design || dragRef.current || event.button !== 0 ||
         event.isPrimary === false || (tool !== 'select' && tool !== 'move')) return;
     const plan = event.currentTarget.ownerSVGElement;
@@ -913,13 +929,15 @@ export default function BuildingEditor({
     if (!plan || !found.item || !found.floor) return;
     const point = planPosition(plan, event.clientX, event.clientY);
     if (!point) { setError(t('editorDragUnavailable')); return; }
-    const original = target.kind === 'controller'
+    const original = operation === 'resize' && found.room
+      ? { x: found.room.x + found.room.width, z: found.room.z + found.room.depth }
+      : target.kind === 'controller'
       ? { x: found.floor.controllerX, z: found.floor.controllerZ }
       : 'x' in found.item && 'z' in found.item ? { x: found.item.x, z: found.item.z } : null;
     if (!original) return;
     plan.setPointerCapture(event.pointerId);
     dragRef.current = {
-      pointerId: event.pointerId, plan, design, floorIndex, selection: target,
+      operation, pointerId: event.pointerId, plan, design, floorIndex, selection: target,
       startX: point.x, startZ: point.z, clientX: event.clientX, clientY: event.clientY,
       originalX: original.x, originalZ: original.z, x: original.x, z: original.z, moved: false
     };
@@ -931,10 +949,11 @@ export default function BuildingEditor({
     if (!point) { setError(t('editorDragUnavailable')); return null; }
     const moved = drag.moved || Math.hypot(event.clientX - drag.clientX, event.clientY - drag.clientY) >= 5;
     const access = drag.selection.kind === 'walkway' || drag.selection.kind === 'stair';
+    const room = drag.operation === 'resize' ? findItem(drag.design, drag.floorIndex, drag.selection).room : null;
     const next = {
       ...drag, moved,
-      x: snap(Math.max(access ? -4 : 0, Math.min(drag.design.width + (access ? 4 : 0), drag.originalX + point.x - drag.startX))),
-      z: snap(Math.max(access ? -4 : 0, Math.min(drag.design.depth + (access ? 4 : 0), drag.originalZ + point.z - drag.startZ)))
+      x: snap(Math.max(room ? room.x + 1 : access ? -4 : 0, Math.min(drag.design.width + (access ? 4 : 0), drag.originalX + point.x - drag.startX))),
+      z: snap(Math.max(room ? room.z + 1 : access ? -4 : 0, Math.min(drag.design.depth + (access ? 4 : 0), drag.originalZ + point.z - drag.startZ)))
     };
     dragRef.current = next;
     setDragPreview(moved ? next : null);
@@ -955,12 +974,13 @@ export default function BuildingEditor({
     }
     dragRef.current = null;
     setDragPreview(null);
-    if (drag.moved || tool === 'select') {
+    if (drag.moved || tool === 'select' || drag.operation === 'resize') {
       suppressPlanClick.current = true;
       window.setTimeout(() => { suppressPlanClick.current = false; }, 0);
     }
     if (!drag.moved) {
-      if (tool === 'select' && drag.design === session?.design && drag.floorIndex === floorIndex)
+      if (drag.operation === 'resize') focusRoomDimensions();
+      else if (tool === 'select' && drag.design === session?.design && drag.floorIndex === floorIndex)
         navigate(floorIndex, drag.selection);
       return;
     }
@@ -969,10 +989,21 @@ export default function BuildingEditor({
       setError(t('editorDragCancelled'));
       return;
     }
-    if (edit(next => movePlanItem(next, floorIndex, drag.selection, drag.x, drag.z), null, drag.selection) && session.design) {
+    const room = drag.operation === 'resize' ? findItem(design, floorIndex, drag.selection).room : null;
+    const resized = room ? reshapeRoom(room, room.x, room.z, drag.x - room.x, drag.z - room.z) : null;
+    if (drag.operation === 'resize' && !resized) { setError(t('editorResizeFixtures')); return; }
+    if (edit(next => {
+      if (resized) {
+        const target = findItem(next, floorIndex, drag.selection).room;
+        if (target) Object.assign(target, resized);
+      } else movePlanItem(next, floorIndex, drag.selection, drag.x, drag.z);
+    }, null, drag.selection) && session.design) {
       const validation = validateDesign(session.design);
-      if (validation) setError(t('editorDragInvalid', { error: validation }));
+      if (validation) setError(t(drag.operation === 'resize' ? 'editorResizeInvalid' : 'editorDragInvalid', { error: validation }));
     }
+  };
+  const focusRoomDimensions = (): void => {
+    setFocusField({ form: 'properties', field: 'width' });
   };
   const planClick = (event: React.MouseEvent<SVGSVGElement>): void => {
     if (busyRef.current || blocked || !mutationAccess.editorAllowed || tool === 'select' || !design) return;
@@ -1157,9 +1188,10 @@ export default function BuildingEditor({
             </Stack>}
             <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1, alignItems: 'center', mt: 1 }}>
               <Typography>{selectedName ? t('editorSelectedItem', { item: selectedName }) : t('editorNoSelection')}</Typography>
+              <Button sx={actionSx} disabled={busy || session.conflict || !selection} onClick={() => navigate(floorIndex, null)}>{t('editorClearSelection')}</Button>
               <Button sx={actionSx} disabled={blocked || (selection?.kind !== 'room' && selection?.kind !== 'door' && selection?.kind !== 'light' && selection?.kind !== 'walkway' && selection?.kind !== 'stair')} onClick={remove}>{t('editorDelete')}</Button>
             </Stack>
-            <svg className="editor-plan" viewBox={`${design.width / 2 + panX - viewWidth / 2} ${design.depth / 2 + panZ - viewDepth / 2} ${viewWidth} ${viewDepth}`} role="img" aria-label={t('editorPlan')}
+            <svg className="editor-plan" viewBox={`${design.width / 2 + panX - viewWidth / 2} ${design.depth / 2 + panZ - viewDepth / 2} ${viewWidth} ${viewDepth}`} role="group" aria-label={t('editorPlan')}
               style={{ touchAction: tool === 'select' || tool === 'move' ? 'none' : 'manipulation' }}
               onPointerMove={updatePlanDrag} onPointerUp={finishPlanDrag}
               onPointerCancel={event => {
@@ -1235,10 +1267,26 @@ export default function BuildingEditor({
                 width={Math.max(design.width, design.depth) * .028} height={Math.max(design.width, design.depth) * .028}
                 onPointerDown={event => startPlanDrag(event, { kind: 'controller' })}
                 onClick={event => { if (tool === 'select') { event.stopPropagation(); navigate(floorIndex, { kind: 'controller' }); } }} />
+              {!blocked && (tool === 'select' || tool === 'move') && selection?.kind === 'room' && found.room &&
+                <g className="editor-room-resize" role="button" tabIndex={0}
+                  aria-label={t('editorResizeRoom', { room: found.room.name })}
+                  onPointerDown={event => startPlanDrag(event, selection, 'resize')}
+                  onClick={event => { event.stopPropagation(); focusRoomDimensions(); }}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); focusRoomDimensions(); }
+                  }}
+                  transform={`translate(${found.room.x + found.room.width} ${found.room.z + found.room.depth})`}>
+                  <title>{t('editorResizeHelp')}</title>
+                  <rect className="editor-resize-hit" x="-.15" y="-.15" width=".3" height=".3" />
+                  <rect className="editor-resize-marker" x="-.15" y="-.15" width=".3" height=".3" />
+                  <path className="editor-resize-grip" d="M -.2 .1 L .1 -.2 M -.05 .1 L .1 -.05" />
+                </g>}
               {dragPreview && <g className="editor-drag-preview" aria-hidden="true">
                 {dragItem && 'width' in dragItem && 'depth' in dragItem
-                  ? <rect x={dragPreview.x} y={dragPreview.z}
-                    width={dragItem.width} height={dragItem.depth} />
+                  ? <rect x={dragPreview.operation === 'resize' && 'x' in dragItem ? dragItem.x : dragPreview.x}
+                    y={dragPreview.operation === 'resize' && 'z' in dragItem ? dragItem.z : dragPreview.z}
+                    width={dragPreview.operation === 'resize' && 'x' in dragItem ? dragPreview.x - dragItem.x : dragItem.width}
+                    height={dragPreview.operation === 'resize' && 'z' in dragItem ? dragPreview.z - dragItem.z : dragItem.depth} />
                   : <circle cx={dragPreview.x} cy={dragPreview.z} r={Math.max(design.width, design.depth) * .025} />}
               </g>}
             </svg>

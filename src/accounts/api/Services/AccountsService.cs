@@ -22,6 +22,12 @@ public sealed class IncompleteInvitationException : Exception
 
 public interface IAccountsService
 {
+    Task<InvitationResendResult> ResendInvitationAsync(
+        Guid userId,
+        ClaimsPrincipal actor,
+        string correlationId,
+        CancellationToken cancellationToken);
+
     Task<AccountInvitationResponse> InviteAsync(
         CreateAccountInvitationRequest request,
         ClaimsPrincipal actor,
@@ -49,6 +55,23 @@ public sealed class AccountsService(
     IIdentityProviderAdmin identityProvider,
     IConfiguration configuration) : IAccountsService
 {
+    public async Task<InvitationResendResult> ResendInvitationAsync(
+        Guid userId,
+        ClaimsPrincipal actor,
+        string correlationId,
+        CancellationToken cancellationToken)
+    {
+        var issuer = Required(configuration, "Security:Authority");
+        return await store.UnderRevocationLockAsync(userId, async ct =>
+        {
+            var reservation = await store.ReserveInvitationResendAsync(
+                userId, issuer, actor.FindFirst("sub")?.Value ?? "unknown", correlationId, ct);
+            if (reservation.Result == InvitationResendResult.Requested)
+                await identityProvider.SendPasswordChangeEmailAsync(reservation.Email!, ct);
+            return reservation.Result;
+        }, cancellationToken);
+    }
+
     public async Task ProvisionInvitationAsync(
         string email,
         ClaimsPrincipal actor,
@@ -103,6 +126,8 @@ public sealed class AccountsService(
             var issuer = Required(configuration, "Security:Authority");
             await store.LinkIdentityAsync(current.Id, issuer, auth0UserId, ct);
             await identityProvider.EnsureAccountIdAsync(auth0UserId, current.Id, ct);
+            if (request.CanCreateBuildings)
+                await identityProvider.AssignBuildingCreatorRoleAsync(auth0UserId, ct);
             if (current.InvitationEmailSentAt is null)
             {
                 await identityProvider.SendPasswordChangeEmailAsync(current.Email, ct);

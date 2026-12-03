@@ -23,6 +23,7 @@ public interface IIdentityProviderAdmin
     Task RevokeRefreshTokensAsync(string userId, CancellationToken cancellationToken);
     Task<Auth0UserProfile> GetUserAsync(string userId, CancellationToken cancellationToken);
     Task AssignAdminRoleAsync(string userId, CancellationToken cancellationToken);
+    Task AssignBuildingCreatorRoleAsync(string userId, CancellationToken cancellationToken);
     Task<IReadOnlyList<string>> GetAdminUserIdsAsync(CancellationToken cancellationToken);
 }
 
@@ -36,7 +37,9 @@ public sealed class IdentityProviderAdmin : IIdentityProviderAdmin
     private readonly string clientSecret;
     private readonly string managementAudience;
     private readonly string databaseConnection;
+    private readonly string apiAudience;
     private readonly string adminRoleId;
+    private readonly string buildingCreatorRoleId;
     private readonly SemaphoreSlim tokenLock = new(1, 1);
     private string? managementToken;
     private DateTimeOffset managementTokenExpiresAt;
@@ -53,7 +56,12 @@ public sealed class IdentityProviderAdmin : IIdentityProviderAdmin
         clientSecret = Required(configuration, "Auth0:ManagementClientSecret");
         managementAudience = Required(configuration, "Auth0:ManagementAudience");
         databaseConnection = Required(configuration, "Auth0:DatabaseConnection");
+        apiAudience = Required(configuration, "Security:Audience");
         adminRoleId = Required(configuration, "Auth0:AdminRoleId");
+        buildingCreatorRoleId = Required(configuration, "Auth0:BuildingCreatorRoleId");
+        if (string.Equals(adminRoleId, buildingCreatorRoleId, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                "Auth0:BuildingCreatorRoleId must be different from Auth0:AdminRoleId.");
         if (domain.Contains("://", StringComparison.Ordinal) ||
             domain.Contains('/', StringComparison.Ordinal) ||
             domain.Contains('@', StringComparison.Ordinal))
@@ -146,8 +154,10 @@ public sealed class IdentityProviderAdmin : IIdentityProviderAdmin
                 email
             })
         };
-        using var response = await clients.CreateClient(nameof(IdentityProviderAdmin))
-            .SendAsync(request, cancellationToken);
+        using var response = await SendProviderRequestAsync(
+            () => clients.CreateClient(nameof(IdentityProviderAdmin)).SendAsync(request, cancellationToken),
+            "Auth0 password-change email request",
+            cancellationToken);
         if (!response.IsSuccessStatusCode)
             throw new IdentityProviderException(
                 $"Auth0 password-change email request failed with HTTP {(int)response.StatusCode}.");
@@ -200,6 +210,25 @@ public sealed class IdentityProviderAdmin : IIdentityProviderAdmin
             cancellationToken);
     }
 
+    public async Task AssignBuildingCreatorRoleAsync(string userId, CancellationToken cancellationToken)
+    {
+        var permissions = await ManagementAsync(
+            HttpMethod.Get,
+            $"/api/v2/roles/{Uri.EscapeDataString(buildingCreatorRoleId)}/permissions?per_page=100&page=0",
+            null,
+            cancellationToken);
+        if (permissions.ValueKind != JsonValueKind.Array || permissions.GetArrayLength() != 1 ||
+            !IsBuildingCreatorPermission(permissions[0]))
+            throw new IdentityProviderException(
+                "The configured building creator role must grant only buildings:create on the configured API.");
+
+        _ = await ManagementAsync(
+            HttpMethod.Post,
+            $"/api/v2/users/{Uri.EscapeDataString(userId)}/roles",
+            new { roles = new[] { buildingCreatorRoleId } },
+            cancellationToken);
+    }
+
     public async Task<IReadOnlyList<string>> GetAdminUserIdsAsync(CancellationToken cancellationToken)
     {
         var results = new List<string>();
@@ -222,6 +251,15 @@ public sealed class IdentityProviderAdmin : IIdentityProviderAdmin
 
         throw new IdentityProviderException("Auth0 returned too many administrator role assignments.");
     }
+
+    private bool IsBuildingCreatorPermission(JsonElement permission) =>
+        permission.ValueKind == JsonValueKind.Object &&
+        permission.TryGetProperty("resource_server_identifier", out var resourceServer) &&
+        resourceServer.ValueKind == JsonValueKind.String &&
+        string.Equals(resourceServer.GetString(), apiAudience, StringComparison.Ordinal) &&
+        permission.TryGetProperty("permission_name", out var permissionName) &&
+        permissionName.ValueKind == JsonValueKind.String &&
+        string.Equals(permissionName.GetString(), "buildings:create", StringComparison.Ordinal);
 
     private async Task SetInvitationMetadataAsync(string userId, CancellationToken cancellationToken)
     {
@@ -260,16 +298,25 @@ public sealed class IdentityProviderAdmin : IIdentityProviderAdmin
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         if (body is not null)
             request.Content = JsonContent.Create(body);
-        using var response = await clients.CreateClient(nameof(IdentityProviderAdmin))
-            .SendAsync(request, cancellationToken);
+        using var response = await SendProviderRequestAsync(
+            () => clients.CreateClient(nameof(IdentityProviderAdmin)).SendAsync(request, cancellationToken),
+            "Auth0 Management API request",
+            cancellationToken);
         if (!response.IsSuccessStatusCode)
             throw new IdentityProviderException($"Auth0 Management API failed with HTTP {(int)response.StatusCode}.");
         if (response.StatusCode == HttpStatusCode.NoContent ||
             response.Content.Headers.ContentLength == 0)
             return JsonDocument.Parse("{}").RootElement.Clone();
-        using var document = await JsonDocument.ParseAsync(
-            await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
-        return document.RootElement.Clone();
+        try
+        {
+            using var document = await JsonDocument.ParseAsync(
+                await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
+            return document.RootElement.Clone();
+        }
+        catch (JsonException exception)
+        {
+            throw new IdentityProviderException("Auth0 Management API returned an invalid JSON response.", exception);
+        }
     }
 
     private async Task<string> GetManagementTokenAsync(CancellationToken cancellationToken)
@@ -283,14 +330,18 @@ public sealed class IdentityProviderAdmin : IIdentityProviderAdmin
             if (managementToken is not null && managementTokenExpiresAt > DateTimeOffset.UtcNow.AddMinutes(1))
                 return managementToken;
 
-            using var response = await clients.CreateClient(nameof(IdentityProviderAdmin))
-                .PostAsJsonAsync(new Uri(baseUri, "oauth/token"), new
+            using var response = await SendProviderRequestAsync(
+                () => clients.CreateClient(nameof(IdentityProviderAdmin)).PostAsJsonAsync(
+                new Uri(baseUri, "oauth/token"),
+                new
                 {
                     client_id = managementClientId,
                     client_secret = clientSecret,
                     audience = managementAudience,
                     grant_type = "client_credentials"
-                }, cancellationToken);
+                }, cancellationToken),
+                "Auth0 Management API token request",
+                cancellationToken);
             if (!response.IsSuccessStatusCode)
                 throw new IdentityProviderException(
                     $"Auth0 Management API token request failed with HTTP {(int)response.StatusCode}.");
@@ -308,6 +359,25 @@ public sealed class IdentityProviderAdmin : IIdentityProviderAdmin
         }
     }
 
+    private static async Task<HttpResponseMessage> SendProviderRequestAsync(
+        Func<Task<HttpResponseMessage>> send,
+        string operation,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await send();
+        }
+        catch (HttpRequestException exception)
+        {
+            throw new IdentityProviderException($"{operation} failed.", exception);
+        }
+        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new IdentityProviderException($"{operation} timed out.", exception);
+        }
+    }
+
     private static string Required(IConfiguration configuration, string key) =>
         !string.IsNullOrWhiteSpace(configuration[key])
             ? configuration[key]!
@@ -318,4 +388,5 @@ public sealed class IdentityProviderAdmin : IIdentityProviderAdmin
         [property: System.Text.Json.Serialization.JsonPropertyName("expires_in")] int ExpiresIn);
 }
 
-public sealed class IdentityProviderException(string message) : Exception(message);
+public sealed class IdentityProviderException(string message, Exception? innerException = null)
+    : Exception(message, innerException);

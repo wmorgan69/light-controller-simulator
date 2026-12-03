@@ -43,8 +43,8 @@ Back up PostgreSQL data and gateway keys together before any manual cleanup.
 
 Run commands from the repository root in WSL/Linux. The helper does not read
 Compose files by default. An explicit `--auth0-env-file .env` opt-in imports
-only the allow-listed Auth0 settings/client secrets, `BUILDING_LIMIT`, and
-`Map__TileUrl`; it never sources or evaluates the file. `.secrets` is never
+only the allow-listed Auth0 settings/client secrets, `BUILDING_LIMIT`,
+`Map__TileUrl`, and the public `MAPTILER_API_KEY`; it never sources or evaluates the file. `.secrets` is never
 read. The helper always generates fresh Kubernetes-only PostgreSQL, MQTT, and
 gateway-ingress credentials and never imports those Compose credentials or
 data.
@@ -114,13 +114,13 @@ may be passed directly instead. The helper accepts only an explicit `.env` or
 ignored root `.env` is accepted. It never changes the source file.
 
 The opt-in parser accepts only the Auth0 domain/audience/client IDs,
-management audience, database connection, administrator role ID, five Auth0
-client secrets, `BUILDING_LIMIT`, and `Map__TileUrl`. It ignores all other
-keys, including every Compose database password, MQTT password, and ingress
-secret. For an explicit repository-root `.env` source, the file must be
-user-owned, mode `400` or `600`, and Git-ignored. Shell interpolation and
-unsupported quoting are rejected without printing values. It writes a
-mode-`600` `secrets.env` with fresh Kubernetes-only infrastructure credentials
+management audience, database connection, administrator and building creator
+role IDs, five Auth0 client secrets, `BUILDING_LIMIT`, `Map__TileUrl`, and `MAPTILER_API_KEY`. It
+ignores all other keys, including every Compose database password, MQTT
+password, and ingress secret. For an explicit repository-root `.env` source,
+the file must be user-owned, mode `400` or `600`, and Git-ignored. Shell
+interpolation and unsupported quoting are rejected without printing values.
+It writes a mode-`600` `secrets.env` with fresh Kubernetes-only infrastructure credentials
 and allow-listed Auth0 client secrets, plus a sibling non-secret `settings.env`.
 If `settings.env` already exists, it is preserved only when identical to the
 derived allow-list; conflicts fail without overwriting either file. The source
@@ -129,7 +129,16 @@ The default OpenStreetMap tile URL uses built-in attribution. If you configure a
 custom tile URL, add non-empty `Map__AttributionText` and HTTPS
 `Map__AttributionUrl` values to `settings.env` manually; these attribution
 values are not imported from `.env`. Preflight rejects a custom tile URL without
-valid attribution.
+valid attribution when MapTiler is not configured.
+
+Optionally set `MAPTILER_API_KEY` in `settings.env` to a public browser key
+restricted to your application origins. It is stored as non-secret configuration
+and exposed in `/map/config` and browser tile requests; never use a privileged
+credential. A nonblank key overrides the custom tile URL and attribution settings
+and enables MapTiler Road/Satellite layers. An empty or absent key preserves
+OpenStreetMap or the configured custom provider. See the
+[map provider guide](../../docs/technical/development-environment.md#map-tile-provider)
+for privacy, attribution and free-tier limitations.
 
 Without the explicit flag, the helper does not read `.env` and prompts for
 Auth0 client secrets without echoing them. In that case, make a private copy of
@@ -259,7 +268,13 @@ After a successful deployment it prints a foreground `kubectl` port-forward
 command bound to `127.0.0.1` only. Run that command in another terminal, then
 open `http://localhost:5082/`. Stop the forwarding process with Ctrl+C; this
 does not stop workloads or delete data. The port-forward is intentionally not
-started in the background.
+started in the background. The browser uses the same workspace as the Compose
+deployment: [current UX references](../../docs/ux/README.md) describe the wide
+desktop split view, editor room-resize interaction and their narrower-screen
+behavior. **Create building and open editor** opens the new building's editor;
+dashboard-launched URLs include `returnTo=dashboard`, so **Exit editor** returns
+to the dashboard with the building selected. The [chaptered demos](../../docs/demo.html)
+use the isolated test-OIDC stack, not an authenticated Kiri/Auth0 validation.
 
 Before the Auth0 proxy was added, the Kiri API and containerd image import path,
 local-path PVC persistence, service DNS, read-only/non-root pods, and

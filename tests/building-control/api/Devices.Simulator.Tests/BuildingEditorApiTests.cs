@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Devices.Security;
@@ -15,6 +16,164 @@ using Microsoft.Extensions.Logging;
 [Collection(ControlDatabaseCollection.Name)]
 public sealed class BuildingEditorApiTests
 {
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 100)]
+    [InlineData(true, 0)]
+    [InlineData(true, 100)]
+    public async Task MemberListSuppressesDataAndCountWhenOwnerChangesAfterMiddlewareLookup(bool remove, int offset)
+    {
+        ControlTestDatabase.Reset();
+        var building = new BuildingDesignStore(ControlTestDatabase.ConnectionString).BuildingId;
+        var actor = GetOwnerId(building);
+        var remainingOwner = AddMember(building, BuildingRole.Owner);
+        var store = new BuildingMembershipStore(ControlTestDatabase.ConnectionString);
+        var audit = new ControlAuditEvent(DateTimeOffset.UtcNow, remainingOwner, "test-subject",
+            "building.member.changed", "building_member", null, "success", Guid.NewGuid().ToString("N"));
+        var resolver = new OwnershipChangingAccessResolver(store, () =>
+            Assert.Equal(BuildingMembershipChangeStatus.Changed, remove
+                ? store.Remove(building, actor, audit)
+                : store.SetExistingRole(building, actor, BuildingRole.Viewer, audit)));
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddAuthorization();
+        builder.Services.AddSingleton(store);
+        builder.Services.AddSingleton<IBuildingAccessResolver>(resolver);
+        builder.Services.AddSingleton(new BuildingAuthorizationOptions(false, false));
+        await using var app = builder.Build();
+        app.UseRouting();
+        app.Use(async (context, next) =>
+        {
+            context.User = new ClaimsPrincipal(new ClaimsIdentity(
+                [new Claim("sub", "test-user"),
+                    new Claim(PermissionAuthorization.UserAccountIdClaim, actor.ToString("D")),
+                    new Claim("amr", "mfa")], "test"));
+            await next(context);
+        });
+        app.UseAuthorization();
+        app.UseMiddleware<BuildingAccessAuthorizationMiddleware>();
+        app.MapBuildingMembershipEndpoints();
+        await app.StartAsync();
+        var address = app.Services.GetRequiredService<IServer>().Features
+            .Get<IServerAddressesFeature>()!.Addresses.Single();
+        using var client = new HttpClient { BaseAddress = new Uri(address) };
+
+        using var response = await client.GetAsync($"{BuildingPath(building, "members")}?offset={offset}&limit=1");
+
+        Assert.Equal(BuildingRole.Owner, resolver.LookedUpRole);
+        Assert.Equal(remove ? HttpStatusCode.NotFound : HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.False(response.Headers.Contains("X-Total-Count"));
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain(actor.ToString("D"), body);
+        Assert.DoesNotContain(remainingOwner.ToString("D"), body);
+    }
+
+    [Theory]
+    [InlineData("members")]
+    [InlineData("invitations")]
+    public async Task OwnerListsKeepArrayBodiesAndReturnExactTotalHeadersForBoundedPages(string resource)
+    {
+        ControlTestDatabase.Reset();
+        var building = new BuildingDesignStore(ControlTestDatabase.ConnectionString).BuildingId;
+        var ownerId = GetOwnerId(building);
+        await using var issuer = await LocalJwtIssuer.StartAsync();
+        using var server = await StartServer(issuer);
+        using var owner = CreateClient(server, issuer.CreateToken([], userAccountId: ownerId));
+        var path = BuildingPath(building, resource);
+        if (resource == "members")
+        {
+            AddMember(building, BuildingRole.Viewer);
+            AddMember(building, BuildingRole.Editor);
+        }
+        else
+        {
+            using var empty = await owner.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, empty.StatusCode);
+            Assert.Equal("0", Assert.Single(empty.Headers.GetValues("X-Total-Count")));
+            Assert.Empty((await empty.Content.ReadFromJsonAsync<BuildingInvitation[]>())!);
+            using var emptyPastEnd = await owner.GetAsync($"{path}?offset=100&limit=2");
+            Assert.Equal(HttpStatusCode.OK, emptyPastEnd.StatusCode);
+            Assert.Equal("0", Assert.Single(emptyPastEnd.Headers.GetValues("X-Total-Count")));
+            Assert.Empty((await emptyPastEnd.Content.ReadFromJsonAsync<BuildingInvitation[]>())!);
+            foreach (var email in new[] { "first@example.test", "second@example.test", "third@example.test" })
+            {
+                using var created = await owner.PostAsJsonAsync(path, new { email, role = "viewer" });
+                Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
+            }
+        }
+
+        using var allResponse = await owner.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, allResponse.StatusCode);
+        Assert.Equal("3", Assert.Single(allResponse.Headers.GetValues("X-Total-Count")));
+        using var all = JsonDocument.Parse(await allResponse.Content.ReadAsStringAsync());
+        Assert.Equal(JsonValueKind.Array, all.RootElement.ValueKind);
+        Assert.Equal(3, all.RootElement.GetArrayLength());
+        foreach (var (query, offset, length) in new[]
+                 {
+                     ("?offset=0&limit=2", 0, 2), ("?offset=2&limit=2", 2, 1),
+                     ("?offset=3&limit=2", 3, 0), ("?offset=100&limit=2", 100, 0),
+                     ("?offset=-1&limit=0", 0, 1), ("?limit=101", 0, 3)
+                 })
+        {
+            using var response = await owner.GetAsync(path + query);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("3", Assert.Single(response.Headers.GetValues("X-Total-Count")));
+            using var page = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(JsonValueKind.Array, page.RootElement.ValueKind);
+            Assert.Equal(length, page.RootElement.GetArrayLength());
+            for (var index = 0; index < length; index++)
+                Assert.Equal(all.RootElement[offset + index].GetRawText(), page.RootElement[index].GetRawText());
+        }
+        using var invalid = await owner.GetAsync($"{path}?offset=invalid");
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        Assert.False(invalid.Headers.Contains("X-Total-Count"));
+        if (resource == "members")
+            Assert.Equal(3, (await owner.GetFromJsonAsync<BuildingMember[]>(path))!.Length);
+        else
+            Assert.Equal(3, (await owner.GetFromJsonAsync<BuildingInvitation[]>(path))!.Length);
+    }
+
+    [Theory]
+    [InlineData("members")]
+    [InlineData("invitations")]
+    public async Task DeniedOwnerListsNeverExposeTotalHeaders(string resource)
+    {
+        ControlTestDatabase.Reset();
+        var building = new BuildingDesignStore(ControlTestDatabase.ConnectionString).BuildingId;
+        var ownerId = GetOwnerId(building);
+        var editorId = AddMember(building, BuildingRole.Editor);
+        await using var issuer = await LocalJwtIssuer.StartAsync();
+        using var server = await StartServer(issuer);
+        using var owner = CreateClient(server, issuer.CreateToken([], userAccountId: ownerId));
+        var path = BuildingPath(building, resource);
+        if (resource == "invitations")
+        {
+            using var created = await owner.PostAsJsonAsync(path,
+                new { email = "pending@example.test", role = "viewer" });
+            Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
+        }
+        using var noMfa = CreateClient(server, issuer.CreateToken([], mfa: false, userAccountId: ownerId));
+        using var editor = CreateClient(server, issuer.CreateToken([], userAccountId: editorId));
+        using var outsider = CreateClient(server, issuer.CreateToken([], userAccountId: Guid.NewGuid()));
+        using var machine = CreateClient(server, issuer.CreateToken(["simulator:read"], machine: true));
+        using var anonymous = new HttpClient { BaseAddress = server.Address };
+        foreach (var (client, status) in new[]
+                 {
+                     (noMfa, HttpStatusCode.Forbidden), (editor, HttpStatusCode.Forbidden),
+                     (outsider, HttpStatusCode.NotFound), (machine, HttpStatusCode.Forbidden),
+                     (anonymous, HttpStatusCode.Unauthorized)
+                 })
+        {
+            using var response = await client.GetAsync($"{path}?offset=100&limit=2");
+            Assert.Equal(status, response.StatusCode);
+            Assert.False(response.Headers.Contains("X-Total-Count"));
+        }
+        using var missing = await owner.GetAsync(BuildingPath(Guid.NewGuid(), resource));
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.False(missing.Headers.Contains("X-Total-Count"));
+    }
+
     [Fact]
     public async Task EmptyCatalogStartsAndReturnsNoBuildings()
     {
@@ -834,6 +993,7 @@ public sealed class BuildingEditorApiTests
         var details = JsonNode.Parse(await client.GetStringAsync($"/api/buildings/{id}"))!;
         var listed = Assert.Single(JsonNode.Parse(await client.GetStringAsync("/api/buildings"))!.AsArray())!;
         Assert.Equal(id, listed["id"]!.GetValue<string>());
+        Assert.Equal(1, listed["floorCount"]!.GetValue<int>());
         Assert.Equal(created["detailsRevision"]!.GetValue<string>(), details["detailsRevision"]!.GetValue<string>());
         Assert.Equal(created["detailsRevision"]!.GetValue<string>(), listed["detailsRevision"]!.GetValue<string>());
     }
@@ -1095,6 +1255,19 @@ public sealed class BuildingEditorApiTests
         client.DefaultRequestHeaders.Authorization =
             new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
         return client;
+    }
+
+    private sealed class OwnershipChangingAccessResolver(BuildingMembershipStore store, Action change)
+        : IBuildingAccessResolver
+    {
+        public BuildingRole? LookedUpRole { get; private set; }
+
+        public Task<BuildingRole?> GetRoleAsync(Guid buildingId, Guid userAccountId, CancellationToken cancellationToken)
+        {
+            LookedUpRole = store.FindRole(buildingId, userAccountId);
+            change();
+            return Task.FromResult(LookedUpRole);
+        }
     }
 
     private static string BuildingPath(Guid buildingId, string path) =>

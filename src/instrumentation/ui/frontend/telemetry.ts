@@ -102,7 +102,8 @@ function isTransportStatus(value: unknown): value is TransportStatusDto {
     typeof value.httpAvailable === 'boolean' &&
     (value.lastMqttConnectedAt === null || typeof value.lastMqttConnectedAt === 'string') &&
     hasString(value, 'message') &&
-    (value.simulatorHttpSource === undefined || value.simulatorHttpSource === null || typeof value.simulatorHttpSource === 'string');
+    (value.simulatorHttpSource === undefined || value.simulatorHttpSource === null || typeof value.simulatorHttpSource === 'string') &&
+    (value.buildingSnapshotAvailable === undefined || typeof value.buildingSnapshotAvailable === 'boolean');
 }
 
 function parseSnapshot(controllers: unknown, events: unknown, transport: unknown): TelemetrySnapshot {

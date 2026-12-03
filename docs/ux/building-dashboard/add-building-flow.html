@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Add a building - UX concept</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f3f6fa; color: #17243a; font: 16px/1.5 "Segoe UI", sans-serif; }
+  button, input { font: inherit; }
+  button { min-height: 44px; padding: .65rem 1rem; border: 1px solid #285da7; border-radius: .5rem; background: white; color: #174783; cursor: pointer; }
+  button:hover { background: #edf4ff; }
+  button.primary { background: #175bc2; border-color: #175bc2; color: white; font-weight: 600; }
+  button.primary:hover { background: #104a9f; }
+  button:focus-visible, input:focus-visible { outline: 3px solid #175bc2; outline-offset: 3px; }
+  h1, h2, h3, p { margin-top: 0; }
+  h1 { margin-bottom: .35rem; font-size: clamp(1.6rem, 3vw, 2rem); line-height: 1.2; }
+  h2 { font-size: 1.25rem; }
+  .muted { color: #526278; }
+  .prototype { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: .8rem 1.5rem; background: #17243a; color: white; font-size: .875rem; }
+  .prototype p { margin: 0; }
+  .prototype button { border-color: #b1c2d7; background: transparent; color: white; }
+  .site-header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1rem; padding: 1rem max(1.5rem, calc((100vw - 1300px)/2)); background: white; border-bottom: 1px solid #d5deea; }
+  .site-header span { color: #526278; }
+  main { max-width: 1348px; margin: auto; padding: 2rem 1.5rem; }
+  .intro, .panel-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
+  .eyebrow { margin-bottom: .5rem; color: #146c66; font-size: .75rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+  .panel { min-width: 0; padding: 1.5rem; border: 1px solid #d5deea; border-radius: .75rem; background: white; }
+  .dashboard-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(18rem, 2fr); gap: 1.25rem; margin-top: 1.5rem; }
+  .map { display: grid; place-items: center; min-height: 19rem; border-radius: .5rem; background: #e8eee8; color: #405c4c; text-align: center; }
+  .map span { padding: .5rem; border-radius: .4rem; background: white; }
+  .empty { padding: 1rem; border: 1px dashed #99acc0; border-radius: .5rem; color: #526278; }
+  .building { padding: 1rem; border: 1px solid #80a9e3; border-radius: .5rem; background: #f1f6ff; overflow-wrap: anywhere; }
+  .building p { margin: .4rem 0 1rem; }
+  .form-panel { margin-top: 1.5rem; }
+  .form-panel p { margin-bottom: 1rem; }
+  form label { display: grid; gap: .35rem; }
+  input { width: 100%; min-width: 0; min-height: 44px; padding: .6rem .75rem; border: 1px solid #8194ae; border-radius: .45rem; color: #17243a; background: white; }
+  fieldset { margin: 1rem 0; padding: 1rem; border: 1px solid #d5deea; border-radius: .5rem; }
+  fieldset p { color: #526278; }
+  .coordinates { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  .actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
+  .error { color: #a11b1b; font-weight: 600; }
+  .notice { margin: 1.5rem 0; padding: 1rem; border: 1px solid #a6c8ef; border-radius: .6rem; background: #eaf3ff; }
+  .notice p { margin: .25rem 0 0; }
+  .editor-grid { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(0, 3fr) minmax(15rem, 1.25fr); gap: 1rem; align-items: start; margin-top: 1.5rem; }
+  .editor-grid h2 { margin-bottom: .6rem; }
+  .facts { display: grid; gap: .75rem; margin: 0; }
+  .facts div { padding-bottom: .5rem; border-bottom: 1px solid #e1e8f0; }
+  .facts dt { color: #526278; font-size: .875rem; }
+  .facts dd { margin: 0; font-weight: 600; }
+  .plan { display: grid; place-items: center; min-height: 23rem; padding: 1rem; border: 1px solid #64748b; background: #111827; }
+  .footprint { display: grid; place-items: center; width: min(100%, 22rem); aspect-ratio: 1; border: 2px solid #9aacc3; background: #1d2b40; color: white; text-align: center; }
+  .footprint span { max-width: 15rem; padding: 1rem; }
+  .controller { display: inline-block; width: .75rem; height: .75rem; margin-right: .4rem; background: #f472b6; }
+  .step-label { margin-bottom: .5rem; color: #526278; font-size: .875rem; }
+  [hidden] { display: none !important; }
+  @media (max-width: 760px) {
+    .site-header { padding: 1rem; }
+    main { padding: 1rem; }
+    .panel { padding: 1rem; }
+    .dashboard-grid, .editor-grid, .coordinates { grid-template-columns: minmax(0, 1fr); }
+    .map { min-height: 12rem; }
+    .plan { min-height: 17rem; }
+  }
+</style>
+</head>
+<body>
+<aside class="prototype" aria-label="Concept information">
+  <p><strong>Interactive design concept</strong> &mdash; fictional data; no building is created or saved.</p>
+  <button id="restart" type="button">Restart concept</button>
+</aside>
+<header class="site-header"><strong>Building systems</strong><span>Buildings &nbsp; / &nbsp; Demo account</span></header>
+<main>
+  <section id="dashboard" aria-labelledby="dashboard-title">
+    <header class="intro">
+      <div><p class="eyebrow">Your workspace</p><h1 id="dashboard-title" tabindex="-1">Your buildings</h1><p class="muted">Select a building to open its systems and manage access.</p></div>
+      <button id="add-building" class="primary" type="button">+ &nbsp;Add building</button>
+    </header>
+    <section id="create-panel" class="panel form-panel" aria-labelledby="create-title" hidden>
+      <div class="panel-heading">
+        <div><p class="step-label">Step 1 of 2</p><h2 id="create-title">Add a building</h2><p class="muted">Enter a name and an optional location. Your building will start blank in the editor.</p></div>
+        <button id="cancel" type="button">Cancel</button>
+      </div>
+      <form id="create-form" novalidate>
+        <label for="name">New building name</label>
+        <input id="name" maxlength="200" required aria-describedby="form-error">
+        <fieldset>
+          <legend>Optional location</legend>
+          <p>Enter both coordinates or leave both empty.</p>
+          <div class="coordinates">
+            <label for="latitude">Latitude<input id="latitude" type="number" min="-90" max="90" step="any"></label>
+            <label for="longitude">Longitude<input id="longitude" type="number" min="-180" max="180" step="any"></label>
+          </div>
+        </fieldset>
+        <p id="form-error" class="error" role="alert" hidden></p>
+        <button class="primary" type="submit">Create building and open editor</button>
+      </form>
+    </section>
+    <div class="dashboard-grid">
+      <section class="panel" aria-labelledby="map-title"><h2 id="map-title">Building locations</h2><div class="map"><span>Schematic map &mdash; no map requests</span></div></section>
+      <section class="panel" aria-labelledby="buildings-title">
+        <h2 id="buildings-title">Buildings</h2>
+        <p id="empty-list" class="empty">No buildings in this concept yet. Add a building to get started.</p>
+        <article id="created-building" class="building" hidden>
+          <strong id="list-name"></strong>
+          <p>Owner &middot; 1 floor &middot; <span id="list-location"></span></p>
+          <button id="reopen" type="button">Edit design</button>
+        </article>
+      </section>
+    </div>
+  </section>
+  <section id="editor" aria-labelledby="editor-title" hidden>
+    <p class="step-label">Step 2 of 2</p>
+    <p class="eyebrow">Building Control &middot; Design</p>
+    <h1 id="editor-title" tabindex="-1"></h1>
+    <p class="muted">Edit building</p>
+    <div class="notice" role="status"><strong>Blank building ready</strong><p>Start with one empty floor. Add rooms and configure your design, then save and activate it in the real editor.</p></div>
+    <div class="actions"><button id="exit" type="button">Exit editor</button><span class="muted">Editor controls below are illustrative.</span></div>
+    <div class="editor-grid">
+      <section class="panel" aria-labelledby="dimensions-title">
+        <h2 id="dimensions-title">Building</h2>
+        <dl class="facts"><div><dt>Building width</dt><dd>20 m</dd></div><div><dt>Building depth</dt><dd>20 m</dd></div><div><dt>Number of floors</dt><dd>1</dd></div><div><dt>Floor</dt><dd>Floor 1</dd></div></dl>
+      </section>
+      <section class="panel" aria-labelledby="plan-title">
+        <h2 id="plan-title">Floor plan</h2>
+        <p class="muted">The blank footprint has no rooms yet.</p>
+        <div class="plan" role="img" aria-label="Illustration of an empty square floor plan"><div class="footprint"><span>Floor 1<br>No rooms yet</span></div></div>
+      </section>
+      <section class="panel" aria-labelledby="items-title">
+        <h2 id="items-title">Items and connections</h2>
+        <p><span class="controller" aria-hidden="true"></span>Floor controller</p>
+        <p class="muted">No rooms, doors, lights, walkways or stairs yet.</p>
+        <p class="muted">Use the plan tools or the item forms in the real editor to add a room.</p>
+      </section>
+    </div>
+  </section>
+</main>
+<script>
+  const byId = id => document.getElementById(id);
+  function showEditor() {
+    byId('dashboard').hidden = true;
+    byId('editor').hidden = false;
+    byId('editor-title').focus();
+  }
+  function closeForm() {
+    byId('create-panel').hidden = true;
+    byId('create-form').reset();
+    byId('form-error').hidden = true;
+    byId('add-building').focus();
+  }
+  byId('add-building').addEventListener('click', () => {
+    byId('create-panel').hidden = false;
+    byId('name').focus();
+  });
+  byId('cancel').addEventListener('click', closeForm);
+  byId('create-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const name = byId('name').value.trim();
+    const lat = byId('latitude');
+    const lon = byId('longitude');
+    let error = '';
+    if (!name) error = 'Enter a building name.';
+    else if ((lat.value === '') !== (lon.value === '')) error = 'Enter both coordinates or leave both empty.';
+    else if (!lat.validity.valid || !lon.validity.valid) error = 'Enter a latitude from -90 to 90 and a longitude from -180 to 180.';
+    if (error) {
+      byId('form-error').textContent = error;
+      byId('form-error').hidden = false;
+      return;
+    }
+    byId('list-name').textContent = name;
+    byId('editor-title').textContent = name;
+    byId('list-location').textContent = lat.value === '' ? 'No location set' : 'Location set';
+    byId('empty-list').hidden = true;
+    byId('created-building').hidden = false;
+    byId('add-building').hidden = true;
+    byId('create-panel').hidden = true;
+    showEditor();
+  });
+  byId('exit').addEventListener('click', () => {
+    byId('editor').hidden = true;
+    byId('dashboard').hidden = false;
+    byId('reopen').focus();
+  });
+  byId('reopen').addEventListener('click', showEditor);
+  byId('restart').addEventListener('click', () => {
+    byId('editor').hidden = true;
+    byId('dashboard').hidden = false;
+    byId('created-building').hidden = true;
+    byId('empty-list').hidden = false;
+    byId('add-building').hidden = false;
+    closeForm();
+    byId('dashboard-title').focus();
+  });
+</script>
+</body>
+</html>

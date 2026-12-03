@@ -86,12 +86,26 @@ The diagram is schematic, not to scale. Dimensions are CSS values, not fixed scr
 | Room row | Minimum height `38px` |
 | Fixture marker | `13px × 5px`, `3px` radius, `3px` gap |
 | Events list | Maximum height `740px`, or `400px` at or below `760px`; scrolls vertically |
+| Traffic tables | Minimum width `40rem` inside a labelled horizontal scroll region, preserving readable columns on narrow screens |
 
 ## Interaction and accessibility
 
+### Traffic monitor design reference
+
+![Illustrative desktop traffic monitor with controller event-dot timelines, HTTP poll results, fault markers and a recent-observation table.](traffic-monitor-hidef.png)
+
+This high-fidelity concept uses illustrative data and is not a screenshot of the running interface. Its chart, totals and visible rows are not numerically consistent; example values and controller cards in the concept are not authoritative.
+
+### Behavior
+
+- In single view, the building header presents Open Building Control as an underlined navigation link; it is hidden in split view.
 - Healthy, faulted, offline, and unknown controller states use labels as well as color. Empty-state panels have their own dashed border and text.
 - Before data arrives, the connection status says "Waiting for telemetry". A successful refresh with no controllers shows "Waiting for simulator telemetry" and a controller waiting message. If the instrumentation API cannot be loaded, the connection status displays "Instrumentation API unavailable" with a red dot, and the summary, activity, controllers, and events show textual unavailable messages.
 - Browser refresh batches time out after five seconds, including response-body reads, without overlapping polls. API errors and timeouts clear live values and announce automatic retries. If neither MQTT nor HTTP fallback is available, the connection status is unavailable rather than green/reporting; a notice identifies all cached values as last observed and controller pills use neutral last-observed labels.
+- The traffic monitor is a full-width panel beneath the summary cards. It uses icons alongside labelled MQTT connection and HTTP polling status, and provides a 60-second history window and a filterable, locally scrollable observation table showing the newest 10 matches. Controller rows align teal MQTT markers with their guide lines, distinguishing hollow heartbeat rings from solid message dots even when they coincide. Guide lines do not imply continuous activity or status; statuses come from independently refreshed snapshots. Heartbeats indicate simulator publication, not an individual device ping. HTTP poll outcomes use one-second intervals, with adjacent identical outcomes drawn as continuous bands to reduce flicker; the interval table retains each count. The 60-second window is not the polling interval. Detailed chart explanations are available through a keyboard-accessible disclosure, while expandable tables provide individual observations and five-second counts. Missing traffic coverage is shaded, not shown as zero. The chart scrolls as snapshots arrive, and reduced-motion preferences disable transitions. Pause freezes the traffic, fault-history and controller-status views while the rest of the dashboard continues updating.
+- Failure icons indicate distinct fault IDs first seen in available controller-event history, not HTTP failures or necessarily new faults. Light-bulb icons mark observed changes from vacant to occupied between consecutive available room snapshots; first observations without a known prior state are not marked. Missing history can hide presence changes, and potentially truncated controller IDs are excluded from the comparison. Nearby observations of the same kind share an icon at the earliest time, with individual details in its label and the tables. Fault counts remain separate from HTTP errors. The panel shows the event-history request time using the browser clock and warns that the history may lag traffic. If event history is unavailable, the panel identifies that state instead of claiming no faults or presence changes.
+- Traffic is application telemetry, not a network packet capture. The panel distinguishes waiting, unavailable, live, and paused states and never invents byte rates. Filters and pause are keyboard-operable; transport status is labelled in text. The transport cards stack on narrow screens while the table scrolls within its own labelled region.
+- On narrow screens the timeline shows part of the plot beside narrower controller labels, with a horizontal-scroll hint. Traffic state changes are announced politely.
 - The dashboard separately shows HTTP polling availability and the configured, sanitized simulator origin when reported. Missing or null origins are labelled not reported, and an API failure marks the source and polling state unavailable. MQTT and HTTP polling can both contribute.
 - Fixture fault counts and strip IDs appear as visible text and in each fixture summary's accessible name, independently of controller fault records. The lighting legend uses `1rem` labels in `#536176` against white (contrast approximately 6.3:1).
 - Off-state lighting segments and legend dots use `#64748b`, distinguishing them from the pale track and white background; counts and labels also identify each state.

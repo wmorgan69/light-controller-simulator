@@ -175,6 +175,27 @@ test('validates optional HTTP source while accepting missing, null, and string v
   }
 });
 
+test('validates optional building snapshot availability as a boolean', async () => {
+  for (const [available, valid] of [[undefined, true], [true, true], [false, true], ['yes', false]] as const) {
+    let snapshots = 0;
+    let errors = 0;
+    const status: Record<string, unknown> = { ...transport };
+    if (available !== undefined) status.buildingSnapshotAvailable = available;
+    const stop = startTelemetryPolling({
+      buildingId,
+      fetcher: async url => ({ ok: true, json: async () => url === route('/api/status') ? status : [] }),
+      onSnapshot: () => snapshots++,
+      onError: () => errors++,
+      schedule: () => 1,
+      cancel: () => {}
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(snapshots, valid ? 1 : 0);
+    assert.equal(errors, valid ? 0 : 1);
+    stop();
+  }
+});
+
 for (const stalledStage of ['fetch', 'body']) {
   test(`a stalled ${stalledStage} times out, aborts, retries, and ignores late results`, async () => {
     let tick!: () => void;

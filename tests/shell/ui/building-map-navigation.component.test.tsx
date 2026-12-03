@@ -1,9 +1,15 @@
 import React from 'react';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { BuildingMap } from '../../../src/shell/ui/frontend/building-map';
+import { BuildingMap as ControlledBuildingMap, parseTileConfig } from '../../../src/shell/ui/frontend/building-map';
 import { useNavigationGuard } from '../../../src/shared/frontend/navigation';
-import type { MapBuilding } from '../../../src/shell/ui/frontend/building-map';
+import type { BuildingMapProps, MapBuilding } from '../../../src/shell/ui/frontend/building-map';
+
+const config = parseTileConfig({ tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png',
+  attributionText: 'Example maps', attributionUrl: 'https://tiles.example.test/credits' });
+function BuildingMap(props: Omit<BuildingMapProps<MapBuilding>, 'config' | 'mapEnabled' | 'onMapPrivacy'>): React.JSX.Element {
+  return <ControlledBuildingMap config={config} mapEnabled onMapPrivacy={() => {}} {...props} />;
+}
 
 const engine = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('../../../src/shell/ui/frontend/building-map-cesium.js', () => ({
@@ -26,7 +32,8 @@ function MapWithGuard({ pending = false }: { pending?: boolean }): React.JSX.Ele
 beforeEach(() => {
   window.history.replaceState({}, '', '/');
   engine.create.mockReset().mockReturnValue({
-    setBuildings: vi.fn(), resize: vi.fn(), destroy: vi.fn(), getView: vi.fn()
+    setBuildings: vi.fn(), setLocationPicker: vi.fn(), setLocationPreview: vi.fn(),
+    resize: vi.fn(), destroy: vi.fn(), getView: vi.fn()
   });
   vi.stubGlobal('fetch', vi.fn(async () => ({
     ok: true, json: async () => ({

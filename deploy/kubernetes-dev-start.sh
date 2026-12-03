@@ -167,7 +167,7 @@ validate_data_file() {
                 [[ -n "$value" ]] || fail "required Auth0 credentials cannot be empty"
                 secret_keys["$key"]=1
                 ;;
-            settings:Auth0__Domain|settings:Security__Authority|settings:Security__Audience|settings:Auth0__ClientId|settings:Auth0__ManagementClientId|settings:Auth0__ManagementAudience|settings:Auth0__DatabaseConnection|settings:Auth0__AdminRoleId|settings:Auth0__SessionRevocationClientId|settings:Auth0__InstrumentationClientId|settings:Auth0__BuildingInvitationClientId)
+            settings:Auth0__Domain|settings:Security__Authority|settings:Security__Audience|settings:Auth0__ClientId|settings:Auth0__ManagementClientId|settings:Auth0__ManagementAudience|settings:Auth0__DatabaseConnection|settings:Auth0__AdminRoleId|settings:Auth0__BuildingCreatorRoleId|settings:Auth0__SessionRevocationClientId|settings:Auth0__InstrumentationClientId|settings:Auth0__BuildingInvitationClientId)
                 [[ -n "$value" ]] || fail "required settings cannot be empty"
                 settings["$key"]="$value"
                 ;;
@@ -175,7 +175,7 @@ validate_data_file() {
                 [[ "$value" =~ ^[1-9][0-9]?$ ]] && ((value <= 10)) || fail "building limits must be 1 through 10"
                 settings["$key"]="$value"
                 ;;
-            settings:Map__TileUrl|settings:Map__AttributionText|settings:Map__AttributionUrl)
+            settings:MAPTILER_API_KEY|settings:Map__TileUrl|settings:Map__AttributionText|settings:Map__AttributionUrl)
                 settings["$key"]="$value"
                 ;;
             images:NODE_BASE_IMAGE|images:DOTNET_SDK_BASE_IMAGE|images:ASPNET_BASE_IMAGE|images:NGINX_BASE_IMAGE|images:POSTGRES_IMAGE|images:MQTT_IMAGE|images:SQUID_IMAGE)
@@ -201,11 +201,12 @@ validate_data_file() {
         settings)
             for key in Auth0__Domain Security__Authority Security__Audience Auth0__ClientId \
                 Auth0__ManagementClientId Auth0__ManagementAudience Auth0__DatabaseConnection \
-                Auth0__AdminRoleId Auth0__SessionRevocationClientId Auth0__InstrumentationClientId \
+                Auth0__AdminRoleId Auth0__BuildingCreatorRoleId Auth0__SessionRevocationClientId Auth0__InstrumentationClientId \
                 Auth0__BuildingInvitationClientId BuildingControl__MaxBuildings Telemetry__MaxBuildings Map__TileUrl; do
                 [[ -n "${settings[$key]+present}" ]] || fail "settings file is missing a required key"
             done
-            if ! printf '%s' "${settings[Map__TileUrl]}" | python3 -c '
+            if [[ ! "${settings[MAPTILER_API_KEY]-}" =~ [^[:space:]] ]] &&
+                ! printf '%s' "${settings[Map__TileUrl]}" | python3 -c '
 import sys
 from urllib.parse import urlsplit
 
@@ -259,7 +260,8 @@ else:
                 fail "Security__Authority must match the configured Auth0 domain"
             [[ "${settings[Auth0__ManagementAudience]}" == "https://${settings[Auth0__Domain]}/api/v2/" ]] ||
                 fail "Auth0__ManagementAudience must match the configured Auth0 domain"
-            if [[ "${settings[Map__TileUrl]}" != "https://tile.openstreetmap.org/{z}/{x}/{y}.png" ||
+            if [[ ! "${settings[MAPTILER_API_KEY]-}" =~ [^[:space:]] ]] &&
+                [[ "${settings[Map__TileUrl]}" != "https://tile.openstreetmap.org/{z}/{x}/{y}.png" ||
                 -n "${settings[Map__AttributionText]+present}" ||
                 -n "${settings[Map__AttributionUrl]+present}" ]]; then
                 [[ -n "${settings[Map__AttributionText]+present}" &&

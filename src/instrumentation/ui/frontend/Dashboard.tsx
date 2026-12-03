@@ -4,9 +4,15 @@ import { signalBuildingUnavailable } from '../../../shared/frontend/building-sel
 import { selectedBuildingId, withBuildingSelection } from '../../../shared/frontend/building-selection.js';
 import type { ReactElement, ReactNode } from 'react';
 import { Box, Paper } from '@mui/material';
+import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined';
+import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined';
+import LightbulbOutlinedIcon from '@mui/icons-material/LightbulbOutlined';
+import PersonOutlineIcon from '@mui/icons-material/PersonOutlined';
 import { controllerStatusLabel, eventTypeLabel, localize as t } from './localization.en.js';
 import { getTotals, startTelemetryPolling } from './telemetry';
 import AccountActions from './AccountActions.js';
+import TrafficMonitor from './TrafficMonitor.js';
+import { apiPath } from './api-path.js';
 import { AuthenticationRequiredError, fetchWithAuthentication } from './auth-session.js';
 import type {
   ControllerDto,
@@ -19,7 +25,7 @@ import type {
 type DashboardState =
   | { kind: 'waiting' }
   | { kind: 'selection-required' }
-  | { kind: 'ready'; snapshot: TelemetrySnapshot }
+  | { kind: 'ready'; buildingId: string; snapshot: TelemetrySnapshot; eventsRequestedAt: number }
   | { kind: 'error' }
   | { kind: 'authentication-required' };
 
@@ -56,12 +62,13 @@ function Empty({ children, compact = false }: EmptyProps): ReactElement {
 
 function Summary({ totals, stale }: SummaryProps): ReactElement {
   const cards = [
-    { key: 'controllersOnline', value: totals.online, note: t('totalControllers', { count: totals.controllers }), accent: 'teal' },
-    { key: 'activeFaults', value: totals.faults, note: t('affectedControllers', { count: totals.faulted }), accent: totals.faults ? 'red' : 'green' },
-    { key: 'lightsOn', value: totals.lightsOn, note: t('fixtureTotal', { count: totals.strips }), accent: 'amber' },
-    { key: 'occupiedRooms', value: totals.presence, note: t('monitoredRooms', { count: totals.rooms }), accent: 'blue' }
+    { key: 'controllersOnline', value: totals.online, note: t('totalControllers', { count: totals.controllers }), accent: 'teal', Icon: AccountTreeOutlinedIcon },
+    { key: 'activeFaults', value: totals.faults, note: t('affectedControllers', { count: totals.faulted }), accent: totals.faults ? 'red' : 'green', Icon: WarningAmberOutlinedIcon },
+    { key: 'lightsOn', value: totals.lightsOn, note: t('fixtureTotal', { count: totals.strips }), accent: 'amber', Icon: LightbulbOutlinedIcon },
+    { key: 'occupiedRooms', value: totals.presence, note: t('monitoredRooms', { count: totals.rooms }), accent: 'blue', Icon: PersonOutlineIcon }
   ];
   return <>{cards.map(card => <Paper component="article" elevation={0} className={`summary-card accent-${card.accent}`} key={card.key}>
+    <span className="summary-icon" aria-hidden="true"><card.Icon /></span>
     <p className="summary-label">{t(stale && card.key === 'controllersOnline' ? 'controllersLastObservedOnline' : card.key)}</p>
     <div className="summary-value">{card.value}</div>
     <p className="summary-note">{card.note}</p>
@@ -156,9 +163,11 @@ export default function Dashboard({
     }
     setState({ kind: 'waiting' });
     let membershipCheck: Promise<void> | null = null;
+    let eventsRequestedAt = 0;
     return startTelemetryPolling({
     buildingId,
     fetcher: async (input, init) => {
+      if (input === apiPath('/api/events', buildingId)) eventsRequestedAt = Date.now();
       const response = await fetchWithAuthentication(input, init);
       if (response.status === 404 && !init.signal?.aborted) {
         if (!membershipCheck) {
@@ -172,7 +181,7 @@ export default function Dashboard({
       }
       return response;
     },
-    onSnapshot: snapshot => setState({ kind: 'ready', snapshot }),
+    onSnapshot: snapshot => setState({ kind: 'ready', buildingId, snapshot, eventsRequestedAt }),
     onError: error => setState({
       kind: error instanceof AuthenticationRequiredError ? 'authentication-required' : 'error'
     }),
@@ -180,7 +189,7 @@ export default function Dashboard({
     cancel: timer => window.clearInterval(timer)
     });
   }, [accountActive, buildingId]);
-  const readyState = state.kind === 'ready' ? state : null;
+  const readyState = state.kind === 'ready' && state.buildingId === buildingId ? state : null;
   const error = state.kind === 'error';
   const authenticationRequired = state.kind === 'authentication-required';
   const unavailable = error || authenticationRequired;
@@ -202,7 +211,7 @@ export default function Dashboard({
         <AccountActions /></>}
       {connectionStatus}
     </Box>}
-    <Box component="main">
+    <Box component={embedded ? 'div' : 'main'} role={embedded ? 'region' : undefined} className="instrumentation-content" aria-label={t('brandName')}>
       <section className="page-heading" aria-labelledby="pageTitle">
         <div>
           <p className="eyebrow">{t('liveMonitoring')}</p>
@@ -225,6 +234,10 @@ export default function Dashboard({
       }) : t('httpPollingUnknown')}</p>}
       {(stale || error) && <p className="telemetry-notice">{t(stale ? 'lastObservedNotice' : 'retryingTelemetry')}</p>}
       <section id="summaryCards" className="summary-grid" aria-label={t('buildingSummary')}>{unavailable ? <Empty>{t('liveSummaryUnavailable')}</Empty> : totals && <Summary totals={totals} stale={stale} />}</section>
+      {buildingId && accountActive && <TrafficMonitor key={buildingId} buildingId={buildingId} transport={readyState?.snapshot.transport ?? null}
+        faultEvents={readyState?.snapshot.events ?? null} faultRequestedAt={readyState?.eventsRequestedAt ?? null}
+        controllers={readyState?.snapshot.controllers ?? null} controllerRequestedAt={readyState?.eventsRequestedAt ?? null}
+        controllerStatusStale={stale} />}
       <div className="dashboard-grid"><div className="primary-column">
         <Paper component="section" elevation={0} className="panel activity-panel" aria-labelledby="activityTitle">
           <div className="section-heading"><div><p className="eyebrow">{t('buildingTotal')}</p><h2 id="activityTitle">{t('activityTitle')}</h2></div><p id="activityCaption" className="muted-caption">{totals && t(stale ? 'activityCaptionObserved' : 'activityCaption', { on: totals.lightsOn, total: totals.strips })}</p></div>

@@ -1,38 +1,58 @@
 import {
-  Cartesian2, Cartesian3, ImageryLayer,
+  Cartesian2, Cartesian3, Cartographic, ImageryLayer, Math as CesiumMath,
   Rectangle, ScreenSpaceEventHandler, ScreenSpaceEventType, SceneMode, UrlTemplateImageryProvider, VerticalOrigin, Viewer
 } from 'cesium';
 import type { Camera, Entity } from 'cesium';
-import type { BuildingMapHandle, MapBuilding, MapCameraView } from './building-map.js';
+import type { BuildingMapHandle, MapBuilding, MapCameraView, MapLocation, TileLayerConfig } from './building-map.js';
 import 'cesium/Build/Cesium/Widgets/widgets.css';
+
+const locationPin = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="44" viewBox="0 0 36 44">' +
+  '<path d="M18 42S3 24 3 17a15 15 0 1 1 30 0c0 7-15 25-15 25Z" fill="#175bc2" stroke="#fff" stroke-width="2"/>' +
+  '<circle cx="18" cy="17" r="5" fill="#fff"/></svg>'
+)}`;
+
+const markerResolution = 3;
 
 function buildingMarker(floorCount: number | undefined, selected: boolean): { image: string; height: number } {
   const floors = typeof floorCount === 'number' && Number.isSafeInteger(floorCount) &&
     floorCount >= 1 && floorCount <= 10 ? floorCount : 0;
-  const height = Math.max(44, 28 + floors * 9);
-  const base = height - 8;
-  const top = base - (floors ? floors * 9 : 24);
-  const front = selected ? '#174783' : '#edf4ff';
-  const side = selected ? '#103761' : '#b8cdea';
-  const roof = selected ? '#3874b6' : '#dbeafe';
+  const bodyHeight = floors ? floors * 12 : 30;
+  const height = Math.max(44, 31 + bodyHeight);
+  const base = 16 + bodyHeight;
+  const front = selected ? '#3275b9' : '#edf4ff';
+  const side = selected ? '#174b80' : '#b8cdea';
   const window = selected ? '#fff' : '#174783';
   const rows = Array.from({ length: floors }, (_, index) => {
-    const y = top + index * 9;
-    return `<g><path d="M6 ${y}H38" stroke="${window}" stroke-opacity=".45"/>
-      <rect x="12" y="${y + 2}" width="5" height="4" rx="1" fill="${window}"/>
-      <rect x="27" y="${y + 2}" width="5" height="4" rx="1" fill="${window}"/></g>`;
+    const y = index * 12;
+    const entrance = index === floors - 1;
+    return `<g data-floor="">
+      <g transform="translate(6 16) skewY(12.34)" fill="${window}">
+        <rect x="4" y="${y + 2}" width="5" height="6" rx=".5"/>
+        ${entrance
+          ? `<rect data-entrance="" x="14" y="${y + 2}" width="5" height="10" rx=".5"/>`
+          : `<rect x="14" y="${y + 2}" width="5" height="6" rx=".5"/>`}
+        <rect x="24" y="${y + 2}" width="5" height="6" rx=".5"/>
+      </g>
+      <path data-side-window="" d="M43 ${22 + y}l4 -2.4v5l-4 2.4Z" fill="${window}"/>
+    </g>`;
   }).join('');
-  const unknown = floors ? '' : `<text x="22" y="${top + 17}" text-anchor="middle" fill="${window}"
+  const unknown = floors ? '' : `<text x="22" y="38" text-anchor="middle" fill="${window}"
     font-family="sans-serif" font-size="16">?</text>`;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="56" height="${height}" viewBox="0 0 56 ${height}">
+  const outline = `M6 16L24 5L56 12L56 ${base - 4}L38 ${base + 7}L6 ${base}Z`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${64 * markerResolution}" height="${height * markerResolution}" viewBox="0 0 64 ${height}">
     <defs><radialGradient id="ground-shadow">
       <stop offset="0" stop-color="#18324b" stop-opacity=".24"/>
       <stop offset="1" stop-color="#18324b" stop-opacity="0"/>
     </radialGradient></defs>
-    <ellipse cx="28" cy="${height - 4}" rx="19" ry="4" fill="url(#ground-shadow)"/>
-    <path d="M6 ${top}L18 ${top - 7}H50L38 ${top}Z" fill="${roof}" stroke="#174783" stroke-width="1.5" stroke-linejoin="round"/>
-    <path d="M38 ${top}L50 ${top - 7}V${base - 7}L38 ${base}Z" fill="${side}" stroke="#174783" stroke-width="1.5" stroke-linejoin="round"/>
-    <path d="M6 ${top}H38V${base}H6Z" fill="${front}" stroke="#174783" stroke-width="1.5" stroke-linejoin="round"/>
+    <ellipse cx="32" cy="${height - 4}" rx="28" ry="4" fill="url(#ground-shadow)"/>
+    <path data-marker-halo="" d="${outline}" fill="none" stroke="#fff" stroke-width="6" stroke-linejoin="round"/>
+    ${selected ? `<path data-selection-outline="" d="${outline}" fill="none" stroke="#fff" stroke-width="5" stroke-linejoin="round"/>
+    <path d="${outline}" fill="none" stroke="#175bc2" stroke-width="2.5" stroke-linejoin="round"/>` : ''}
+    <path data-face="roof" d="M6 16L24 5L56 12L38 23Z" fill="#edf4ff" stroke="#90add0" stroke-width="1.5" stroke-linejoin="round"/>
+    <path d="M27 11l7 -4l8 2l-7 4Z" fill="#c5d5e8"/>
+    <path data-face="side" d="M38 23L56 12L56 ${base - 4}L38 ${base + 7}Z" fill="${side}" stroke="#174783" stroke-width="1.5" stroke-linejoin="round"/>
+    <path data-face="front" d="M6 16L38 23L38 ${base + 7}L6 ${base}Z" fill="${front}" stroke="#174783" stroke-width="1.5" stroke-linejoin="round"/>
     ${rows}${unknown}</svg>`;
   return { image: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`, height };
 }
@@ -57,9 +77,12 @@ export function createBuildingMap(
   tileUrl: string,
   onSelection: (id: string | null) => void,
   onError: () => void,
-  savedView?: MapCameraView
+  savedView?: MapCameraView,
+  layer?: TileLayerConfig
 ): BuildingMapHandle {
-  const imagery = new UrlTemplateImageryProvider({ url: tileUrl, maximumLevel: 19 });
+  const imagery = new UrlTemplateImageryProvider({ url: tileUrl,
+    maximumLevel: layer?.maximumLevel ?? 19,
+    tileWidth: layer?.tileSize ?? 256, tileHeight: layer?.tileSize ?? 256 });
   imagery.errorEvent.addEventListener(() => onError());
   const viewer = new Viewer(container, {
     baseLayer: new ImageryLayer(imagery),
@@ -77,16 +100,114 @@ export function createBuildingMap(
     showRenderLoopErrors: false,
     requestRenderMode: true
   });
+  viewer.useBrowserRecommendedResolution = false;
   viewer.scene.renderError.addEventListener(() => onError());
   viewer.scene.globe.maximumScreenSpaceError = 0.5;
   viewer.scene.screenSpaceCameraController.enableRotate = false;
   viewer.scene.screenSpaceCameraController.enableTilt = false;
-  const markerById = new Map<string, Entity>();
+  const markerById = new Map<string, { entity: Entity; name: string }>();
+  const tooltip = document.createElement('div');
+  tooltip.className = 'building-map-tooltip';
+  tooltip.hidden = true;
+  tooltip.setAttribute('aria-hidden', 'true');
+  container.appendChild(tooltip);
+  let tooltipAnchor: { x: number; y: number; left: number; top: number } | null = null;
+  let pointerPosition: Cartesian2 | null = null;
+  let cameraMoving = false;
+  let touchActive = false;
+  const hideTooltip = () => {
+    tooltip.hidden = true;
+    tooltipAnchor = null;
+  };
+  const onCanvasLeave = (event: MouseEvent) => {
+    pointerPosition = null;
+    if (!(event.relatedTarget instanceof Node && tooltip.contains(event.relatedTarget))) hideTooltip();
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      pointerPosition = null;
+      hideTooltip();
+    }
+  };
+  const onTouchStart = () => {
+    touchActive = true;
+    pointerPosition = null;
+    hideTooltip();
+  };
+  const onTouchEnd = (event: TouchEvent) => {
+    if (!touchActive) return;
+    touchActive = event.touches.length > 0;
+    pointerPosition = null;
+    hideTooltip();
+  };
+  viewer.scene.canvas.addEventListener('mouseleave', onCanvasLeave);
+  container.addEventListener('touchstart', onTouchStart);
+  document.addEventListener('touchend', onTouchEnd);
+  document.addEventListener('touchcancel', onTouchEnd);
+  tooltip.addEventListener('mouseleave', hideTooltip);
+  document.addEventListener('keydown', onKeyDown);
+  let locationPreview: MapLocation | null = null;
+  let locationPreviewEntity: Entity | null = null;
+  let locationPicker: ((location: MapLocation) => void) | null = null;
   const eventHandler = new ScreenSpaceEventHandler(viewer.scene.canvas);
+  const pickedMarker = (position: Cartesian2) => {
+    const picked = viewer.scene.pick(position);
+    return picked?.id && typeof picked.id.id === 'string' ? markerById.get(picked.id.id) : undefined;
+  };
+  const updateTooltip = (position: Cartesian2) => {
+    if (locationPicker || cameraMoving) {
+      hideTooltip();
+      return;
+    }
+    const { x, y } = position;
+    const marker = pickedMarker(position);
+    if (!marker) {
+      const anchor = tooltipAnchor;
+      if (!anchor || x < Math.min(anchor.x, anchor.left) ||
+          x > Math.max(anchor.x, anchor.left + tooltip.offsetWidth) ||
+          y < Math.min(anchor.y, anchor.top) ||
+          y > Math.max(anchor.y, anchor.top + tooltip.offsetHeight)) hideTooltip();
+      return;
+    }
+    tooltip.textContent = marker.name;
+    tooltip.hidden = false;
+    const left = x + 12 + tooltip.offsetWidth <= container.clientWidth ? x + 12 : x - 12 - tooltip.offsetWidth;
+    const top = y + 12 + tooltip.offsetHeight <= container.clientHeight ? y + 12 : y - 12 - tooltip.offsetHeight;
+    tooltipAnchor = { x, y, left: Math.max(0, left), top: Math.max(0, top) };
+    tooltip.style.left = `${tooltipAnchor.left}px`;
+    tooltip.style.top = `${tooltipAnchor.top}px`;
+  };
+  eventHandler.setInputAction((event: { endPosition: Cartesian2 }) => {
+    if (touchActive) return;
+    pointerPosition = event.endPosition;
+    updateTooltip(event.endPosition);
+  }, ScreenSpaceEventType.MOUSE_MOVE);
+  const removeCameraStartListener = viewer.camera.moveStart.addEventListener(() => {
+    cameraMoving = true;
+    hideTooltip();
+  });
+  const removeCameraEndListener = viewer.camera.moveEnd.addEventListener(() => {
+    cameraMoving = false;
+    if (pointerPosition) updateTooltip(pointerPosition);
+  });
   eventHandler.setInputAction((event: { position: Cartesian2 }) => {
-    const picked = viewer.scene.pick(event.position);
-    const id = picked?.id && typeof picked.id.id === 'string' && markerById.has(picked.id.id) ? picked.id.id : null;
-    onSelection(id);
+    if (locationPicker) {
+      const ellipsoid = viewer.scene.globe.ellipsoid;
+      const cartesian = viewer.camera.pickEllipsoid(event.position, ellipsoid);
+      if (!cartesian) return;
+      const cartographic = Cartographic.fromCartesian(cartesian, ellipsoid);
+      if (!cartographic) return;
+      const location = {
+        latitude: CesiumMath.toDegrees(cartographic.latitude),
+        longitude: CesiumMath.toDegrees(cartographic.longitude)
+      };
+      if (!Number.isFinite(location.latitude) || !Number.isFinite(location.longitude) ||
+          location.latitude < -90 || location.latitude > 90 ||
+          location.longitude < -180 || location.longitude > 180) return;
+      locationPicker(location);
+      return;
+    }
+    onSelection(pickedMarker(event.position)?.entity.id ?? null);
   }, ScreenSpaceEventType.LEFT_CLICK);
   let firstLocation = true;
   let lastSelectedLocation: string | null = null;
@@ -96,7 +217,8 @@ export function createBuildingMap(
 
   return {
     setBuildings(buildings, selectedId, authorizedBuildings) {
-      for (const entity of markerById.values()) viewer.entities.remove(entity);
+      hideTooltip();
+      for (const { entity } of markerById.values()) viewer.entities.remove(entity);
       markerById.clear();
       const located = buildings.filter(building =>
         typeof building.latitude === 'number' && Number.isFinite(building.latitude) &&
@@ -110,12 +232,14 @@ export function createBuildingMap(
           position: Cartesian3.fromDegrees(building.longitude!, building.latitude!),
           billboard: {
             image: marker.image,
-            width: 56,
-            height: marker.height,
+            // Cesium rasterizes SVGs at billboard dimensions before applying scale.
+            width: 64 * markerResolution,
+            height: marker.height * markerResolution,
+            scale: 1 / markerResolution,
             verticalOrigin: VerticalOrigin.BOTTOM
           }
         });
-        markerById.set(building.id, entity);
+        markerById.set(building.id, { entity, name: building.name });
       }
       const selected = located.find(building => building.id === selectedId);
       const selectedLocation = selected ? JSON.stringify([selected.id, selected.latitude, selected.longitude]) : null;
@@ -157,6 +281,22 @@ export function createBuildingMap(
       lastSelectedLocation = selectedLocation;
       viewer.scene.requestRender();
     },
+    setLocationPicker(onPick) {
+      locationPicker = onPick;
+      hideTooltip();
+    },
+    setLocationPreview(location) {
+      if (locationPreview?.latitude === location?.latitude &&
+          locationPreview?.longitude === location?.longitude) return;
+      if (locationPreviewEntity) viewer.entities.remove(locationPreviewEntity);
+      locationPreview = location;
+      locationPreviewEntity = location && viewer.entities.add({
+        id: 'building-location-preview',
+        position: Cartesian3.fromDegrees(location.longitude, location.latitude),
+        billboard: { image: locationPin, width: 36, height: 44, verticalOrigin: VerticalOrigin.BOTTOM }
+      });
+      viewer.scene.requestRender();
+    },
     getView() {
       return readMapCamera(viewer.camera, currentSelection, currentCatalog);
     },
@@ -167,6 +307,15 @@ export function createBuildingMap(
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      removeCameraStartListener();
+      removeCameraEndListener();
+      viewer.scene.canvas.removeEventListener('mouseleave', onCanvasLeave);
+      container.removeEventListener('touchstart', onTouchStart);
+      document.removeEventListener('touchend', onTouchEnd);
+      document.removeEventListener('touchcancel', onTouchEnd);
+      document.removeEventListener('keydown', onKeyDown);
+      hideTooltip();
+      tooltip.remove();
       eventHandler.destroy();
       if (!viewer.isDestroyed()) viewer.destroy();
     }

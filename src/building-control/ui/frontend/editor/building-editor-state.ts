@@ -89,7 +89,7 @@ export function newFloor(number: number): BuildingFloor {
 export function newRoom(x: number, z: number, width: number, depth: number, name: string, controllerId: string): BuildingRoom {
   return {
     id: newId('room'), name, x, z, width, depth,
-    sensor: { id: newId('sensor'), x, z, controllerId },
+    sensor: { id: newId('sensor'), x: snap(x + width / 2), z: snap(z + depth / 2), controllerId },
     doors: [], lights: []
   };
 }

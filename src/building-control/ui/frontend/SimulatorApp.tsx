@@ -109,7 +109,7 @@ function RoomInspector({
   </Paper>;
 }
 
-export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountNavigation?: boolean } = {}): React.JSX.Element {
+export function App({ showLegacyAccountNavigation = true, embedded = false }: { showLegacyAccountNavigation?: boolean; embedded?: boolean } = {}): React.JSX.Element {
   const accountActive = useAccountActive();
   const siteHeader = useBuildingSiteHeader();
   const buildingId = selectedBuildingId();
@@ -700,7 +700,7 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
         setEditorRouteRequested(false);
         setEditorRoute(false);
       }} />}
-      {!editorRoute && <Box component="main" className="simulator-main">
+      {!editorRoute && <Box component={embedded ? 'div' : 'main'} role={embedded ? 'region' : undefined} aria-label={t('appTitle')} className="simulator-main">
         <Box ref={desktopNavigationRef} className="desktop-floor-navigation" tabIndex={-1}>{navigation(false)}</Box>
         <Drawer open={navigationOpen} onClose={() => setNavigationOpen(false)}
           ModalProps={{ disableRestoreFocus: true }}

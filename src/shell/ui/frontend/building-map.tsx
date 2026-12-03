@@ -1,8 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { boundedRequest } from '../../../shared/frontend/account.js';
+import PrivacyTipOutlinedIcon from '@mui/icons-material/PrivacyTipOutlined';
+import ReportProblemOutlinedIcon from '@mui/icons-material/ReportProblemOutlined';
+import RefreshIcon from '@mui/icons-material/Refresh';
+import LayersOutlinedIcon from '@mui/icons-material/LayersOutlined';
 import { withBuildingSelection } from '../../../shared/frontend/building-selection.js';
 import { navigate } from '../../../shared/frontend/navigation.js';
+import type { BuildingStatus } from './building-status.js';
 import { dashboardText as text } from './dashboard-text.en.js';
 import { roleLabels } from './building-roles.js';
 import type { Role } from './building-roles.js';
@@ -17,8 +21,15 @@ export interface MapBuilding {
   floorCount?: number;
 }
 
+export interface MapLocation {
+  latitude: number;
+  longitude: number;
+}
+
 export interface BuildingMapHandle {
   setBuildings(buildings: readonly MapBuilding[], selectedId: string | null, authorizedBuildings: readonly MapBuilding[]): void;
+  setLocationPicker(onPick: ((location: MapLocation) => void) | null): void;
+  setLocationPreview(location: MapLocation | null): void;
   getView(): MapCameraView;
   resize(): void;
   destroy(): void;
@@ -35,12 +46,20 @@ export interface MapCameraView {
   roll: number;
 }
 
-interface TileConfig {
+export interface TileLayerConfig {
   tileUrl: string;
-  hostname: string;
-  origin: string;
   attributionText: string;
   attributionUrl: string;
+  tileSize?: number;
+  maximumLevel?: number;
+}
+
+export interface TileConfig extends TileLayerConfig {
+  hostname: string;
+  origin: string;
+  provider?: 'maptiler';
+  satellite?: TileLayerConfig;
+  hybrid?: TileLayerConfig;
 }
 
 export interface BuildingMapProps<T extends MapBuilding = MapBuilding> {
@@ -49,20 +68,22 @@ export interface BuildingMapProps<T extends MapBuilding = MapBuilding> {
   onSelectionChange: (id: string | null) => void | boolean;
   renderBuildingActions: (building: T) => ReactNode;
   pendingBuildingIds?: ReadonlySet<string>;
+  statusByBuilding?: Readonly<Record<string, BuildingStatus>>;
   active?: boolean;
+  onMapReadyChange?: (ready: boolean, loading?: boolean) => void;
+  locationPicking?: boolean;
+  locationPreview?: MapLocation | null;
+  onLocationPick?: (location: MapLocation) => void;
+  onManualCoordinateEntry?: () => void;
+  onCancelLocationPick?: () => void;
+  config: TileConfig | null;
+  mapEnabled: boolean;
+  mapRequestsMayBeQueued?: boolean;
+  mapPrivacyOpen?: boolean;
+  onMapPrivacy: (trigger: HTMLElement) => void;
 }
 
 type MapPhase = 'list-only' | 'loading' | 'ready' | 'error';
-
-const mapPrivacyPreferenceKey = 'devices.map-privacy-notice.v1';
-
-function readMapPrivacyPreference(): { visible: boolean; storageFailed: boolean } {
-  try {
-    return { visible: window.localStorage.getItem(mapPrivacyPreferenceKey) !== 'dismissed', storageFailed: false };
-  } catch {
-    return { visible: true, storageFailed: true };
-  }
-}
 
 export function hasMapLocation(building: MapBuilding): boolean {
   return typeof building.latitude === 'number' && Number.isFinite(building.latitude) &&
@@ -71,7 +92,56 @@ export function hasMapLocation(building: MapBuilding): boolean {
     building.longitude >= -180 && building.longitude <= 180;
 }
 
-export function parseTileConfig(value: unknown): TileConfig {
+function statusLabel(status: BuildingStatus): string | null {
+  switch (status.kind) {
+    case 'faulted': return text.buildingStatusFaulted;
+    case 'offline': return text.buildingStatusOffline;
+    case 'healthy': return text.buildingStatusHealthy;
+    case 'waiting': return text.buildingStatusWaiting;
+    case 'unavailable': return text.buildingStatusUnavailable;
+    case 'access-denied': return text.buildingStatusAccessDenied;
+    case 'checking': return null;
+  }
+}
+
+function statusDetails(status: BuildingStatus): Array<{ text: string; tone: 'faulted' | 'muted' }> {
+  switch (status.kind) {
+    case 'faulted': return [
+      {
+        text: (status.count === 1 ? text.buildingAttentionOne : text.buildingAttentionMany)
+          .replace('{count}', String(status.count)),
+        tone: 'faulted'
+      },
+      ...(status.offlineCount > 0 ? [{
+        text: (status.offlineCount === 1 ? text.buildingOfflineOne : text.buildingOfflineMany)
+          .replace('{count}', String(status.offlineCount)),
+        tone: 'muted' as const
+      }] : [])
+    ];
+    case 'offline': return [{
+      text: (status.count === 1 ? text.buildingOfflineOne : text.buildingOfflineMany)
+        .replace('{count}', String(status.count)),
+      tone: 'muted'
+    }];
+    case 'waiting': return [{ text: text.buildingStatusWaitingDetail, tone: 'muted' }];
+    case 'checking': return [{ text: text.buildingStatusChecking, tone: 'muted' }];
+    case 'unavailable': return [{ text: text.buildingStatusRetrying, tone: 'muted' }];
+    case 'access-denied': return [{ text: text.buildingStatusAccessDeniedDetail, tone: 'muted' }];
+    case 'healthy': return [];
+  }
+}
+
+function statusFingerprint(status: BuildingStatus): string {
+  return status.kind === 'faulted' ? `${status.kind}:${status.count}:${status.offlineCount}`
+    : status.kind === 'offline' ? `${status.kind}:${status.count}` : status.kind;
+}
+
+function formatStatusAnnouncement(status: BuildingStatus): string {
+  return [statusLabel(status), ...statusDetails(status).map(detail => detail.text)]
+    .filter((value): value is string => value !== null).join('. ');
+}
+
+function parseTileLayer(value: unknown): TileLayerConfig {
   if (!value || typeof value !== 'object' || !('tileUrl' in value) ||
       typeof value.tileUrl !== 'string') {
     throw new Error('Invalid map configuration');
@@ -81,7 +151,8 @@ export function parseTileConfig(value: unknown): TileConfig {
     throw new Error('Invalid map configuration');
   const sampleUrl = tileUrl.replaceAll('{z}', '0').replaceAll('{x}', '0').replaceAll('{y}', '0');
   const parsed = new URL(sampleUrl);
-  if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password)
+  if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password ||
+      parsed.hash || /[\s{}]/.test(sampleUrl))
     throw new Error('Invalid tile provider URL');
   if (!('attributionText' in value) || typeof value.attributionText !== 'string' ||
       !value.attributionText.trim() || !('attributionUrl' in value) || typeof value.attributionUrl !== 'string')
@@ -89,31 +160,66 @@ export function parseTileConfig(value: unknown): TileConfig {
   const attributionUrl = new URL(value.attributionUrl);
   if (attributionUrl.protocol !== 'https:' || attributionUrl.username || attributionUrl.password)
     throw new Error('Invalid map attribution URL');
+  const tileSize = 'tileSize' in value ? value.tileSize : undefined;
+  const maximumLevel = 'maximumLevel' in value ? value.maximumLevel : undefined;
+  if (tileSize !== undefined && tileSize !== 256 && tileSize !== 512 && tileSize !== 1024)
+    throw new Error('Invalid map tile size');
+  if (maximumLevel !== undefined && (typeof maximumLevel !== 'number' ||
+      !Number.isInteger(maximumLevel) || maximumLevel < 0 || maximumLevel > 22))
+    throw new Error('Invalid map maximum level');
+  return { tileUrl, attributionText: value.attributionText, attributionUrl: attributionUrl.href,
+    tileSize, maximumLevel };
+}
+
+export function parseTileConfig(value: unknown): TileConfig {
+  const road = parseTileLayer(value);
+  const parsed = new URL(road.tileUrl.replaceAll('{z}', '0').replaceAll('{x}', '0').replaceAll('{y}', '0'));
+  if (!value || typeof value !== 'object') throw new Error('Invalid map configuration');
+  const provider = 'provider' in value ? value.provider : undefined;
+  if (provider !== undefined && provider !== 'maptiler')
+    throw new Error('Invalid map provider');
+  if (provider === 'maptiler' && parsed.origin !== 'https://api.maptiler.com')
+    throw new Error('Invalid MapTiler origin');
+  const satellite = 'satellite' in value ? parseTileLayer(value.satellite) : undefined;
+  const hybrid = 'hybrid' in value ? parseTileLayer(value.hybrid) : undefined;
+  if ([satellite, hybrid].some(layer => layer && new URL(layer.tileUrl).origin !== parsed.origin))
+    throw new Error('Map layers must share the consented provider origin');
   return {
-    tileUrl, hostname: parsed.hostname, origin: parsed.origin,
-    attributionText: value.attributionText, attributionUrl: attributionUrl.href
+    ...road, hostname: parsed.hostname, origin: parsed.origin,
+    provider, satellite, hybrid
   };
 }
 
 export function BuildingMap<T extends MapBuilding>({
-  buildings, selectedId, onSelectionChange, renderBuildingActions, pendingBuildingIds, active = true
+  buildings, selectedId, onSelectionChange, renderBuildingActions, pendingBuildingIds, active = true,
+  statusByBuilding = {},
+  onMapReadyChange, locationPicking = false, locationPreview = null, onLocationPick,
+  onManualCoordinateEntry, onCancelLocationPick, config, mapEnabled, mapRequestsMayBeQueued = false,
+  mapPrivacyOpen = false, onMapPrivacy
 }: BuildingMapProps<T>): React.JSX.Element {
   const [query, setQuery] = useState('');
-  const [config, setConfig] = useState<{ kind: 'loading' | 'error' } | { kind: 'ready'; value: TileConfig }>({ kind: 'loading' });
-  const [configAttempt, setConfigAttempt] = useState(0);
-  const [mapPhase, setMapPhase] = useState<MapPhase>('loading');
+  const [mapPhase, setMapPhase] = useState<MapPhase>(mapEnabled ? 'loading' : 'list-only');
   const [mapAttempt, setMapAttempt] = useState(1);
   const [mapExpanded, setMapExpanded] = useState(true);
-  const [privacy, setPrivacy] = useState(readMapPrivacyPreference);
+  const [mapStyle, setMapStyle] = useState<'road' | 'satellite' | 'hybrid'>('road');
+  const [layersOpen, setLayersOpen] = useState(false);
+  const layersId = useId();
+  const layersTriggerRef = useRef<HTMLButtonElement>(null);
+  const layer = (mapStyle === 'satellite' ? config?.satellite : mapStyle === 'hybrid' ? config?.hybrid : config) ?? config;
+  const mapStyles: Array<'road' | 'satellite' | 'hybrid'> = ['road',
+    ...(config?.satellite ? ['satellite' as const] : []), ...(config?.hybrid ? ['hybrid' as const] : [])];
   const containerRef = useRef<HTMLDivElement>(null);
   const mapOptionsRef = useRef<HTMLButtonElement>(null);
-  const mapConfigLoadingRef = useRef<HTMLParagraphElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const mapPanelRef = useRef<HTMLElement>(null);
+  const mapPickStatusRef = useRef<HTMLParagraphElement>(null);
   const previousSelectedId = useRef(selectedId);
   const queryBeforeChange = useRef(query);
   const mapRef = useRef<BuildingMapHandle | null>(null);
   const savedView = useRef<MapCameraView | undefined>(undefined);
   const selectionCallback = useRef(onSelectionChange);
+  const previousStatuses = useRef(new Map<string, string>());
+  const [statusAnnouncement, setStatusAnnouncement] = useState('');
   selectionCallback.current = onSelectionChange;
   const visibleBuildingsRef = useRef<readonly T[]>([]);
   const normalizedQuery = query.trim().toLocaleLowerCase();
@@ -124,25 +230,35 @@ export function BuildingMap<T extends MapBuilding>({
   const selectionIsVisible = selectedId !== null && visibleBuildings.some(building => building.id === selectedId);
 
   useEffect(() => {
-    const controller = new AbortController();
-    let active = true;
-    setConfig({ kind: 'loading' });
-    void boundedRequest('/map/config', {
-      cache: 'no-store', credentials: 'same-origin', signal: controller.signal
-    }, async response => {
-      if (!response.ok) throw new Error('Map configuration request failed');
-      return parseTileConfig(await response.json() as unknown);
-    }).then(value => {
-      if (active) setConfig({ kind: 'ready', value });
-    }).catch(() => {
-      if (active) setConfig({ kind: 'error' });
-    });
-    return () => { active = false; controller.abort(); };
-  }, [configAttempt]);
+    const currentIds = new Set<string>();
+    const changes: string[] = [];
+    for (const building of buildings) {
+      const key = building.id.toLowerCase();
+      currentIds.add(key);
+      const status = statusByBuilding[key];
+      if (!status || status.kind === 'checking') continue;
+      const fingerprint = statusFingerprint(status);
+      const previous = previousStatuses.current.get(key);
+      if (previous !== undefined && previous !== fingerprint) {
+        changes.push(text.buildingStatusChanged
+          .replace('{name}', () => building.name)
+          .replace('{status}', () => formatStatusAnnouncement(status)));
+      }
+      previousStatuses.current.set(key, fingerprint);
+    }
+    for (const key of previousStatuses.current.keys()) {
+      if (!currentIds.has(key)) previousStatuses.current.delete(key);
+    }
+    if (changes.length > 0) {
+      setStatusAnnouncement(changes.length <= 3 ? changes.join(' ') :
+        text.buildingStatusesChanged.replace('{count}', String(changes.length)));
+    }
+  }, [buildings, statusByBuilding]);
 
   useEffect(() => {
-    if (configAttempt > 0 && config.kind === 'loading') mapConfigLoadingRef.current?.focus();
-  }, [config.kind, configAttempt]);
+    setMapPhase(mapEnabled ? 'loading' : 'list-only');
+    if (mapEnabled) setMapExpanded(true);
+  }, [mapEnabled]);
 
   useEffect(() => {
     const selectionChanged = previousSelectedId.current !== selectedId;
@@ -167,8 +283,38 @@ export function BuildingMap<T extends MapBuilding>({
     mapRef.current.setBuildings(visibleBuildings, selectionIsVisible ? selectedId : null, buildings);
   }, [buildings, mapPhase, selectedId, selectionIsVisible, visibleBuildings]);
 
+  useEffect(() => {
+    onMapReadyChange?.(mapPhase === 'ready' && active && mapEnabled && config !== null,
+      mapPhase === 'loading' && active && mapEnabled && config !== null);
+  }, [active, config, mapEnabled, mapPhase, onMapReadyChange]);
+
+  useEffect(() => {
+    if (!mapRef.current || mapPhase !== 'ready') return;
+    mapRef.current.setLocationPicker(locationPicking ? onLocationPick ?? null : null);
+  }, [locationPicking, mapPhase, onLocationPick]);
+
+  useEffect(() => {
+    if (!mapRef.current || mapPhase !== 'ready') return;
+    mapRef.current.setLocationPreview(locationPreview);
+  }, [locationPreview, mapPhase]);
+
+  useEffect(() => {
+    if (locationPicking) setMapExpanded(true);
+  }, [locationPicking]);
+
+  useEffect(() => {
+    if (locationPicking && mapExpanded) {
+      mapPanelRef.current?.scrollIntoView?.({ block: 'start' });
+      mapPickStatusRef.current?.focus();
+    }
+  }, [locationPicking, mapExpanded]);
+
+  useEffect(() => () => {
+    onMapReadyChange?.(false);
+  }, [onMapReadyChange]);
+
   useLayoutEffect(() => {
-    if (!active || mapAttempt === 0 || config.kind !== 'ready' || !containerRef.current) return;
+    if (!active || !mapEnabled || !config || !containerRef.current) return;
     let current = true;
     let failed = false;
     let created: BuildingMapHandle | undefined;
@@ -176,7 +322,8 @@ export function BuildingMap<T extends MapBuilding>({
     setMapPhase('loading');
     void import('./building-map-cesium.js').then(({ createBuildingMap }) => {
       if (!current) return;
-      return createBuildingMap(container, config.value.tileUrl, id => {
+      if (!layer) return;
+      return createBuildingMap(container, layer.tileUrl, id => {
         if (!current) return;
         if (id === null) selectionCallback.current(null);
         else if (visibleBuildingsRef.current.some(building => building.id === id && hasMapLocation(building)))
@@ -184,10 +331,11 @@ export function BuildingMap<T extends MapBuilding>({
       }, () => {
         if (!current) return;
         failed = true;
+        if (created) savedView.current = created.getView();
         created?.destroy();
         if (mapRef.current === created) mapRef.current = null;
         setMapPhase('error');
-      }, savedView.current);
+      }, savedView.current, layer);
     }).then(handle => {
       if (!handle) return;
       created = handle;
@@ -209,7 +357,7 @@ export function BuildingMap<T extends MapBuilding>({
       }
       created?.destroy();
     };
-  }, [active, config, mapAttempt]);
+  }, [active, config, layer, mapAttempt, mapEnabled]);
 
   useEffect(() => {
     if (mapExpanded) mapRef.current?.resize();
@@ -220,65 +368,12 @@ export function BuildingMap<T extends MapBuilding>({
     mapRef.current = null;
   }, []);
 
-  const loadMap = (): void => {
-    if (config.kind !== 'ready') return;
-    setMapExpanded(true);
-    setMapPhase('loading');
-    setMapAttempt(value => value + 1);
-  };
   const retryMap = (): void => {
-    mapOptionsRef.current?.focus();
+    (mapOptionsRef.current ?? searchRef.current)?.focus();
     setMapPhase('loading');
     setMapAttempt(value => value + 1);
   };
-  const continueListOnly = (): void => {
-    setMapAttempt(0);
-    setMapPhase('list-only');
-    setMapExpanded(false);
-  };
-  const togglePrivacy = (): void => {
-    try {
-      if (privacy.visible) window.localStorage.setItem(mapPrivacyPreferenceKey, 'dismissed');
-      else window.localStorage.removeItem(mapPrivacyPreferenceKey);
-      setPrivacy({ visible: !privacy.visible, storageFailed: false });
-    } catch {
-      setPrivacy({ visible: true, storageFailed: true });
-    }
-  };
-
   return <section className="building-dashboard-layout" aria-label={text.listHeading}>
-    {config.kind !== 'ready' && <aside className="building-map-notice" aria-label={text.mapPrivacyDetails}>
-      {config.kind === 'loading' && <p ref={mapConfigLoadingRef} role="status" tabIndex={-1}>{text.mapLoading}</p>}
-      {config.kind === 'error' && <div role="alert">
-        <p>{text.mapConfigUnavailable}</p>
-        <button type="button" onClick={() => {
-          setConfigAttempt(value => value + 1);
-        }}>{text.retryMapSettings}</button>
-      </div>}
-    </aside>}
-    {config.kind === 'ready' && <aside className={`building-map-notice${privacy.visible ? '' : ' building-map-notice--compact'}`}
-      aria-label={text.mapPrivacyDetails}>
-      {privacy.visible && <div>
-        <p>{text.mapPrivacyBrief} {text.providerHost} <code>{config.value.hostname}</code>.</p>
-        <details>
-          <summary>{text.mapPrivacyDetails}</summary>
-          <p>{text.mapPrivacy}</p>
-          {config.value.hostname === 'tile.openstreetmap.org'
-            ? <p><a href="https://osmfoundation.org/wiki/Privacy_Policy" target="_blank"
-              rel="noopener noreferrer">{text.osmPrivacy}</a>.</p>
-            : <p>{text.reviewProviderPrivacy}{' '}<a href={config.value.origin} target="_blank"
-              rel="noopener noreferrer">{text.providerWebsite}</a>.</p>}
-        </details>
-      </div>}
-      {(privacy.visible || mapPhase === 'list-only') && <p>{text.mapQueuedRequests}</p>}
-      {mapPhase === 'list-only' && <p role="status">{text.listOnlyMode}</p>}
-      {mapPhase === 'loading' && <p role="status">{text.mapLoading}</p>}
-      {mapPhase === 'error' && <div role="alert">
-        <p>{text.mapUnavailable}</p>
-        <button type="button" onClick={retryMap}>{text.retryMap}</button>
-      </div>}
-      {privacy.storageFailed && <p role="alert">{text.mapPrivacyStorageFailed}</p>}
-    </aside>}
     <div className="building-list-panel">
       <h2>{text.listHeading}</h2>
       <label className="building-search">{text.searchBuildings}
@@ -287,30 +382,43 @@ export function BuildingMap<T extends MapBuilding>({
       <p id="building-search-hint">{text.searchBuildingsHint}</p>
       {query && <button type="button" onClick={() => changeSearch('')}>{text.clearSearch}</button>}
       {buildings.length > 0 && <ul className="building-list">
-        {visibleBuildings.map(building => <li className="building-list-item" key={building.id}>
-          <div className="building-list-heading">
-            <button type="button" className="building-select" aria-pressed={selectedId === building.id}
-              aria-label={text.selectBuilding.replace('{name}', () => building.name)}
-              onClick={() => onSelectionChange(building.id)}>
-              <span>{building.name}</span>
-              {selectedId !== building.id && <span className="building-select-cue" aria-hidden="true">{text.select}</span>}
-            </button>
-            {selectedId === building.id && <span className="building-selected" role="status"
-              aria-label={text.selectedBuilding.replace('{name}', () => building.name)}>{text.selected}</span>}
-          </div>
-          <p className="building-role">{text.role}: {roleLabels[building.role]}</p>
-          <p>{typeof building.floorCount === 'number' && Number.isSafeInteger(building.floorCount) &&
-            building.floorCount >= 1 && building.floorCount <= 10
-            ? (building.floorCount === 1 ? text.floorCountOne : text.floorCountMany)
-              .replace('{count}', String(building.floorCount))
-            : text.floorCountUnavailable}</p>
-          {pendingBuildingIds?.has(building.id.toLowerCase()) && <p role="status">{text.detailsPendingBrief}</p>}
-          {!hasMapLocation(building) && <p className="building-location">{text.locationNotSet}</p>}
-          {selectedId === building.id && <>
-            <div className="building-item-actions">{renderBuildingActions(building)}</div>
-          </>}
-        </li>)}
+        {visibleBuildings.map(building => {
+          const status = statusByBuilding[building.id.toLowerCase()] ?? { kind: 'checking' as const };
+          const label = statusLabel(status);
+          const details = statusDetails(status);
+          return <li className="building-list-item" key={building.id}>
+            <div className="building-list-heading">
+              <button type="button" className="building-select" aria-pressed={selectedId === building.id}
+                aria-label={text.selectBuilding.replace('{name}', () => building.name)}
+                onClick={() => onSelectionChange(building.id)}>
+                <span>{building.name}</span>
+                {selectedId !== building.id && <span className="building-select-cue" aria-hidden="true">{text.select}</span>}
+              </button>
+              {label && <span className={`building-status-pill building-status-pill--${status.kind}`}>
+                {status.kind === 'faulted' && <ReportProblemOutlinedIcon aria-hidden="true" fontSize="small" />}
+                {label}
+              </span>}
+              {selectedId === building.id && <span className="building-selected" role="status"
+                aria-label={text.selectedBuilding.replace('{name}', () => building.name)}>{text.selected}</span>}
+            </div>
+            <p className="building-role">{text.role}: {roleLabels[building.role]}</p>
+            <p>{typeof building.floorCount === 'number' && Number.isSafeInteger(building.floorCount) &&
+              building.floorCount >= 1 && building.floorCount <= 10
+              ? (building.floorCount === 1 ? text.floorCountOne : text.floorCountMany)
+                .replace('{count}', String(building.floorCount))
+              : text.floorCountUnavailable}</p>
+            {details.map((detail, index) => <p key={`${status.kind}-${index}`}
+              className={`building-status-detail building-status-detail--${detail.tone}`}>{detail.text}</p>)}
+            {pendingBuildingIds?.has(building.id.toLowerCase()) && <p role="status">{text.detailsPendingBrief}</p>}
+            {!hasMapLocation(building) && <p className="building-location">{text.locationNotSet}</p>}
+            {selectedId === building.id && <>
+              <div className="building-item-actions">{renderBuildingActions(building)}</div>
+            </>}
+          </li>;
+        })}
       </ul>}
+      <p className="building-status-announcement" role="status" aria-label={text.buildingStatusAnnouncementLabel}
+        aria-atomic="true">{statusAnnouncement}</p>
       {buildings.length > 0 && visibleBuildings.length === 0 && <p role="status">{text.noSearchMatches}
       </p>}
       <button className="building-map-toggle" type="button" aria-expanded={mapExpanded}
@@ -318,28 +426,96 @@ export function BuildingMap<T extends MapBuilding>({
         {mapExpanded ? text.mapToggleHide : text.mapToggleShow}
       </button>
     </div>
-    <section className={`building-map-panel${mapExpanded ? ' building-map-panel--expanded' : ''}`}
+    <section ref={mapPanelRef} className={`building-map-panel${mapExpanded ? ' building-map-panel--expanded' : ''}`}
       aria-labelledby="building-map-title">
-      <h2 id="building-map-title">{text.mapHeading}</h2>
-      <p id="building-map-hint">{text.mapOpenHint}</p>
-      {config.kind === 'ready' && <>
-        {(mapPhase === 'loading' || mapPhase === 'ready') &&
-          <div className="building-map-viewport" ref={containerRef} role="img" aria-label={text.mapDescription}
+      <div className="building-map-heading">
+        <h2 id="building-map-title">{text.mapHeading}</h2>
+        {mapEnabled && (config?.satellite || config?.hybrid) && <div className="building-map-layers" onKeyDown={event => {
+          if (event.key === 'Escape' && layersOpen) {
+            event.stopPropagation();
+            setLayersOpen(false);
+            layersTriggerRef.current?.focus();
+          }
+        }}>
+          <button type="button" ref={layersTriggerRef} className="building-action-icon"
+            aria-expanded={layersOpen} aria-controls={layersId} onClick={() => setLayersOpen(open => !open)}>
+            <LayersOutlinedIcon aria-hidden="true" focusable="false" />{text.mapLayers}
+          </button>
+          {layersOpen && <fieldset id={layersId} className="building-map-layer-panel" onKeyDown={event => {
+            if (!(event.target instanceof HTMLInputElement) || event.target.type !== 'radio') return;
+            const direction = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 :
+              event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
+            if (!direction) return;
+            event.preventDefault();
+            const radios = Array.from(event.currentTarget.querySelectorAll<HTMLInputElement>('input[type="radio"]'));
+            const index = radios.indexOf(event.target);
+            if (index < 0) return;
+            const next = (index + direction + mapStyles.length) % mapStyles.length;
+            setMapPhase('loading');
+            setMapStyle(mapStyles[next]);
+            radios[next].focus();
+          }}>
+            <legend>{text.mapStyle}</legend>
+            <div className="building-map-style-options">
+              {mapStyles.map(style => <label key={style}>
+                <span aria-hidden="true" className={`building-map-style-preview building-map-style-preview--${style}`} />
+                <span><input type="radio" name={layersId} value={style} checked={mapStyle === style}
+                  onChange={() => {
+                    setMapPhase('loading');
+                    setMapStyle(style);
+                    setLayersOpen(false);
+                    layersTriggerRef.current?.focus();
+                  }} />{style === 'road' ? text.mapRoad : style === 'satellite' ? text.mapSatellite : text.mapHybrid}</span>
+              </label>)}
+            </div>
+          </fieldset>}
+        </div>}
+      </div>
+      {locationPicking && <div className="building-map-picker-status">
+        <p ref={mapPickStatusRef} role="status" tabIndex={-1}>{text.mapPickInstruction}</p>
+        {onManualCoordinateEntry && <button type="button" onClick={onManualCoordinateEntry}>
+          {text.enterCoordinatesManually}
+        </button>}
+        <button type="button" onClick={onCancelLocationPick}>{text.cancelMapPick}</button>
+      </div>}
+      <p id="building-map-hint">{mapPhase === 'list-only' ? text.mapStoppedHint :
+        locationPicking ? text.mapPickMapHint : text.mapOpenHint}</p>
+      <div className="building-map-feedback">
+        {!mapEnabled && <p role="status">{text.listOnlyMode}</p>}
+        {!mapEnabled && mapRequestsMayBeQueued && <p>{text.mapQueuedRequests}</p>}
+        {mapEnabled && mapPhase === 'loading' && <p role="status">{text.mapLoading}</p>}
+        {mapEnabled && mapPhase === 'error' && <div role="alert"><p>{text.mapUnavailable}</p>
+          {(config?.satellite || config?.hybrid) && <p>{text.mapLayerRecovery}</p>}
+          <button type="button" className="building-action-icon" onClick={retryMap}>
+            <RefreshIcon aria-hidden="true" focusable="false" />{text.retryMap}</button></div>}
+      </div>
+      <>
+        {mapEnabled && config && mapPhase !== 'error' &&
+          <div className={`building-map-viewport${locationPicking ? ' building-map-viewport--picking' : ''}`}
+            ref={containerRef} role="img"
+            aria-label={locationPicking ? text.mapPickDescription : text.mapDescription}
             aria-describedby="building-map-hint" />}
         <div className="building-map-footer">
           <div className="building-map-controls">
-            <button type="button" aria-expanded={privacy.visible} onClick={togglePrivacy}>
-              {privacy.visible ? text.dismissMapPrivacy : text.mapPrivacyButton}
-            </button>
-            <button ref={mapOptionsRef} type="button" onClick={mapPhase === 'list-only' ? loadMap : continueListOnly}>
-              {mapPhase === 'list-only' ? text.loadMap : text.listOnly}
-            </button>
+            <button ref={mapOptionsRef} type="button" data-map-privacy-trigger className="building-action-icon"
+              aria-expanded={mapPrivacyOpen} aria-controls={mapPrivacyOpen ? 'map-privacy-panel' : undefined}
+              onClick={event => onMapPrivacy(event.currentTarget)}>
+              <PrivacyTipOutlinedIcon aria-hidden="true" focusable="false" />{text.mapPrivacyButton}</button>
           </div>
-          {(mapPhase === 'loading' || mapPhase === 'ready') &&
-            <p className="building-map-credit"><a href={config.value.attributionUrl}
-              target="_blank" rel="noopener noreferrer">{config.value.attributionText}</a></p>}
+          {mapEnabled && config && layer && (mapPhase === 'loading' || mapPhase === 'ready') &&
+            <div className="building-map-credit">
+              {config.provider === 'maptiler' && <a className="building-map-provider-logo"
+                href="https://www.maptiler.com/" target="_blank" rel="noopener noreferrer">
+                <img src="https://api.maptiler.com/resources/logo.svg" alt={text.mapTiler} />
+              </a>}
+              <a href={layer.attributionUrl} target="_blank" rel="noopener noreferrer">{layer.attributionText}</a>
+              {config.provider === 'maptiler' && mapStyle !== 'satellite' && <>{' · '}
+                <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">
+                  {text.openStreetMap} {text.contributors}
+                </a></>}
+            </div>}
         </div>
-      </>}
+      </>
     </section>
   </section>;
 }

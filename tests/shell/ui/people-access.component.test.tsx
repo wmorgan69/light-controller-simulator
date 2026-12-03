@@ -16,7 +16,8 @@ const account: Account = {
 };
 let stopNavigation: (() => void) | undefined;
 const response = (value: unknown, status = 200) =>
-  new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
+  new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json',
+    'X-Total-Count': String(Array.isArray(value) ? value.length : 0) } });
 const catalog = [
   { id: firstId, name: 'North Campus', role: 'owner' },
   { id: secondId, name: 'South Annex', role: 'owner' }
@@ -56,7 +57,8 @@ it('lets a non-admin owner manage the selected building without loading global a
   expect(screen.getByRole('heading', { name: 'North Campus' })).toBeTruthy();
   expect(screen.queryByRole('link', { name: 'Users' })).toBeNull();
   expect(screen.getByRole('option', { name: 'Viewer building' })).toBeTruthy();
-  expect(screen.getByLabelText('Email address')).toBeTruthy();
+  fireEvent.click(screen.getByRole('tab', { name: 'Invitations' }));
+  expect(await screen.findByRole('textbox', { name: 'Email address' })).toBeTruthy();
   expect(fetcher.mock.calls.some(([url]) => String(url).startsWith('/api/accounts/users'))).toBe(false);
   fireEvent.change(screen.getByLabelText('Building'), { target: { value: secondId } });
   expect(await screen.findByRole('heading', { name: 'South Annex' })).toBeTruthy();
@@ -182,12 +184,12 @@ it.each(['completed', 'fenced'])(
     String(url).includes('/membership-attempts/') && init?.method === 'POST')).toHaveLength(1);
 });
 
-it('keeps the selected building when opening People and access from the account menu', async () => {
+it('keeps the selected building when opening Users & access from the account menu', async () => {
   window.history.replaceState({}, '', `/building-control/?buildingId=${firstId}`);
   setup();
   render(<AccountBoundary>{() => <p>Protected content</p>}</AccountBoundary>);
   fireEvent.click(await screen.findByRole('button', { name: 'Account menu' }));
-  expect(screen.getByRole('menuitem', { name: 'People and access' }).getAttribute('href'))
+  expect(screen.getByRole('menuitem', { name: 'Users & access' }).getAttribute('href'))
     .toBe(`/people?buildingId=${firstId}`);
   expect(screen.queryByRole('menuitem', { name: 'Manage users' })).toBeNull();
 });
@@ -196,6 +198,7 @@ it('guards building and section changes while an owner has an invitation draft',
   setup();
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   render(<PeopleAccess account={{ ...account, permissions: ['accounts:admin'] }} />);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Invitations' }));
   fireEvent.change(await screen.findByLabelText('Email address'), { target: { value: 'draft@example.test' } });
   fireEvent.change(screen.getByLabelText('Building'), { target: { value: secondId } });
   expect(window.location.search).toBe(`?buildingId=${firstId}`);
@@ -219,16 +222,23 @@ it.each([false, true])(
   });
   render(<><button>Outside</button>
     <AccountBoundary>{current => <PeopleAccess account={current} />}</AccountBoundary></>);
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Invitations' }));
   const email = await screen.findByLabelText('Email address');
   fireEvent.change(email, { target: { value: 'draft@example.test' } });
+  fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
+  fireEvent.click(screen.getByRole('button', { name: `Modify member ${memberId}` }));
   fireEvent.change(screen.getByLabelText(`Change role for ${memberId}`), { target: { value: 'editor' } });
+  fireEvent.click(screen.getByRole('tab', { name: 'Invitations' }));
   act(() => window.dispatchEvent(new Event('devices:authentication-required')));
   await waitFor(() => {
     expect(screen.getByRole('textbox', { name: 'Email address' })).toBe(email);
     expect((email as HTMLInputElement).disabled).toBe(false);
   });
   expect((email as HTMLInputElement).value).toBe('draft@example.test');
-  expect((screen.getByLabelText(`Change role for ${memberId}`) as HTMLSelectElement).value).toBe('editor');
+  fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
+  expect((screen.getByRole('combobox', { name: `Change role for ${memberId}` }) as HTMLSelectElement).value).toBe('editor');
+  fireEvent.click(screen.getByRole('tab', { name: 'Invitations' }));
   email.focus();
   expect(document.activeElement).toBe(email);
   owned = false;

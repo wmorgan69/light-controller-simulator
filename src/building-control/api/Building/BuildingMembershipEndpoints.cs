@@ -8,12 +8,23 @@ public static class BuildingMembershipEndpoints
     public static void MapBuildingMembershipEndpoints(this WebApplication app)
     {
         app.MapGet("/api/buildings/{buildingId:guid}/members",
-                (Guid buildingId, int? offset, int? limit, BuildingMembershipStore store) =>
-                    Results.Ok(store.ListMembers(buildingId, Math.Max(0, offset ?? 0),
-                        Math.Clamp(limit ?? 50, 1, 100))))
+                (Guid buildingId, int? offset, int? limit, HttpContext context, BuildingMembershipStore store) =>
+                {
+                    var owner = BuildingAuthorizationContext.GetUserAccountId(context);
+                    if (owner is null) return Results.Forbid();
+                    var page = store.ListMembersForOwnerWithTotalCount(buildingId, owner.Value,
+                        Math.Max(0, offset ?? 0), Math.Clamp(limit ?? 50, 1, 100));
+                    if (page.Role is null) return Results.NotFound();
+                    if (page.Role != BuildingRole.Owner)
+                        return Results.Problem(statusCode: StatusCodes.Status403Forbidden,
+                            title: "Building access denied", detail: "Your building role does not allow this action.");
+                    context.Response.Headers["X-Total-Count"] =
+                        page.TotalCount!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    return Results.Ok(page.Items);
+                })
             .RequireBuildingAccess(BuildingRole.Owner)
             .WithName("ListBuildingMembers")
-            .WithSummary("List building members using bounded pagination.");
+            .WithSummary("List building members using bounded pagination with an exact X-Total-Count header.");
 
         app.MapPut("/api/buildings/{buildingId:guid}/members/{userAccountId:guid}",
                 (Guid buildingId, Guid userAccountId, UpdateBuildingMemberRequest request,

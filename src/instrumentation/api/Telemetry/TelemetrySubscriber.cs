@@ -233,21 +233,36 @@ public sealed class TelemetrySubscriber : IHostedService
 
     public async Task PollOnceAsync(HttpClient http, Guid buildingId, CancellationToken cancellationToken)
     {
-        using var response = await SendAuthorizedGetAsync(http,
-            $"/api/buildings/{buildingId:D}/controller-snapshot", cancellationToken);
-        response.EnsureSuccessStatusCode();
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-        if (document.RootElement.ValueKind != JsonValueKind.Object ||
-            !document.RootElement.TryGetProperty("revision", out var revision) ||
-            !revision.TryGetInt64(out _) ||
-            !document.RootElement.TryGetProperty("controllers", out var controllersElement) ||
-            controllersElement.ValueKind != JsonValueKind.Array)
-            throw new InvalidDataException("Simulator returned an invalid controller snapshot.");
-        var snapshot = document.RootElement.Deserialize<BuildingControllerSnapshot>(InputJsonOptions)
-            ?? throw new InvalidDataException("Simulator returned a null controller snapshot.");
-        if (!stores.TryGet(buildingId, out var store) || !store.ApplySnapshot(snapshot))
-            throw new InvalidDataException("Simulator returned a stale controller snapshot.");
+        if (!stores.TryGet(buildingId, out var store))
+            throw new InvalidOperationException("The building is not registered for snapshot polling.");
+        try
+        {
+            using var response = await SendAuthorizedGetAsync(http,
+                $"/api/buildings/{buildingId:D}/controller-snapshot", cancellationToken);
+            response.EnsureSuccessStatusCode();
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("revision", out var revision) ||
+                !revision.TryGetInt64(out _) ||
+                !document.RootElement.TryGetProperty("controllers", out var controllersElement) ||
+                controllersElement.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException("Simulator returned an invalid controller snapshot.");
+            var snapshot = document.RootElement.Deserialize<BuildingControllerSnapshot>(InputJsonOptions)
+                ?? throw new InvalidDataException("Simulator returned a null controller snapshot.");
+            if (!store.ApplySnapshot(snapshot))
+                throw new InvalidDataException("Simulator returned a stale controller snapshot.");
+            stores.RecordTraffic(buildingId, "http", null, "snapshot.polled", "success");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            stores.RecordTraffic(buildingId, "http", null, "snapshot.failed", "error");
+            throw;
+        }
     }
 
     private async Task<HttpResponseMessage> SendAuthorizedGetAsync(
@@ -266,23 +281,33 @@ public sealed class TelemetrySubscriber : IHostedService
         RespectRequiredConstructorParameters = true
     };
 
-    public void ProcessTelemetryMessage(string? topic, string json)
+    public void ProcessTelemetryMessage(string? topic, string json, bool retained = false)
     {
         try
         {
-            var telemetry = JsonSerializer.Deserialize<DeviceTelemetry>(json, InputJsonOptions);
             var parts = topic?.Split('/');
             if (parts is not { Length: 5 } || parts[0] != "buildings" ||
                 !Guid.TryParseExact(parts[1], "D", out var buildingId) ||
                 parts[2] != "controllers" || parts[4] != "telemetry" ||
                 string.IsNullOrWhiteSpace(parts[3]) || parts[3].IndexOfAny(['+', '#', '\0']) >= 0 ||
-                !TelemetryStore.ValidTelemetry(telemetry) || parts[3] != telemetry!.ControllerId ||
                 !stores.TryGet(buildingId, out var store))
             {
-                logger.LogWarning("Rejected telemetry with an invalid topic, identity, or state");
+                logger.LogWarning("Rejected telemetry with an invalid topic or unknown building");
                 return;
             }
-            store.Ingest(telemetry);
+
+            var telemetry = JsonSerializer.Deserialize<DeviceTelemetry>(json, InputJsonOptions);
+            if (!TelemetryStore.ValidTelemetry(telemetry) || parts[3] != telemetry!.ControllerId)
+            {
+                logger.LogWarning("Rejected telemetry with an invalid identity or state");
+                return;
+            }
+            var heartbeat = telemetry.EventType == "heartbeat";
+            if (heartbeat && retained) return;
+            stores.RecordTraffic(buildingId, "mqtt", telemetry.ControllerId,
+                heartbeat ? "telemetry.heartbeat" : "telemetry.received", "received");
+            if (heartbeat) store.ObserveHeartbeat(telemetry);
+            else store.Ingest(telemetry);
         }
         catch (Exception exception)
         {
@@ -301,7 +326,8 @@ public sealed class TelemetrySubscriber : IHostedService
                 var created = new MqttClientFactory().CreateMqttClient();
                 created.ApplicationMessageReceivedAsync += args =>
                 {
-                    ProcessTelemetryMessage(args.ApplicationMessage.Topic, Encoding.UTF8.GetString(args.ApplicationMessage.Payload));
+                    ProcessTelemetryMessage(args.ApplicationMessage.Topic, Encoding.UTF8.GetString(args.ApplicationMessage.Payload),
+                        args.ApplicationMessage.Retain);
                     return Task.CompletedTask;
                 };
                 created.DisconnectedAsync += _ =>

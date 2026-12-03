@@ -47,6 +47,50 @@ function stubEmptyTelemetry(): void {
   })));
 }
 
+it('preserves the paused traffic view through dashboard failure and recovery', async () => {
+  let poll!: () => void;
+  let unavailable = false;
+  const nativeInterval = window.setInterval.bind(window);
+  vi.stubGlobal('setInterval', (callback: IntervalCallback, delay?: number) => {
+    if (delay === 1000 && typeof callback === 'function') { poll = () => callback(); return 42; }
+    return nativeInterval(callback, delay);
+  });
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const now = new Date();
+    if (url === apiPath('/api/traffic')) return {
+      status: 200, ok: true, json: async () => ({
+        observedAt: now.toISOString(), coverageStart: new Date(now.getTime() - 60000).toISOString(),
+        records: [{ id: 'm1', timestamp: now.toISOString(), source: 'mqtt',
+          controllerId: 'controller-1', activity: 'telemetry.received', outcome: 'received' }]
+      })
+    };
+    if (url === apiPath('/api/status')) return {
+      status: 200, ok: true, json: async () => ({
+        mqttConnected: true, httpAvailable: true, lastMqttConnectedAt: null, message: ''
+      })
+    };
+    return { status: unavailable ? 503 : 200, ok: !unavailable, json: async () => [] };
+  }));
+  render(<Dashboard showLegacyAccountNavigation={false} />);
+  const traffic = await screen.findByRole('region', { name: 'Recent traffic observations' });
+  expect(within(traffic).getByText('Other telemetry message received')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'MQTT' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+
+  unavailable = true;
+  await act(async () => { poll(); });
+  await screen.findByText('Instrumentation API unavailable');
+  expect(screen.getByRole('button', { name: 'Resume' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'MQTT' }).getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByText('MQTT status unavailable')).toBeTruthy();
+
+  unavailable = false;
+  await act(async () => { poll(); });
+  await screen.findByText('Waiting for simulator telemetry');
+  expect(screen.getByRole('button', { name: 'Resume' })).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: 'Recent traffic observations' })).getByText('controller-1')).toBeTruthy();
+});
+
 it('keeps the instrumentation product header and page title in standalone mode', async () => {
   stubEmptyTelemetry();
   render(<Dashboard showLegacyAccountNavigation={false} />);
@@ -56,6 +100,7 @@ it('keeps the instrumentation product header and page title in standalone mode',
   expect(screen.getByRole('link', { name: 'Lighting instrumentation home' }).getAttribute('href'))
     .toBe(`/instrumentation/?buildingId=${buildingId}`);
   expect(screen.getByRole('heading', { name: 'Lighting overview', level: 1 })).toBeTruthy();
+  expect(screen.getByRole('main')).toBeTruthy();
 });
 
 it('uses the building-site heading hierarchy and keeps status visible when embedded', async () => {
@@ -67,6 +112,8 @@ it('uses the building-site heading hierarchy and keeps status visible when embed
   expect(screen.queryByRole('link', { name: 'Lighting instrumentation home' })).toBeNull();
   expect(screen.queryByRole('heading', { name: 'Lighting overview', level: 1 })).toBeNull();
   expect(screen.getByRole('heading', { name: 'Lighting overview', level: 2 })).toBeTruthy();
+  expect(screen.queryByRole('main')).toBeNull();
+  expect(screen.getByRole('region', { name: 'Lighting' })).toBeTruthy();
   expect(screen.getByRole('status').textContent).toBe('Waiting for simulator telemetry');
   expect(screen.getByText('Updates automatically')).toBeTruthy();
 });

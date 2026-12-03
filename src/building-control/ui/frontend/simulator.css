@@ -107,6 +107,11 @@
 .editor-plan .editor-room.editor-selected { fill: #1d4ed8; stroke: #f8fafc; stroke-width: .2; }
 .editor-plan .editor-selected:not(.editor-room) { stroke: #f8fafc; stroke-width: .14; }
 .editor-drag-preview { pointer-events: none; fill: #60a5fa55; stroke: #f8fafc; stroke-width: .15; stroke-dasharray: .3 .2; }
+.editor-room-resize { cursor: nwse-resize; }
+.editor-resize-hit { fill: transparent; stroke: transparent; stroke-width: 44px; vector-effect: non-scaling-stroke; }
+.editor-resize-marker { fill: #1d4ed8; stroke: #1d4ed8; stroke-width: 20px; vector-effect: non-scaling-stroke; pointer-events: none; }
+.editor-resize-grip { fill: none; stroke: #f8fafc; stroke-width: 2; vector-effect: non-scaling-stroke; pointer-events: none; }
+.editor-room-resize:focus-visible { outline: 2px solid #f8fafc; }
 .simulator-app .MuiButton-root, .floor-navigation .MuiButton-root { min-height: 44px; text-transform: none; }
 .simulator-app .editor-entry[aria-disabled="true"] { color: #64748b; border-color: #94a3b8; }
 .simulator-app .MuiButton-root:focus-visible, .simulator-app .MuiCheckbox-root:focus-visible, .simulator-app summary:focus-visible, .simulator-app select:focus-visible, .floor-navigation .MuiButton-root:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }

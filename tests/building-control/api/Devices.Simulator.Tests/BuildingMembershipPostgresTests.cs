@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using Devices.Security;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
@@ -6,6 +7,93 @@ using Npgsql;
 [Collection(ControlDatabaseCollection.Name)]
 public sealed class BuildingMembershipPostgresTests
 {
+    [Fact]
+    public void OwnerMemberPagesRecheckRoleAndSuppressDataAndTotalsAfterOwnershipLoss()
+    {
+        ControlTestDatabase.Reset();
+        var building = new BuildingDesignStore(ControlTestDatabase.ConnectionString).BuildingId;
+        var owner = (Guid)ControlTestDatabase.Scalar(
+            $"SELECT user_account_id FROM control.building_member WHERE building_id = '{building}' AND role = 'owner'")!;
+        var otherOwner = Guid.NewGuid();
+        var store = new BuildingMembershipStore(ControlTestDatabase.ConnectionString);
+        Assert.Equal(BuildingMembershipChangeStatus.Changed,
+            store.SetRole(building, otherOwner, BuildingRole.Owner, Audit(owner)));
+        var allowed = store.ListMembersForOwnerWithTotalCount(building, owner, 0, 1);
+        Assert.Equal(BuildingRole.Owner, allowed.Role);
+        Assert.Equal(2L, allowed.TotalCount);
+        Assert.Single(allowed.Items);
+        var pastEnd = store.ListMembersForOwnerWithTotalCount(building, owner, 100, 1);
+        Assert.Equal(BuildingRole.Owner, pastEnd.Role);
+        Assert.Equal(2L, pastEnd.TotalCount);
+        Assert.Empty(pastEnd.Items);
+
+        Assert.Equal(BuildingMembershipChangeStatus.Changed,
+            store.SetExistingRole(building, owner, BuildingRole.Viewer, Audit(otherOwner)));
+        foreach (var offset in new[] { 0, 100 })
+        {
+            var denied = store.ListMembersForOwnerWithTotalCount(building, owner, offset, 1);
+            Assert.Equal(BuildingRole.Viewer, denied.Role);
+            Assert.Null(denied.TotalCount);
+            Assert.Empty(denied.Items);
+        }
+        Assert.Equal(BuildingMembershipChangeStatus.Changed, store.Remove(building, owner, Audit(otherOwner)));
+        var removed = store.ListMembersForOwnerWithTotalCount(building, owner, 0, 1);
+        Assert.Null(removed.Role);
+        Assert.Null(removed.TotalCount);
+        Assert.Empty(removed.Items);
+        var missing = store.ListMembersForOwnerWithTotalCount(Guid.NewGuid(), otherOwner, 100, 1);
+        Assert.Null(missing.Role);
+        Assert.Null(missing.TotalCount);
+        Assert.Empty(missing.Items);
+    }
+
+    [Fact]
+    public void MemberPagesReturnExactBuildingTotalIncludingEmptyAndPastEndPages()
+    {
+        ControlTestDatabase.ResetEmpty();
+        var owner = Guid.NewGuid();
+        var catalog = new BuildingCatalogStore(ControlTestDatabase.ConnectionString, 3);
+        var building = catalog.Create("Members", null, null, owner, Audit(owner)).Creation!.Building.Id;
+        var otherBuilding = catalog.Create("Other", null, null, owner, Audit(owner)).Creation!.Building.Id;
+        var store = new BuildingMembershipStore(ControlTestDatabase.ConnectionString);
+        Assert.Equal(BuildingMembershipChangeStatus.Changed,
+            store.SetRole(building, Guid.NewGuid(), BuildingRole.Viewer, Audit(owner)));
+        Assert.Equal(BuildingMembershipChangeStatus.Changed,
+            store.SetRole(building, Guid.NewGuid(), BuildingRole.Editor, Audit(owner)));
+        Assert.Equal(BuildingMembershipChangeStatus.Changed,
+            store.SetRole(otherBuilding, Guid.NewGuid(), BuildingRole.Operator, Audit(owner)));
+
+        var all = store.ListMembers(building, 0, 100);
+        Assert.Equal(3, all.Count);
+        var first = store.ListMembersWithTotalCount(building, 0, 2);
+        var last = store.ListMembersWithTotalCount(building, 2, 2);
+        Assert.Equal(3L, first.TotalCount);
+        Assert.Equal(all.Take(2), first.Items);
+        Assert.Equal(3L, last.TotalCount);
+        Assert.Equal(all.Skip(2), last.Items);
+        var pastEnd = store.ListMembersWithTotalCount(building, 3, 2);
+        Assert.Equal(3L, pastEnd.TotalCount);
+        Assert.Empty(pastEnd.Items);
+        var empty = store.ListMembersWithTotalCount(Guid.NewGuid(), 100, 2);
+        Assert.Equal(0L, empty.TotalCount);
+        Assert.Empty(empty.Items);
+    }
+
+    [Theory]
+    [InlineData(-1, 50)]
+    [InlineData(0, 0)]
+    [InlineData(0, 101)]
+    public void MemberCountPagesPreserveBoundedPaginationValidation(int offset, int limit)
+    {
+        var store = new BuildingMembershipStore("unused");
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            store.ListMembersWithTotalCount(Guid.NewGuid(), offset, limit));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            store.ListMembers(Guid.NewGuid(), offset, limit));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            store.ListMembersForOwnerWithTotalCount(Guid.NewGuid(), Guid.NewGuid(), offset, limit));
+    }
+
     [Fact]
     public void EmptyInitializationAndFirstCreationAreAtomic()
     {
@@ -26,6 +114,53 @@ public sealed class BuildingMembershipPostgresTests
     }
 
     [Fact]
+    public void CreatedBuildingsHaveIndependentBlankSavedAndActiveDesigns()
+    {
+        ControlTestDatabase.ResetEmpty();
+        var catalog = new BuildingCatalogStore(ControlTestDatabase.ConnectionString, 3);
+        var creator = Guid.NewGuid();
+        var first = catalog.Create("First", null, null, creator, Audit(creator)).Creation!.Building;
+        var firstBefore = new BuildingDesignStore(ControlTestDatabase.ConnectionString, first.Id).Read();
+        var second = catalog.Create("Second", null, null, creator, Audit(creator)).Creation!.Building;
+        var firstSnapshot = new BuildingDesignStore(ControlTestDatabase.ConnectionString, first.Id).Read();
+        var secondSnapshot = new BuildingDesignStore(ControlTestDatabase.ConnectionString, second.Id).Read();
+
+        foreach (var snapshot in new[] { firstSnapshot, secondSnapshot })
+        {
+            Assert.Equal(1, snapshot.EditRevision);
+            Assert.Equal(1, snapshot.Saved.Revision);
+            Assert.Equal(1, snapshot.Active.Revision);
+            Assert.Equal(20m, snapshot.Saved.Width);
+            Assert.Equal(20m, snapshot.Saved.Depth);
+            var floor = Assert.Single(snapshot.Saved.Floors);
+            Assert.Equal(1, floor.Number);
+            Assert.StartsWith("floor-", floor.Id);
+            Assert.StartsWith("controller-", floor.ControllerId);
+            Assert.Equal(0m, floor.ControllerX);
+            Assert.Equal(0m, floor.ControllerZ);
+            Assert.Empty(floor.Rooms);
+            Assert.Empty(floor.Walkways!);
+            Assert.Empty(floor.Stairs!);
+            Assert.Empty(BuildingDesignValidator.ValidateForSave(snapshot.Saved));
+            Assert.Equal(JsonSerializer.Serialize(snapshot.Saved), JsonSerializer.Serialize(snapshot.Active));
+        }
+
+        Assert.Equal(JsonSerializer.Serialize(firstBefore.Saved), JsonSerializer.Serialize(firstSnapshot.Saved));
+        Assert.NotEqual(firstSnapshot.Saved.Floors[0].Id, secondSnapshot.Saved.Floors[0].Id);
+        Assert.NotEqual(firstSnapshot.Saved.Floors[0].ControllerId, secondSnapshot.Saved.Floors[0].ControllerId);
+        Assert.Equal(BuildingRole.Owner, new BuildingMembershipStore(ControlTestDatabase.ConnectionString).FindRole(first.Id, creator));
+        Assert.Equal(1, Assert.Single(new BuildingMembershipStore(ControlTestDatabase.ConnectionString).ListForUser(creator),
+            building => building.Id == first.Id).FloorCount);
+
+        ControlTestDatabase.SeedTemplate(first.Id);
+        var existing = new BuildingDesignStore(ControlTestDatabase.ConnectionString, first.Id).Read();
+        catalog.Create("Third", null, null, creator, Audit(creator));
+        var afterCreation = new BuildingDesignStore(ControlTestDatabase.ConnectionString, first.Id).Read();
+        Assert.Equal(JsonSerializer.Serialize(existing.Saved), JsonSerializer.Serialize(afterCreation.Saved));
+        Assert.Equal(JsonSerializer.Serialize(existing.Active), JsonSerializer.Serialize(afterCreation.Active));
+    }
+
+    [Fact]
     public void ListForUserReturnsOnlyMembershipsWithRoleAndBuildingDetails()
     {
         ControlTestDatabase.ResetEmpty();
@@ -40,9 +175,9 @@ public sealed class BuildingMembershipPostgresTests
 
         var visible = memberships.ListForUser(firstUser);
         Assert.Equal(2, visible.Count);
-        Assert.Equal(new AuthorizedBuilding(first.Id, "Alpha", 12.5, -23.25, "owner", "1", 4), visible[0]);
-        Assert.Equal(new AuthorizedBuilding(second.Id, "Beta", null, null, "viewer", "1", 4), visible[1]);
-        Assert.Equal(new AuthorizedBuilding(second.Id, "Beta", null, null, "owner", "1", 4),
+        Assert.Equal(new AuthorizedBuilding(first.Id, "Alpha", 12.5, -23.25, "owner", "1", 1), visible[0]);
+        Assert.Equal(new AuthorizedBuilding(second.Id, "Beta", null, null, "viewer", "1", 1), visible[1]);
+        Assert.Equal(new AuthorizedBuilding(second.Id, "Beta", null, null, "owner", "1", 1),
             Assert.Single(memberships.ListForUser(secondUser)));
         Assert.Empty(memberships.ListForUser(Guid.NewGuid()));
     }
@@ -56,11 +191,12 @@ public sealed class BuildingMembershipPostgresTests
             .Create("Floor count", 51.8139, -8.3986, owner, Audit(owner)).Creation!.Building;
         var store = new BuildingDesignStore(ControlTestDatabase.ConnectionString, building.Id);
         var initial = store.Read();
+        var template = BuildingDesignSeed.Create();
         var saved = store.Save(initial.EditRevision,
-            initial.Saved with { Floors = initial.Saved.Floors.Take(3).ToArray() });
+            template with { Floors = template.Floors.Take(3).ToArray() });
         Assert.Equal(BuildingDesignStoreStatus.Success, saved.Status);
         var memberships = new BuildingMembershipStore(ControlTestDatabase.ConnectionString);
-        Assert.Equal(4, Assert.Single(memberships.ListForUser(owner)).FloorCount);
+        Assert.Equal(1, Assert.Single(memberships.ListForUser(owner)).FloorCount);
 
         Assert.Equal(BuildingDesignStoreStatus.Success, store.ActivateSaved(saved.Snapshot.Saved.Revision).Status);
         Assert.Equal(3, Assert.Single(memberships.ListForUser(owner)).FloorCount);

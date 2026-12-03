@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Map privacy choice - UX concept</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f3f6fa; color: #17243a; font: 16px/1.5 "Segoe UI", sans-serif; }
+  button { font: inherit; cursor: pointer; }
+  button:focus-visible, summary:focus-visible { outline: 3px solid #175bc2; outline-offset: 3px; }
+  button.choice { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 48px; padding: .7rem 1rem; border: 1px solid #285da7; border-radius: .5rem; background: white; color: #174783; font-weight: 600; }
+  button.choice:hover { background: #edf4ff; }
+  button.choice svg { width: 1.25rem; height: 1.25rem; flex: none; }
+  .prototype { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding: .8rem 1.5rem; background: #17243a; color: white; font-size: .875rem; }
+  .prototype p { margin: 0; }
+  .prototype button { min-height: 44px; padding: .5rem .75rem; border: 1px solid #b1c2d7; border-radius: .4rem; background: transparent; color: white; }
+  .site-header { display: flex; justify-content: space-between; gap: 1rem; padding: 1rem max(1.5rem, calc((100vw - 1300px)/2)); background: white; border-bottom: 1px solid #d5deea; }
+  .site-header span { color: #526278; }
+  main { padding: 2rem 1.5rem; }
+  .first-choice { max-width: 42rem; margin: 3rem auto; padding: 2rem; background: white; border: 1px solid #d5deea; border-radius: 1rem; box-shadow: 0 8px 28px #17243a0d; }
+  .eyebrow { margin: 0 0 .5rem; color: #146c66; font-size: .75rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+  h1, h2, p { margin-top: 0; }
+  h1 { margin-bottom: .75rem; font-size: clamp(1.6rem, 3vw, 2rem); line-height: 1.2; }
+  h2 { font-size: 1.2rem; }
+  .lead { color: #526278; }
+  .provider { margin: 1.5rem 0; padding: 1rem; border-radius: .6rem; background: #f3f6fa; overflow-wrap: anywhere; }
+  .provider p { margin: .25rem 0 0; }
+  details { margin: 1rem 0; }
+  summary { min-height: 44px; padding: .5rem 0; color: #174783; cursor: pointer; }
+  .actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.5rem; }
+  .note { margin: 1rem 0 0; color: #526278; font-size: .9rem; }
+  .dashboard { max-width: 1300px; margin: 0 auto; }
+  .dashboard h1 { margin-bottom: .35rem; }
+  .banner, .panel { padding: 1.25rem; border: 1px solid #d5deea; border-radius: .75rem; background: white; }
+  .banner { margin: 1.5rem 0; background: #eaf3ff; }
+  .grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(18rem, 2fr); gap: 1.25rem; align-items: start; }
+  .map-illustration { display: grid; place-items: center; min-height: 20rem; background: #e8eee8; border-radius: .5rem; color: #405c4c; text-align: center; }
+  .map-illustration span { padding: .5rem; background: white; border-radius: .4rem; }
+  .map-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem; margin-top: .5rem; }
+  .link-button { min-height: 44px; padding: .25rem 0; border: 0; background: transparent; color: #174783; text-align: left; text-decoration: underline; text-underline-offset: .15em; }
+  .credit { color: #526278; font-size: .9rem; }
+  .building { padding: 1rem; border: 1px solid #80a9e3; border-radius: .5rem; background: #f1f6ff; }
+  .building p:last-child { margin-bottom: 0; }
+  .selected { color: #146c66; font-size: .85rem; font-weight: 600; }
+  .status { padding: 1rem; border-radius: .5rem; background: #f3f6fa; }
+  dialog { width: min(38rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); padding: 1.5rem; border: 1px solid #d5deea; border-radius: 1rem; color: #17243a; box-shadow: 0 24px 80px #17243a40; }
+  dialog::backdrop { background: #17243a80; }
+  dialog .current { font-weight: 600; }
+  [hidden] { display: none !important; }
+  @media (max-width: 760px) {
+    .site-header { padding: 1rem; }
+    main { padding: 1rem; }
+    .first-choice { margin: 1rem auto; padding: 1.25rem; }
+    .actions { flex-direction: column; }
+    .actions button { width: 100%; }
+    .grid { display: flex; flex-direction: column-reverse; }
+    .grid > * { width: 100%; }
+    .map-illustration { min-height: 13rem; }
+  }
+</style>
+</head>
+<body>
+<aside class="prototype" aria-label="Concept information">
+  <p><strong>Interactive design concept</strong> &mdash; fictional data, no map requests or saved preference.</p>
+  <button id="restart" type="button">Restart concept</button>
+</aside>
+<header class="site-header"><strong>Building systems</strong><span>Buildings &nbsp; / &nbsp; Demo account</span></header>
+<main>
+  <section id="first-choice" class="first-choice" aria-labelledby="choice-title">
+    <p class="eyebrow">One-time browser preference</p>
+    <h1 id="choice-title" tabindex="-1">Would you like to use the map?</h1>
+    <p class="lead">The map helps you explore building locations. You can also use every building action from the list.</p>
+    <div class="provider">
+      <strong>Before the map loads</strong>
+      <p>Map images from <strong>tile.openstreetmap.org</strong> share your IP address and the approximate area viewed with the provider.</p>
+    </div>
+    <details>
+      <summary>What information is shared?</summary>
+      <p>The provider may also receive browser information, referrer and access time. Building names, IDs and exact marker coordinates are not sent to the provider.</p>
+      <p><a href="https://osmfoundation.org/wiki/Privacy_Policy" target="_blank" rel="noopener noreferrer">OpenStreetMap Foundation privacy policy</a></p>
+    </details>
+    <div class="actions">
+      <button class="choice" type="button" data-choice="map"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15"/></svg>Load map</button>
+      <button class="choice" type="button" data-choice="list"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 6h12M9 12h12M9 18h12M3 6h2M3 12h2M3 18h2"/></svg>Use list only</button>
+    </div>
+    <p class="note">Your choice would be remembered in this browser. You can change it later under <strong>Map privacy</strong>.</p>
+  </section>
+
+  <section id="dashboard" class="dashboard" aria-labelledby="dashboard-title" hidden>
+    <p class="eyebrow">Your workspace</p>
+    <h1 id="dashboard-title" tabindex="-1">Your buildings</h1>
+    <p class="lead">Select a building to open its systems and manage access.</p>
+    <div class="banner"><strong>Your building invitations</strong> &nbsp; No pending invitations.</div>
+    <div class="grid">
+      <section class="panel" aria-labelledby="map-title">
+        <h2 id="map-title">Building map</h2>
+        <div id="map-on">
+          <div class="map-illustration"><span>Schematic map &mdash; fictional location</span></div>
+        </div>
+        <p id="map-off" class="status" hidden>The map is off. All building actions are available in the list.</p>
+        <div class="map-footer">
+          <button id="open-settings" class="link-button" type="button">Map privacy</button>
+          <span id="credit" class="credit">Map attribution shown here</span>
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="buildings-title">
+        <h2 id="buildings-title">Authorized buildings</h2>
+        <article class="building">
+          <strong>North Campus</strong> &nbsp; <span class="selected">Selected</span>
+          <p>Role: Owner &middot; 3 floors</p>
+          <p>Building Control &nbsp; &middot; &nbsp; Lighting Instrumentation</p>
+        </article>
+      </section>
+    </div>
+  </section>
+</main>
+<dialog id="settings" aria-labelledby="settings-title">
+  <h2 id="settings-title">Map privacy</h2>
+  <p id="current-choice" class="current"></p>
+  <p>Map images share your IP address and the approximate area viewed with tile.openstreetmap.org. All building actions remain available without the map.</p>
+  <details>
+    <summary>What information is shared?</summary>
+    <p>The provider may also receive browser information, referrer and access time. Building names, IDs and exact marker coordinates are not sent to the provider.</p>
+    <p><a href="https://osmfoundation.org/wiki/Privacy_Policy" target="_blank" rel="noopener noreferrer">OpenStreetMap Foundation privacy policy</a></p>
+  </details>
+  <p class="note">After turning off the map, already queued tile requests may still start or finish.</p>
+  <div class="actions">
+    <button id="change-choice" class="choice" type="button"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15"/></svg><span id="change-label"></span></button>
+    <button id="cancel" class="choice" type="button"><svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 6l12 12M18 6 6 18"/></svg>Cancel</button>
+  </div>
+</dialog>
+<script>
+  const first = document.getElementById('first-choice');
+  const dashboard = document.getElementById('dashboard');
+  const settings = document.getElementById('settings');
+  const openSettings = document.getElementById('open-settings');
+  let choice = null;
+
+  function showDashboard(next) {
+    choice = next;
+    first.hidden = true;
+    dashboard.hidden = false;
+    document.getElementById('map-on').hidden = choice !== 'map';
+    document.getElementById('map-off').hidden = choice === 'map';
+    document.getElementById('credit').hidden = choice !== 'map';
+  }
+
+  document.querySelectorAll('[data-choice]').forEach(button => button.addEventListener('click', () => {
+    showDashboard(button.dataset.choice);
+    document.getElementById('dashboard-title').focus();
+  }));
+  openSettings.addEventListener('click', () => {
+    document.getElementById('current-choice').textContent = choice === 'map' ? 'Current choice: map on' : 'Current choice: list only';
+    document.getElementById('change-label').textContent = choice === 'map' ? 'Turn off map' : 'Load map';
+    settings.showModal();
+  });
+  document.getElementById('change-choice').addEventListener('click', () => {
+    showDashboard(choice === 'map' ? 'list' : 'map');
+    settings.close();
+    openSettings.focus();
+  });
+  document.getElementById('cancel').addEventListener('click', () => settings.close());
+  document.getElementById('restart').addEventListener('click', () => {
+    if (settings.open) settings.close();
+    choice = null;
+    dashboard.hidden = true;
+    first.hidden = false;
+    document.getElementById('choice-title').focus();
+  });
+</script>
+</body>
+</html>

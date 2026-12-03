@@ -229,6 +229,7 @@ jobs:
           export AUTH0_MANAGEMENT_AUDIENCE=http://test-oidc:8080/api/v2/
           export AUTH0_DATABASE_CONNECTION=Username-Password-Authentication
           export AUTH0_ADMIN_ROLE_ID=rol-ci-admin
+          export AUTH0_BUILDING_CREATOR_ROLE_ID=rol-ci-building-creator
           export AUTH0_REVOCATION_CLIENT_ID=ci-revoker
           export AUTH0_REVOCATION_CLIENT_SECRET=ci-revoker-secret
           export AUTH0_INSTRUMENTATION_CLIENT_ID=ci-instrumentation

@@ -197,7 +197,9 @@ public sealed class BuildingCatalogStore(string connectionString, int maximumBui
 
         var buildingId = Guid.CreateVersion7();
         var designId = Guid.CreateVersion7();
-        var designJson = JsonSerializer.Serialize(BuildingDesignSeed.Create(), JsonOptions);
+        var designJson = JsonSerializer.Serialize(new BuildingDesign(1, 20, 20,
+            [new FloorDesign($"floor-{Guid.NewGuid():D}", 1, $"controller-{Guid.NewGuid():D}",
+                0, 0, [], [], [])]), JsonOptions);
         using (var building = Command(connection, transaction, """
             INSERT INTO control.building
                 (id, name, latitude, longitude, created_by_user_id, saved_design_id, active_design_id, edit_revision)

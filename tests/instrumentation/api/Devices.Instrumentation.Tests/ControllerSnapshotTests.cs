@@ -22,6 +22,26 @@ public sealed class ControllerSnapshotTests
 
     public ControllerSnapshotTests() => TelemetryTestDatabase.Reset();
 
+    [Fact]
+    public void SnapshotAvailabilityExpiresAtTheConfiguredStaleThreshold()
+    {
+        const int staleAfterSeconds = 30;
+        var clock = new TestClock(new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var configuration = TelemetryTestDatabase.Configuration(new Dictionary<string, string?>
+        {
+            ["Telemetry:StaleAfterSeconds"] = staleAfterSeconds.ToString()
+        });
+        var store = new TelemetryStore(TelemetryTestDatabase.BuildingId, configuration, clock: clock);
+
+        Assert.False(store.HasCurrentSnapshot);
+        Assert.True(store.ApplySnapshot(new BuildingControllerSnapshot(0, [])));
+        Assert.True(store.HasCurrentSnapshot);
+        clock.Advance(TimeSpan.FromSeconds(staleAfterSeconds));
+        Assert.True(store.HasCurrentSnapshot);
+        clock.Advance(TimeSpan.FromTicks(1));
+        Assert.False(store.HasCurrentSnapshot);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -268,6 +288,12 @@ public sealed class ControllerSnapshotTests
             Assert.True(stores.TryGet(healthyBuilding, out var loadedStore));
             Assert.NotNull(loadedStore.GetController(controller.Id));
             Assert.Contains("HTTP fallback active", subscriber.Status.Message);
+            Assert.NotEmpty(stores.GetTrafficSnapshot(failedBuilding)!.Records);
+            Assert.All(stores.GetTrafficSnapshot(failedBuilding)!.Records,
+                record => Assert.Equal("error", record.Outcome));
+            Assert.NotEmpty(stores.GetTrafficSnapshot(healthyBuilding)!.Records);
+            Assert.All(stores.GetTrafficSnapshot(healthyBuilding)!.Records,
+                record => Assert.Equal("success", record.Outcome));
         }
         finally
         {
@@ -395,7 +421,7 @@ public sealed class ControllerSnapshotTests
             return (mode, request.RequestUri.AbsolutePath) switch
             {
                 (0, _) => Response(HttpStatusCode.OK, JsonSerializer.Serialize(new BuildingControllerSnapshot(1, controllers), options)),
-                (1, _) => Response(HttpStatusCode.InternalServerError, ""),
+                (1, _) => throw new HttpRequestException("Simulator is unavailable."),
                 (2, _) => Response(HttpStatusCode.OK, """{"controllers":[]}"""),
                 (3, _) => Response(HttpStatusCode.OK, JsonSerializer.Serialize(new BuildingControllerSnapshot(2, [controllers[0]]), options)),
                 (4, _) => Response(HttpStatusCode.NotFound, ""),
@@ -403,31 +429,54 @@ public sealed class ControllerSnapshotTests
             };
         }))
         { BaseAddress = new Uri("http://simulator") };
+        var stores = new TelemetryStoreRegistry(TelemetryTestDatabase.BuildingId, store);
         var subscriber = new TelemetrySubscriber(NullLogger<TelemetrySubscriber>.Instance,
-            TelemetryTestDatabase.Configuration(), store, new TestInstrumentationTokenProvider());
+            TelemetryTestDatabase.Configuration(), stores, new TestInstrumentationTokenProvider());
         await subscriber.PollOnceAsync(http, CancellationToken.None);
         Assert.Equal(new[] { snapshotPath }, calls);
         Assert.Equal(2, store.GetSnapshot().Count);
+        Assert.Collection(stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records,
+            record =>
+            {
+                Assert.Equal("http", record.Source);
+                Assert.Null(record.ControllerId);
+                Assert.Equal("snapshot.polled", record.Activity);
+                Assert.Equal("success", record.Outcome);
+                Assert.Equal(TimeSpan.Zero, record.Timestamp.Offset);
+            });
+        await subscriber.PollOnceAsync(http, CancellationToken.None);
+        Assert.Equal(2, stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records.Count);
         calls.Clear();
         mode = 1;
         await Assert.ThrowsAsync<HttpRequestException>(() => subscriber.PollOnceAsync(http, CancellationToken.None));
+        Assert.Equal("snapshot.failed", stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records[^1].Activity);
+        Assert.Equal("error", stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records[^1].Outcome);
         Assert.Equal(new[] { snapshotPath }, calls);
         Assert.Equal(2, store.GetSnapshot().Count);
         calls.Clear();
         mode = 2;
         await Assert.ThrowsAsync<InvalidDataException>(() => subscriber.PollOnceAsync(http, CancellationToken.None));
+        Assert.Equal("error", stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records[^1].Outcome);
         Assert.Equal(new[] { snapshotPath }, calls);
         Assert.Equal(2, store.GetSnapshot().Count);
         calls.Clear();
         mode = 3;
         await subscriber.PollOnceAsync(http, CancellationToken.None);
+        Assert.Equal("success", stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records[^1].Outcome);
         Assert.Equal(new[] { snapshotPath }, calls);
         Assert.Null(store.GetController(controllers[1].Id));
         calls.Clear();
         mode = 4;
         await Assert.ThrowsAsync<HttpRequestException>(() => subscriber.PollOnceAsync(http, CancellationToken.None));
+        Assert.Equal("error", stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records[^1].Outcome);
         Assert.Equal(new[] { snapshotPath }, calls);
         Assert.Single(store.GetSnapshot());
+        var recordsBeforeUnknownBuilding = stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records.Count;
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            subscriber.PollOnceAsync(http, Guid.NewGuid(), CancellationToken.None));
+        Assert.Equal(new[] { snapshotPath }, calls);
+        Assert.Equal(recordsBeforeUnknownBuilding,
+            stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records.Count);
     }
 
     private static DeviceTelemetry Event(string id, ControllerState state) =>
@@ -463,6 +512,13 @@ public sealed class ControllerSnapshotTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             Task.FromResult(respond(request));
+    }
+
+    private sealed class TestClock(DateTimeOffset now) : TimeProvider
+    {
+        private DateTimeOffset current = now;
+        public override DateTimeOffset GetUtcNow() => current;
+        public void Advance(TimeSpan duration) => current += duration;
     }
 
     private sealed class CaptureLogger : ILogger<TelemetryStore>

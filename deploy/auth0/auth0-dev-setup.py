@@ -303,6 +303,7 @@ def provision(api, domain, audience, connection_name, port, adopt_existing=False
         "AUTH0_MANAGEMENT_CLIENT_ID": management_id, "AUTH0_MANAGEMENT_CLIENT_SECRET": management_secret,
         "AUTH0_MANAGEMENT_AUDIENCE": management_audience,
         "AUTH0_DATABASE_CONNECTION": connection_name, "AUTH0_ADMIN_ROLE_ID": role_id,
+        "AUTH0_BUILDING_CREATOR_ROLE_ID": creator_id,
         "AUTH0_REVOCATION_CLIENT_ID": revocation_id, "AUTH0_REVOCATION_CLIENT_SECRET": revocation_secret,
         "AUTH0_INSTRUMENTATION_CLIENT_ID": instrumentation_id,
         "AUTH0_INSTRUMENTATION_CLIENT_SECRET": instrumentation_secret,
