@@ -289,7 +289,7 @@ jobs:
           curl --fail --silent --show-error --max-time 5 "$create_url" | jq -e --arg id "$building_id" 'length == 1 and .[0].id == $id'
           curl --fail --silent --show-error --max-time 5 "$control_url/access" | jq -e '.role == "owner"'
           curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-max-time 30 --max-time 5 --retry-all-errors --output "$response_file" "$control_url/controllers"
-          jq -e 'length == 0' "$response_file"
+          jq -e 'type == "array" and length == 1 and .[0].rooms == []' "$response_file"
           editor_revision=$(curl --fail --silent --show-error --max-time 5 "$control_url/building-editor" | jq -er '.editRevision')
           default_design=$(curl --fail --silent --show-error --max-time 5 "$control_url/building-editor/default-design")
           jq -n --argjson expectedRevision "$editor_revision" --argjson design "$default_design" \
