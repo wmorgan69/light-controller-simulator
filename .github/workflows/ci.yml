@@ -289,6 +289,16 @@ jobs:
           curl --fail --silent --show-error --max-time 5 "$create_url" | jq -e --arg id "$building_id" 'length == 1 and .[0].id == $id'
           curl --fail --silent --show-error --max-time 5 "$control_url/access" | jq -e '.role == "owner"'
           curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-max-time 30 --max-time 5 --retry-all-errors --output "$response_file" "$control_url/controllers"
+          jq -e 'length == 0' "$response_file"
+          editor_revision=$(curl --fail --silent --show-error --max-time 5 "$control_url/building-editor" | jq -er '.editRevision')
+          default_design=$(curl --fail --silent --show-error --max-time 5 "$control_url/building-editor/default-design")
+          jq -n --argjson expectedRevision "$editor_revision" --argjson design "$default_design" \
+            '{expectedRevision: $expectedRevision, design: $design}' \
+            | curl --fail --silent --show-error --max-time 10 --header 'Origin: http://localhost:5080' \
+              --header 'X-CSRF: 1' --header 'Content-Type: application/json' --data-binary @- \
+              --output "$response_file" "$control_url/building-editor/save"
+          jq -e '.activationStatus == "active" and (.activeDesign.floors | length == 4)' "$response_file"
+          curl --fail --silent --show-error --max-time 5 --output "$response_file" "$control_url/controllers"
           jq -e 'length == 4' "$response_file"
           absent_id=00000000-0000-0000-0000-000000000001
           for endpoint in "http://localhost:5080/api/building-control/buildings/$absent_id/controllers" "http://localhost:5080/api/instrumentation/buildings/$absent_id/telemetry"; do

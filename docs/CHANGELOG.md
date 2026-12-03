@@ -23,6 +23,7 @@ Usage figures cover the session in progress at the time of this snapshot, not th
 - Added live building-card operational/fault/unknown status, precise member/invitation pagination, explicit member editing, optional building-creation permission on account invitation and rate-limited resend for completed pending invitations.
 - Refreshed current screenshots and paced walkthroughs, including split view and a real room resize followed by undo/redo and persistence checks. Historical UX concepts remain labelled as history rather than final implementation.
 - Audited all four README files and the plan, technical and UX guides; added a [branch UAT acceptance guide](uat/branch-uat.md). Updated branch-coupled tests to scope map loading announcements and make MFA completion deterministic.
+- Updated the Compose CI smoke flow to verify that a newly created building is blank, then explicitly save and activate the optional four-floor template before exercising its devices.
 
 ## MapTiler upgrade — 2 December 2026
 
