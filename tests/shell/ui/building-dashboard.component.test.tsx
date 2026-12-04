@@ -11,13 +11,16 @@ import { installSessionBinding } from '../../../src/shared/frontend/session-bind
 import { Dashboard } from '../../../src/shell/ui/frontend/dashboard';
 import { BuildingMembers } from '../../../src/shell/ui/frontend/building-members';
 import { PeopleAccess } from '../../../src/shell/ui/frontend/people-access';
-import { BuildingMap, parseTileConfig } from '../../../src/shell/ui/frontend/building-map';
+import { BuildingMap as ControlledBuildingMap, parseTileConfig } from '../../../src/shell/ui/frontend/building-map';
+import type { BuildingMapProps } from '../../../src/shell/ui/frontend/building-map';
 import { PendingBuildingAttempts } from '../../../src/shell/ui/frontend/pending-building-attempts';
 import type { MapBuilding } from '../../../src/shell/ui/frontend/building-map';
 
 const engine = vi.hoisted(() => ({
   create: vi.fn(),
   update: vi.fn(),
+  setLocationPicker: vi.fn(),
+  setLocationPreview: vi.fn(),
   destroy: vi.fn(),
   getView: vi.fn()
 }));
@@ -39,7 +42,7 @@ const south: MapBuilding & { detailsRevision: string } = {
 };
 interface ResponseFixture {
   status: number; ok: boolean; json: () => Promise<unknown>; text: () => Promise<string>;
-  clone: () => ResponseFixture;
+  clone: () => ResponseFixture; headers: Headers;
 }
 const response = (status: number, body: unknown = {}): ResponseFixture => {
   const resolvedBody = body && typeof body === 'object' && 'role' in body && 'editorAllowed' in body &&
@@ -47,10 +50,24 @@ const response = (status: number, body: unknown = {}): ResponseFixture => {
       !('editorMfaRequired' in body)
     ? { ...body, editorMfaRequired: false } : body;
   return { status, ok: status >= 200 && status < 300, json: async () => resolvedBody,
+    headers: new Headers({ 'X-Total-Count': String(Array.isArray(resolvedBody) ? resolvedBody.length : 0) }),
     text: async () => JSON.stringify(resolvedBody), clone: () => response(status, resolvedBody) };
 };
+const telemetryController = (id: string, status: string) => ({
+  id, floor: 1, status, lastSeen: '2026-12-02T00:00:00Z', rooms: [], faults: [], revision: 1
+});
+const availableTransport = { mqttConnected: true, httpAvailable: true, buildingSnapshotAvailable: true };
 const actions = () => <a href="/building-control/">Open building</a>;
 const attribution = { attributionText: 'Example maps contributors', attributionUrl: 'https://tiles.example.test/credits' };
+const testMapConfig = parseTileConfig({ ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+function BuildingMap(props: Omit<BuildingMapProps<MapBuilding>, 'config' | 'mapEnabled' | 'onMapPrivacy'> &
+  { mapEnabled?: boolean; onMapPrivacy?: (trigger: HTMLElement) => void }): React.JSX.Element {
+  return <ControlledBuildingMap {...props} config={testMapConfig} mapEnabled={props.mapEnabled ?? true}
+    onMapPrivacy={props.onMapPrivacy ?? (() => {})} />;
+}
+const preferMap = (): void => {
+  window.localStorage.setItem('devices.map-choice.v1', JSON.stringify({ kind: 'map', origin: testMapConfig.origin }));
+};
 const shellStyles = readFileSync(resolve('src', 'shell', 'ui', 'frontend', 'shell.css'), 'utf8');
 let uninstallNavigation: (() => void) | null = null;
 let uninstallSessionBinding: (() => void) | null = null;
@@ -131,8 +148,12 @@ function RecheckDashboard({ members = false }: { members?: boolean }): React.JSX
 }
 
 beforeEach(() => {
+  window.localStorage.setItem('devices.map-choice.v1', JSON.stringify({ kind: 'list' }));
   vi.stubGlobal('crypto', webcrypto);
-  engine.create.mockResolvedValue({ setBuildings: engine.update, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy });
+  engine.create.mockResolvedValue({
+    setBuildings: engine.update, setLocationPicker: engine.setLocationPicker,
+    setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy
+  });
 });
 
 afterEach(() => {
@@ -214,6 +235,124 @@ it.each([undefined, 1, 10])('accepts legacy and bounded authorized-building floo
     ? response(200, [{ ...north, floorCount }]) : response(200, [])));
   render(<Dashboard account={account} />);
   expect(await screen.findByRole('link', { name: 'Lighting Instrumentation' })).toBeTruthy();
+});
+
+it.each([
+  {
+    controllers: [
+      telemetryController('controller-1', 'Healthy'),
+      telemetryController('controller-2', 'Faulted'),
+      telemetryController('controller-3', 'Offline')
+    ],
+    badge: 'Fault',
+    details: ['1 controller requires attention', '1 controller offline']
+  },
+  {
+    controllers: [telemetryController('controller-1', 'Offline')],
+    badge: 'Offline',
+    details: ['1 controller offline']
+  },
+  {
+    controllers: [],
+    badge: 'Waiting',
+    details: ['Waiting for telemetry.']
+  }
+])('shows the building status from instrumentation telemetry: $badge', async ({ controllers, badge, details }) => {
+  const telemetryPath = `/api/instrumentation/buildings/${buildingId}/telemetry`;
+  const transportPath = `/api/instrumentation/buildings/${buildingId}/status`;
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url === telemetryPath) return response(200, controllers);
+    if (url === transportPath) return response(200, availableTransport);
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<Dashboard account={account} />);
+
+  for (const detail of details) expect(await screen.findByText(detail)).toBeTruthy();
+  expect(screen.getByText(badge, { exact: true })).toBeTruthy();
+  expect(fetcher).toHaveBeenCalledWith(telemetryPath, expect.objectContaining({
+    cache: 'no-store', credentials: 'same-origin'
+  }));
+  expect(fetcher).toHaveBeenCalledWith(transportPath, expect.objectContaining({
+    cache: 'no-store', credentials: 'same-origin'
+  }));
+});
+
+it.each([
+  { description: 'failed telemetry request', status: 503, body: [] },
+  { description: 'invalid telemetry status', status: 200, body: [telemetryController('controller-1', 'unknown')] },
+  { description: 'invalid controller shape', status: 200, body: [{ status: 'Healthy' }] }
+])('shows unavailable telemetry instead of implying a healthy building after a $description', async ({ status, body }) => {
+  const telemetryPath = `/api/instrumentation/buildings/${buildingId}/telemetry`;
+  const transportPath = `/api/instrumentation/buildings/${buildingId}/status`;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url === telemetryPath) return response(status, body);
+    if (url === transportPath) return response(200, availableTransport);
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+
+  expect(await screen.findByText('Live telemetry unavailable; retrying automatically.')).toBeTruthy();
+  expect(screen.getByText('Unavailable', { exact: true })).toBeTruthy();
+});
+
+it('marks a building unavailable when all telemetry transports are down', async () => {
+  const telemetryPath = `/api/instrumentation/buildings/${buildingId}/telemetry`;
+  const transportPath = `/api/instrumentation/buildings/${buildingId}/status`;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url === telemetryPath) return response(200, [telemetryController('controller-1', 'Healthy')]);
+    if (url === transportPath) return response(200, {
+      mqttConnected: false, httpAvailable: false, buildingSnapshotAvailable: false
+    });
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+
+  expect(await screen.findByText('Live telemetry unavailable; retrying automatically.')).toBeTruthy();
+  expect(screen.getByText('Unavailable', { exact: true })).toBeTruthy();
+});
+
+it('shows healthy status after current telemetry arrives', async () => {
+  const telemetryPath = `/api/instrumentation/buildings/${buildingId}/telemetry`;
+  const transportPath = `/api/instrumentation/buildings/${buildingId}/status`;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url === telemetryPath) return response(200, [telemetryController('controller-1', 'Healthy')]);
+    if (url === transportPath) return response(200, availableTransport);
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+
+  expect(await screen.findByText('Operational', { exact: true })).toBeTruthy();
+  expect(document.querySelector('.building-status-detail')).toBeNull();
+});
+
+it('clearly marks a building when status access is denied', () => {
+  render(<ControlledBuildingMap buildings={[north]} selectedId={null} onSelectionChange={vi.fn()}
+    renderBuildingActions={actions} statusByBuilding={{ [buildingId]: { kind: 'access-denied' } }}
+    mapEnabled={false} config={testMapConfig} onMapPrivacy={() => {}} />);
+
+  expect(screen.getByText('Access unavailable', { exact: true })).toBeTruthy();
+  expect(screen.getByText(/Access may have changed/)).toBeTruthy();
+  expect(screen.queryByText(/retrying automatically/)).toBeNull();
+});
+
+it('announces status changes after the initial snapshot', async () => {
+  const statusByBuilding = { [buildingId]: { kind: 'healthy' as const } };
+  const props: BuildingMapProps<MapBuilding> = {
+    buildings: [north], selectedId: null, onSelectionChange: vi.fn(),
+    renderBuildingActions: actions, statusByBuilding, mapEnabled: false,
+    config: testMapConfig, onMapPrivacy: () => {}
+  };
+  const { rerender } = render(<ControlledBuildingMap {...props} />);
+  expect(screen.getByRole('status', { name: 'Building status updates' }).textContent).not.toContain('North Campus');
+  rerender(<ControlledBuildingMap {...props}
+    statusByBuilding={{ [buildingId]: { kind: 'faulted', count: 1, offlineCount: 0 } }} />);
+
+  expect(await screen.findByText('North Campus: Fault. 1 controller requires attention')).toBeTruthy();
 });
 
 it('opens verification only from Save when proof is missing, preserves the draft and never replays it', async () => {
@@ -549,6 +688,7 @@ it('retains an invitation draft while owner access needs MFA and recovers', asyn
     return response(200, []);
   }));
   render(<RecheckDashboard members />);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Invitations' }));
   fireEvent.change(await screen.findByLabelText('Email address'), { target: { value: 'invite@example.test' } });
   deny = true;
   fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
@@ -570,6 +710,7 @@ it('retains an owner role draft through MFA recovery after a rejected update', a
     return response(200, []);
   }));
   render(<BuildingMembers buildingId={buildingId} accountId={account.userId} onMembershipChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: `Modify member ${secondBuildingId}` }));
   fireEvent.change(await screen.findByLabelText(`Change role for ${secondBuildingId}`), { target: { value: 'editor' } });
   fireEvent.click(screen.getByRole('button', { name: 'Change role' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
@@ -588,7 +729,10 @@ it.each(['editor', 'denied'])('discards owner drafts after definitive access los
     return response(200, []);
   }));
   render(<RecheckDashboard members />);
+  fireEvent.click(await screen.findByRole('button', { name: `Modify member ${secondBuildingId}` }));
   fireEvent.change(await screen.findByLabelText(`Change role for ${secondBuildingId}`), { target: { value: 'editor' } });
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  fireEvent.click(screen.getByRole('tab', { name: 'Invitations' }));
   fireEvent.change(await screen.findByLabelText('Email address'), { target: { value: 'invite@example.test' } });
   access = loss;
   fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
@@ -601,8 +745,10 @@ it.each(['editor', 'denied'])('discards owner drafts after definitive access los
     fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
     fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
   }
-  expect((await screen.findByLabelText(`Change role for ${secondBuildingId}`) as HTMLSelectElement).value).toBe('viewer');
   expect((await screen.findByLabelText('Email address') as HTMLInputElement).value).toBe('');
+  fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
+  fireEvent.click(await screen.findByRole('button', { name: `Modify member ${secondBuildingId}` }));
+  expect((await screen.findByLabelText(`Change role for ${secondBuildingId}`) as HTMLSelectElement).value).toBe('viewer');
 });
 
 it('preserves an in-flight invitation marker when owner access is lost', async () => {
@@ -619,6 +765,7 @@ it('preserves an in-flight invitation marker when owner access is lost', async (
   });
   vi.stubGlobal('fetch', fetcher);
   render(<RecheckDashboard members />);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Invitations' }));
   fireEvent.change(await screen.findByLabelText('Email address'), { target: { value: 'invite@example.test' } });
   await waitFor(() => expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
@@ -661,6 +808,7 @@ it('moves focus out of owner controls when invitation reconciliation loses acces
     return response(200, []);
   }));
   render(<BuildingMembers buildingId={buildingId} accountId={account.userId} onMembershipChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Invitations' }));
   const check = await screen.findByRole('button', { name: 'Check invitation update' });
   check.focus();
   fireEvent.click(check);
@@ -681,6 +829,7 @@ it.each([false, true])('handles focus after account recheck denies owner access 
   }));
   render(<AccountBoundary>{value => <BuildingMembers buildingId={buildingId} accountId={value.userId}
     onMembershipChanged={() => {}} />}</AccountBoundary>);
+  fireEvent.click(await screen.findByRole('button', { name: `Modify member ${secondBuildingId}` }));
   const role = await screen.findByLabelText(`Change role for ${secondBuildingId}`);
   await waitFor(() => expect((role as HTMLSelectElement).disabled).toBe(false));
   role.focus();
@@ -709,6 +858,7 @@ it.each([false, true])('waits for the building list before restoring access-loss
     return response(200, []);
   }));
   render(<AccountBoundary>{value => <PeopleAccess account={value} />}</AccountBoundary>);
+  fireEvent.click(await screen.findByRole('button', { name: `Modify member ${secondBuildingId}` }));
   const role = await screen.findByLabelText(`Change role for ${secondBuildingId}`);
   await waitFor(() => expect((role as HTMLSelectElement).disabled).toBe(false));
   role.focus();
@@ -760,6 +910,7 @@ it('allows leaving an uncertain membership update after access loss and requires
   });
   vi.stubGlobal('fetch', fetcher);
   render(<RecheckDashboard members />);
+  fireEvent.click(await screen.findByRole('button', { name: `Modify member ${secondBuildingId}` }));
   const role = await screen.findByLabelText(`Change role for ${secondBuildingId}`);
   await waitFor(() => expect((role as HTMLSelectElement).disabled).toBe(false));
   fireEvent.change(role, { target: { value: 'editor' } });
@@ -780,7 +931,7 @@ it('allows leaving an uncertain membership update after access loss and requires
   await screen.findByText(/membership update was checked/i);
   expect(fetcher.mock.calls.filter(([url, init]) => url.endsWith(`/members/${secondBuildingId}`) && init?.method === 'PUT')).toHaveLength(1);
   expect(fetcher.mock.calls.filter(([url]) => url.includes('/membership/attempts/'))).toHaveLength(1);
-  await waitFor(() => expect(window.localStorage.length).toBe(0));
+  await waitFor(() => expect(window.localStorage.length).toBe(1));
 });
 
 it('keeps a membership marker and disables mutations when reconciliation is capacity limited', async () => {
@@ -795,7 +946,7 @@ it('keeps a membership marker and disables mutations when reconciliation is capa
   render(<BuildingMembers buildingId={buildingId} accountId={account.userId} onMembershipChanged={() => {}} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Check membership update' }));
   await screen.findByText(/membership recovery capacity was reached/i);
-  expect(window.localStorage.length).toBe(1);
+  expect(window.localStorage.length).toBe(2);
   expect((screen.getByRole('button', { name: 'Leave building' }) as HTMLButtonElement).disabled).toBe(true);
 });
 
@@ -816,7 +967,7 @@ it.each(['fenced', 'completed'])('recovers a signed-in user leave after the buil
   fireEvent.click(check);
   const outcome = await screen.findByText(/building leave was checked/i);
   await waitFor(() => expect(document.activeElement).toBe(outcome));
-  expect(window.localStorage.length).toBe(0);
+  expect(window.localStorage.length).toBe(1);
   expect(fetcher.mock.calls.filter(([url]) => url.includes('/membership-attempts/'))).toHaveLength(1);
 });
 
@@ -827,7 +978,7 @@ it('does not expose another account pending leave after an account switch', asyn
   render(<Dashboard account={account} />);
   await screen.findByText('No buildings are available.');
   expect(screen.queryByRole('button', { name: 'Check pending leave' })).toBeNull();
-  expect(window.localStorage.length).toBe(1);
+  expect(window.localStorage.length).toBe(2);
 });
 
 it('discards the add-building draft when the form is closed', async () => {
@@ -858,12 +1009,12 @@ it('blocks leaving building access while a membership update is pending', async 
     return response(200, []);
   }));
   uninstallNavigation = installNavigation();
-  render(<><a href="/people">People and access</a>
+  render(<><a href="/people">Users & access</a>
     <BuildingMembers buildingId={buildingId} accountId={account.userId} onMembershipChanged={() => {}} /></>);
   fireEvent.click(await screen.findByRole('button', { name: 'Leave building' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
   await waitFor(() => expect(release).toBeTypeOf('function'));
-  fireEvent.click(screen.getByRole('link', { name: 'People and access' }));
+  fireEvent.click(screen.getByRole('link', { name: 'Users & access' }));
   expect(window.location.pathname).toBe('/');
   expect(vi.mocked(window.alert)).toHaveBeenCalledOnce();
   await act(async () => { release(response(409, { type: 'urn:devices:problem:last-building-owner' })); });
@@ -888,31 +1039,28 @@ it('allows More to close when unrelated work is pending', async () => {
   expect(more.getAttribute('aria-expanded')).toBe('false');
 });
 
-it('automatically loads the configured map and keeps its privacy notice and attribution visible', async () => {
+it('uses the injected map configuration and retains privacy controls and attribution', async () => {
   const fetcher = vi.fn(async (_url: string) => response(200, {
     ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png'
   }));
   vi.stubGlobal('fetch', fetcher);
-  engine.create.mockResolvedValue({ setBuildings: engine.update, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy });
+  engine.create.mockResolvedValue({
+    setBuildings: engine.update, setLocationPicker: engine.setLocationPicker,
+    setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy
+  });
   render(<BuildingMap buildings={[north]} selectedId={null} onSelectionChange={vi.fn()}
     renderBuildingActions={actions} />);
 
-  expect(await screen.findByText('tiles.example.test')).toBeTruthy();
-  const notice = screen.getByRole('complementary', { name: 'Map privacy details' });
-  expect(within(notice).getByText(/provider receives your IP address and approximate viewed area/).closest('details')).toBeNull();
-  expect(within(notice).getAllByText(/queued tile requests may still start or finish/)
-    .some(element => element.closest('details') === null)).toBe(true);
-  expect(within(notice).getByRole('button', { name: 'Continue with list only' })).toBeTruthy();
-  expect(notice.compareDocumentPosition(screen.getByRole('heading', { name: 'Authorized buildings' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  const details = screen.getByText('Map privacy details').closest('details');
-  expect(details?.open).toBe(false);
-  fireEvent.click(screen.getByText('Map privacy details'));
-  expect(details?.open).toBe(true);
-  expect(fetcher.mock.calls.every(([url]) => url === '/map/config')).toBe(true);
+  expect(fetcher).not.toHaveBeenCalled();
   await waitFor(() => expect(engine.create).toHaveBeenCalledOnce());
-  expect(within(notice).getByRole('link', { name: attribution.attributionText }).getAttribute('href'))
+  const mapPanel = screen.getByRole('region', { name: 'Building map' });
+  const mapFooter = mapPanel.querySelector<HTMLElement>('.building-map-footer');
+  expect(mapFooter).not.toBeNull();
+  expect(within(mapFooter!).queryByRole('button', { name: 'Stop loading map' })).toBeNull();
+  expect(within(mapFooter!).getByRole('button', { name: 'Map privacy' })).toBeTruthy();
+  expect(within(mapFooter!).getByRole('link', { name: attribution.attributionText }).getAttribute('href'))
     .toBe(attribution.attributionUrl);
-  expect(screen.getAllByRole('link', { name: attribution.attributionText })).toHaveLength(2);
+  expect(screen.getAllByRole('link', { name: attribution.attributionText })).toHaveLength(1);
   expect(screen.queryByRole('link', { name: 'OpenStreetMap' })).toBeNull();
   expect(engine.create.mock.calls[0]?.[1]).toBe('https://tiles.example.test/{z}/{x}/{y}.png');
 });
@@ -944,16 +1092,19 @@ it('places dashboard invitations between the introduction and map workspace', as
     return response(200, []);
   }));
   const { container } = render(<Dashboard account={account} />);
-  const notice = await screen.findByRole('complementary', { name: 'Map privacy details' });
+  const workspace = await screen.findByRole('region', { name: 'Building map' });
   const invitations = container.querySelector('.dashboard-invitations');
   expect(invitations).not.toBeNull();
   const intro = container.querySelector('.dashboard-intro');
   expect(intro).not.toBeNull();
-  expect(intro?.nextElementSibling).toBe(invitations);
-  expect(invitations!.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(intro!.compareDocumentPosition(invitations!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(invitations!.compareDocumentPosition(workspace) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: 'Map privacy' })).toHaveLength(1);
+  expect(within(workspace).getByRole('button', { name: 'Map privacy' })).toBeTruthy();
 });
 
 it.each([false, true])('suspends dashboard imagery through a failed recheck and preserves list-only=%s', async listOnly => {
+  preferMap();
   let listRequests = 0;
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -967,7 +1118,10 @@ it.each([false, true])('suspends dashboard imagery through a failed recheck and 
   }));
   render(<RecheckDashboard />);
   await waitFor(() => expect(engine.update).toHaveBeenCalled());
-  if (listOnly) fireEvent.click(screen.getByRole('button', { name: 'Continue with list only' }));
+  if (listOnly) {
+    fireEvent.click(screen.getAllByRole('button', { name: 'Map privacy' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off map' }));
+  }
   fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
   expect(engine.destroy).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
@@ -1063,11 +1217,13 @@ it('navigates map markers to instrumentation without replacing accessible list s
   vi.stubGlobal('fetch', vi.fn(async () => response(200, {
     ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png'
   })));
-  engine.create.mockResolvedValue({ setBuildings: engine.update, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy });
+  engine.create.mockResolvedValue({
+    setBuildings: engine.update, setLocationPicker: engine.setLocationPicker,
+    setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy
+  });
   const selected = vi.fn();
   render(<BuildingMap buildings={[north, south]} selectedId={null} onSelectionChange={selected}
     renderBuildingActions={actions} />);
-  await screen.findByText('tiles.example.test');
   await waitFor(() => expect(engine.update).toHaveBeenCalled());
 
   const markerSelected = engine.create.mock.calls[0]?.[2] as ((id: string | null) => void) | undefined;
@@ -1137,7 +1293,7 @@ it('warns before navigating away from a dirty creation draft', async () => {
   expect(window.location.pathname).toBe('/');
 });
 
-it('blocks navigation during creation but commits selection after the save completes', async () => {
+it('blocks navigation during creation and opens the new building editor after success', async () => {
   uninstallNavigation = installNavigation();
   const alert = vi.fn();
   vi.stubGlobal('alert', alert);
@@ -1167,17 +1323,55 @@ it('blocks navigation during creation but commits selection after the save compl
   expect(window.location.pathname).toBe('/');
 
   await act(async () => finishCreate(response(201, created)));
-  const selected = await screen.findByRole('button', { name: 'Select New building' });
-  await waitFor(() => expect(selected.getAttribute('aria-pressed')).toBe('true'));
-  fireEvent.click(screen.getByRole('link', { name: 'Lighting Instrumentation' }));
-  expect(window.location.pathname).toBe('/instrumentation/');
+  await waitFor(() => expect(window.location.pathname).toBe('/building-control/'));
+  expect(window.location.search).toBe(`?editDesign=1&returnTo=dashboard&buildingId=${secondBuildingId}`);
+  expect(alert).toHaveBeenCalledOnce();
+});
+
+it('preserves another dirty draft and offers the new editor when automatic navigation is declined', async () => {
+  uninstallNavigation = installNavigation();
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal('confirm', confirm);
+  const created = { id: secondBuildingId, name: 'New building', latitude: null, longitude: null, detailsRevision: '1' };
+  let createdOnServer = false;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') {
+      if (options?.method === 'POST') {
+        createdOnServer = true;
+        return response(201, created);
+      }
+      return response(200, createdOnServer ? [north, { ...created, role: 'owner' }] : [north]);
+    }
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={{ ...account, permissions: ['buildings:create'] }} />);
+  await openDetails();
+  fireEvent.change(screen.getByLabelText('Building name'), { target: { value: 'Uncommitted details' } });
+  await openAddBuildingForm();
+  fireEvent.change(screen.getByLabelText('New building name'), { target: { value: created.name } });
+  fireEvent.submit(screen.getByRole('form', { name: 'Add building' }));
+
+  const message = await screen.findByText(/Building created\. Finish or discard/);
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(window.location.pathname).toBe('/');
+  expect((screen.getByLabelText('Building name') as HTMLInputElement).value).toBe('Uncommitted details');
+  const editorLink = within(message).getByRole('link', { name: 'Edit design' });
+  expect(editorLink.getAttribute('href')).toBe(`/building-control/?editDesign=1&returnTo=dashboard&buildingId=${secondBuildingId}`);
+  fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+  fireEvent.click(editorLink);
+  expect(window.location.pathname).toBe('/building-control/');
+  expect(window.location.search).toBe(`?editDesign=1&returnTo=dashboard&buildingId=${secondBuildingId}`);
 });
 
 it.each([200, 503])('refreshes authoritative floor counts after creation (catalog status: %s)', async status => {
+  preferMap();
   const created = {
     id: secondBuildingId, name: 'New building', latitude: 0, longitude: 0, detailsRevision: '1'
   };
-  const authorized = { ...created, role: 'owner', floorCount: 4 };
+  const authorized = { ...created, role: 'owner', floorCount: 1 };
   let createdOnServer = false;
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/map/config')
@@ -1199,11 +1393,10 @@ it.each([200, 503])('refreshes authoritative floor counts after creation (catalo
   fireEvent.change(screen.getByLabelText('Longitude'), { target: { value: '0' } });
   fireEvent.submit(screen.getByRole('form', { name: 'Add building' }));
   if (status === 200) {
-    const row = await screen.findByRole('button', { name: 'Select New building' });
-    await waitFor(() => expect(row.getAttribute('aria-pressed')).toBe('true'));
-    await screen.findByText('4 floors');
+    await screen.findByRole('button', { name: 'Select New building' });
+    await screen.findByText('1 floor');
     await waitFor(() => expect(engine.update).toHaveBeenLastCalledWith(
-      expect.arrayContaining([authorized]), secondBuildingId, expect.arrayContaining([authorized])
+      expect.arrayContaining([authorized]), expect.anything(), expect.arrayContaining([authorized])
     ));
   } else {
     await screen.findByText('Buildings could not be loaded. Please try again.');
@@ -1214,7 +1407,8 @@ it.each([200, 503])('refreshes authoritative floor counts after creation (catalo
     url === '/api/building-control/buildings' && init?.method === 'POST')).toHaveLength(1);
   expect(fetcher.mock.calls.filter(([url, init]) =>
     url === '/api/building-control/buildings' && init?.method !== 'POST')).toHaveLength(2);
-  expect(window.location.search).toBe(`?buildingId=${secondBuildingId}`);
+  expect(window.location.pathname).toBe('/building-control/');
+  expect(window.location.search).toBe(`?editDesign=1&returnTo=dashboard&buildingId=${secondBuildingId}`);
 });
 
 it('blocks navigation while details are uncertain and until reconciliation succeeds', async () => {
@@ -1261,7 +1455,9 @@ it('applies current selection and filters after initialization without recreatin
     ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png'
   })));
   let complete!: (handle: {
-    setBuildings: typeof engine.update; getView: typeof engine.getView; resize: () => void; destroy: typeof engine.destroy;
+    setBuildings: typeof engine.update; setLocationPicker: typeof engine.setLocationPicker;
+    setLocationPreview: typeof engine.setLocationPreview; getView: typeof engine.getView;
+    resize: () => void; destroy: typeof engine.destroy;
   }) => void;
   engine.create.mockReturnValue(new Promise(resolve => { complete = resolve; }));
   function Fixture(): React.JSX.Element {
@@ -1270,7 +1466,6 @@ it('applies current selection and filters after initialization without recreatin
       onSelectionChange={setSelectedId} renderBuildingActions={actions} />;
   }
   render(<Fixture />);
-  await screen.findByText('tiles.example.test');
   await waitFor(() => expect(engine.create).toHaveBeenCalledOnce());
   const selectedBadge = screen.getByRole('status', { name: 'Selected: North Campus' });
   expect(selectedBadge.textContent).toBe('Selected');
@@ -1281,7 +1476,11 @@ it('applies current selection and filters after initialization without recreatin
   expect(screen.getByRole('status', { name: 'Selected: South Annex' }).textContent).toBe('Selected');
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'South' } });
   await act(async () => {
-    complete({ setBuildings: engine.update, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy });
+    complete({
+      setBuildings: engine.update, setLocationPicker: engine.setLocationPicker,
+      setLocationPreview: engine.setLocationPreview, getView: engine.getView,
+      resize: vi.fn(), destroy: engine.destroy
+    });
   });
   expect(engine.update).toHaveBeenLastCalledWith([south], south.id, [north, south]);
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'North' } });
@@ -1291,6 +1490,7 @@ it('applies current selection and filters after initialization without recreatin
 });
 
 it('supports explicit list-only choice and keeps selection and search synchronized', async () => {
+  injectShellStyles();
   window.innerWidth = 390;
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   vi.stubGlobal('fetch', vi.fn(async () => response(200, {
@@ -1299,23 +1499,41 @@ it('supports explicit list-only choice and keeps selection and search synchroniz
   const changes = vi.fn();
   function Fixture(): React.JSX.Element {
     const [selectedId, setSelectedId] = useState<string | null>(north.id);
-    return <BuildingMap buildings={[north, south]} selectedId={selectedId} onSelectionChange={id => {
+    const [enabled, setEnabled] = useState(true);
+    return <><button type="button" onClick={() => setEnabled(value => !value)}>
+      {enabled ? 'Turn off map' : 'Load map'}</button>
+      <BuildingMap mapEnabled={enabled} buildings={[north, south]} selectedId={selectedId} onSelectionChange={id => {
       changes(id);
       setSelectedId(id);
-    }} renderBuildingActions={actions} />;
+    }} renderBuildingActions={actions} /></>;
   }
-  engine.create.mockResolvedValue({ setBuildings: engine.update, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy });
+  engine.create.mockResolvedValue({
+    setBuildings: engine.update, setLocationPicker: engine.setLocationPicker,
+    setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy
+  });
   render(<Fixture />);
-  await screen.findByText('tiles.example.test');
   await waitFor(() => expect(engine.update).toHaveBeenCalled());
   expect(screen.getByRole('button', { name: 'Hide map' }).getAttribute('aria-expanded')).toBe('true');
-  fireEvent.click(screen.getByRole('button', { name: 'Continue with list only' }));
-  expect(screen.getByText(/map is not loaded/i)).toBeTruthy();
-  expect(engine.destroy).toHaveBeenCalledOnce();
+  expect(screen.getByRole('link', { name: attribution.attributionText })).toBeTruthy();
+  const mapPanel = screen.getByRole('region', { name: 'Building map' });
+  fireEvent.click(screen.getByRole('button', { name: 'Hide map' }));
+  expect(mapPanel.classList.contains('building-map-panel--expanded')).toBe(false);
+  expect(shellStyles).toContain('.building-map-panel:not(.building-map-panel--expanded) > :not(.building-map-footer):not(.building-map-feedback) { display: none; }');
+  expect(shellStyles).toContain('.building-map-panel:not(.building-map-panel--expanded) .building-map-credit { display: none; }');
+  expect(screen.getByRole('button', { name: 'Turn off map' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Show map' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Load map imagery' }));
+  expect(screen.getByRole('link', { name: attribution.attributionText })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Turn off map' }));
+  expect(screen.queryByRole('link', { name: attribution.attributionText })).toBeNull();
+  expect(screen.getByText(/map is not loaded/i)).toBeTruthy();
+  expect(within(mapPanel).getByText(/Map imagery is off/)).toBeTruthy();
+  expect(within(mapPanel).queryByText(/Select a building marker/)).toBeNull();
+  expect(engine.destroy).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: 'Load map' }));
   await waitFor(() => expect(engine.create).toHaveBeenCalledTimes(2));
-  fireEvent.click(screen.getByRole('button', { name: 'Continue with list only' }));
+  expect(within(mapPanel).getByText(/Select a building marker/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Turn off map' }));
+  expect(screen.queryByRole('link', { name: attribution.attributionText })).toBeNull();
   expect(screen.getByRole('button', { name: 'Select North Campus' }).getAttribute('aria-pressed')).toBe('true');
   expect(screen.getByText('Location not set')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Select South Annex' }));
@@ -1345,7 +1563,7 @@ it('switches selected building and direct actions through the dashboard without 
   const first = await screen.findByRole('button', { name: 'Select North Campus' });
   expect(first.getAttribute('aria-pressed')).toBe('true');
   expect(screen.getByRole('link', { name: 'Edit design' }).getAttribute('href'))
-    .toBe(`/building-control/?editDesign=1&buildingId=${north.id}`);
+    .toBe(`/building-control/?editDesign=1&returnTo=dashboard&buildingId=${north.id}`);
   fireEvent.click(screen.getByRole('button', { name: 'Select South Annex' }));
   expect(screen.getByRole('button', { name: 'Select South Annex' }).getAttribute('aria-pressed')).toBe('true');
   expect(screen.getByRole('link', { name: 'Building Control' }).getAttribute('href'))
@@ -1355,29 +1573,33 @@ it('switches selected building and direct actions through the dashboard without 
 });
 
 it('reports map settings and renderer failures with retry while preserving the list', async () => {
-  const fetcher = vi.fn()
-    .mockResolvedValueOnce(response(503))
-    .mockResolvedValueOnce(response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' }));
+  let configRequests = 0;
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === '/map/config') return ++configRequests === 1 ? response(503) :
+      response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north, south]);
+    return response(200, []);
+  });
   vi.stubGlobal('fetch', fetcher);
   engine.create.mockRejectedValueOnce(new Error('WebGL unavailable'))
-    .mockResolvedValueOnce({ setBuildings: engine.update, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy });
-  render(<BuildingMap buildings={[north, south]} selectedId={null} onSelectionChange={vi.fn()}
-    renderBuildingActions={actions} />);
-
-  expect((await screen.findByRole('alert')).textContent).toContain('Map settings could not be loaded');
-  expect(screen.getByRole('button', { name: 'Select North Campus' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Hide map' }));
-  const retrySettings = within(screen.getByRole('complementary', { name: 'Map privacy details' }))
-    .getByRole('button', { name: 'Retry map settings' });
-  retrySettings.focus();
-  fireEvent.click(retrySettings);
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('status')));
+    .mockResolvedValueOnce({
+      setBuildings: engine.update, setLocationPicker: engine.setLocationPicker,
+      setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy
+    });
+  render(<Dashboard account={account} />);
+  expect((await screen.findByText(/Map settings could not be loaded/)).textContent).toContain('Map settings');
+  expect(screen.queryByRole('link', { name: attribution.attributionText })).toBeNull();
+  await screen.findByRole('button', { name: 'Select North Campus' });
+  fireEvent.click(screen.getByRole('button', { name: 'Retry map settings' }));
+  fireEvent.click(screen.getAllByRole('button', { name: 'Map privacy' })[0]);
   await screen.findByText('tiles.example.test');
-  expect((await screen.findByRole('alert')).textContent).toContain('list and its actions are still available');
+  fireEvent.click(screen.getByRole('button', { name: 'Load map' }));
+  expect((await screen.findByText(/map could not be loaded/i)).textContent).toContain('list');
+  expect(screen.queryByRole('link', { name: attribution.attributionText })).toBeNull();
   expect(screen.getByRole('button', { name: 'Select South Annex' })).toBeTruthy();
-  const notice = screen.getByRole('complementary', { name: 'Map privacy details' });
-  fireEvent.click(within(notice).getByRole('button', { name: 'Try loading the map again' }));
-  expect(document.activeElement).toBe(within(notice).getByRole('button', { name: 'Continue with list only' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Try loading the map again' }));
+  expect(document.activeElement).toBe(within(screen.getByRole('region', { name: 'Building map' }))
+    .getByRole('button', { name: 'Map privacy' }));
   await waitFor(() => expect(engine.create).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(engine.update).toHaveBeenCalled());
 });
@@ -1407,7 +1629,7 @@ it('displays authorized roles, exposes edit only to editors, and handles MFA ste
   await openBuildingMore();
   expect(await screen.findByRole('button', { name: 'Edit details' })).toBeTruthy();
   expect(screen.getByRole('link', { name: 'Edit design' }).getAttribute('href'))
-    .toBe(`/building-control/?editDesign=1&buildingId=${north.id}`);
+    .toBe(`/building-control/?editDesign=1&returnTo=dashboard&buildingId=${north.id}`);
   await openDetails();
   const form = screen.getByRole('form', { name: 'Edit building details: North Campus' });
   fireEvent.change(screen.getByLabelText('Building name'), { target: { value: 'Updated Campus' } });
@@ -1438,6 +1660,286 @@ it('displays authorized roles, exposes edit only to editors, and handles MFA ste
   expect(updateRequests).toBe(1);
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   expect(await screen.findByText('Building details updated.')).toBeTruthy();
+});
+
+it('uses map picking to update the edit draft without saving and keeps the marker preview in sync', async () => {
+  preferMap();
+  const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<Dashboard account={account} />);
+  installDefaultCapability();
+  await openDetails();
+
+  const chooseOnMap = await screen.findByRole('button', { name: 'Choose on map' }) as HTMLButtonElement;
+  await waitFor(() => expect(chooseOnMap.disabled).toBe(false));
+  fireEvent.click(chooseOnMap);
+  expect(chooseOnMap.getAttribute('aria-pressed')).toBe('true');
+  const pickerInstruction = await screen.findByText(
+    'Click a point on the map to set the coordinates, or enter them manually.'
+  );
+  await waitFor(() => expect(document.activeElement).toBe(pickerInstruction));
+  expect(screen.getByRole('img', { name: 'Map for choosing a building location.' })).toBeTruthy();
+  expect(screen.getByText('Building markers will not navigate while choosing a map location.')).toBeTruthy();
+  await waitFor(() => expect(engine.setLocationPicker).toHaveBeenLastCalledWith(expect.any(Function)));
+  const onLocationPick = vi.mocked(engine.setLocationPicker).mock.calls.at(-1)?.[0];
+  if (!onLocationPick) throw new Error('Expected the map location picker to be active');
+
+  act(() => onLocationPick({ latitude: 52.653128, longitude: -8.398123 }));
+
+  expect((screen.getByLabelText('Latitude') as HTMLInputElement).value).toBe('52.653128');
+  expect((screen.getByLabelText('Longitude') as HTMLInputElement).value).toBe('-8.398123');
+  expect(document.activeElement).toBe(screen.getByLabelText('Latitude'));
+  expect(chooseOnMap.getAttribute('aria-pressed')).toBe('false');
+  expect(screen.getByRole('img', {
+    name: 'Map of authorized buildings. Select a building marker to open Lighting Instrumentation. The building list provides an accessible alternative.'
+  })).toBeTruthy();
+  await waitFor(() => expect(engine.setLocationPreview).toHaveBeenLastCalledWith({
+    latitude: 52.653128, longitude: -8.398123
+  }));
+  expect(fetcher.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(false);
+
+  fireEvent.click(chooseOnMap);
+  const mapPanel = screen.getByRole('region', { name: 'Building map' });
+  fireEvent.click(within(mapPanel).getByRole('button', { name: 'Cancel' }));
+  expect(chooseOnMap.getAttribute('aria-pressed')).toBe('false');
+  expect(document.activeElement).toBe(chooseOnMap);
+});
+
+it.each(['ready', 'error', 'disabled'] as const)('handles a map style reload during location picking: %s', async outcome => {
+  const layer = { tileUrl: 'https://api.maptiler.com/maps/streets-v4/256/{z}/{x}/{y}@2x.png?key=test',
+    attributionText: 'MapTiler', attributionUrl: 'https://www.maptiler.com/copyright/', tileSize: 512, maximumLevel: 19 };
+  window.localStorage.setItem('devices.map-choice.v1', JSON.stringify({ kind: 'map', origin: 'https://api.maptiler.com' }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/map/config') return response(200, { ...layer, provider: 'maptiler',
+      satellite: { ...layer, tileUrl: 'https://api.maptiler.com/maps/satellite-v4/{z}/{x}/{y}.jpg?key=test' } });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+  await openDetails();
+  const chooseOnMap = screen.getByRole('button', { name: 'Choose on map' });
+  await waitFor(() => expect(chooseOnMap).toHaveProperty('disabled', false));
+  fireEvent.click(chooseOnMap);
+  let release!: () => void;
+  engine.create.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({
+    setBuildings: engine.update, setLocationPicker: engine.setLocationPicker,
+    setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy
+  }); }));
+  fireEvent.click(screen.getByRole('button', { name: 'Layers' }));
+  fireEvent.click(screen.getByRole('radio', { name: 'Satellite' }));
+  await waitFor(() => expect(engine.create).toHaveBeenCalledTimes(2));
+  expect(screen.getByText('Loading the map…')).toBeTruthy();
+  expect(chooseOnMap.getAttribute('aria-pressed')).toBe('true');
+  if (outcome === 'error') {
+    await act(async () => engine.create.mock.calls[1][3]());
+    expect(screen.getByText(/The map could not be loaded/)).toBeTruthy();
+  } else if (outcome === 'disabled') {
+    fireEvent.click(screen.getByRole('button', { name: 'Map privacy' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off map' }));
+  }
+  await act(async () => release());
+  if (outcome !== 'ready') {
+    expect(chooseOnMap.getAttribute('aria-pressed')).toBe('false');
+    if (outcome === 'error') fireEvent.click(screen.getByRole('button', { name: 'Try loading the map again' }));
+    else {
+      fireEvent.click(screen.getByRole('button', { name: 'Map privacy' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Load map' }));
+    }
+    await waitFor(() => expect(engine.create).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(chooseOnMap).toHaveProperty('disabled', false));
+    expect(chooseOnMap.getAttribute('aria-pressed')).toBe('false');
+    expect(engine.setLocationPicker).toHaveBeenLastCalledWith(null);
+    return;
+  }
+  await waitFor(() => expect(chooseOnMap.getAttribute('aria-pressed')).toBe('true'));
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Layers' }));
+  await waitFor(() => expect(engine.setLocationPicker).toHaveBeenLastCalledWith(expect.any(Function)));
+  const pick = engine.setLocationPicker.mock.calls.at(-1)?.[0];
+  if (!pick) throw new Error('Expected the picker to survive the layer change');
+  act(() => pick({ latitude: 52, longitude: -8 }));
+  expect(screen.getByLabelText('Latitude')).toHaveProperty('value', '52');
+  expect(chooseOnMap.getAttribute('aria-pressed')).toBe('false');
+});
+
+it('returns privacy focus to the visible fallback after a failed building recheck', async () => {
+  preferMap();
+  let requests = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/map/config') return response(200, { ...attribution, tileUrl: testMapConfig.tileUrl });
+    if (url === '/api/building-control/buildings') return ++requests === 1 ? response(200, [north]) : response(503);
+    return response(200, []);
+  }));
+  render(<RecheckDashboard />);
+  await screen.findByRole('button', { name: 'Select North Campus' });
+  const original = screen.getByRole('button', { name: 'Map privacy' });
+  fireEvent.click(original);
+  expect(original.getAttribute('aria-expanded')).toBe('true');
+  expect(original.getAttribute('aria-controls')).toBe('map-privacy-panel');
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle account recheck' }));
+  await screen.findByText(/Buildings could not be loaded/i);
+  const privacy = screen.getByRole('heading', { name: 'Map privacy' }).closest('section')!;
+  fireEvent.click(within(privacy).getByRole('button', { name: 'Cancel' }));
+  const fallback = screen.getByRole('button', { name: 'Map privacy' });
+  expect(fallback).not.toBe(original);
+  await waitFor(() => expect(document.activeElement).toBe(fallback));
+});
+
+it('provides a direct keyboard route from map picking to manual coordinates', async () => {
+  preferMap();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+  installDefaultCapability();
+  await openDetails();
+
+  const chooseOnMap = await screen.findByRole('button', { name: 'Choose on map' }) as HTMLButtonElement;
+  await waitFor(() => expect(chooseOnMap.disabled).toBe(false));
+  fireEvent.click(chooseOnMap);
+  const pickerInstruction = await screen.findByText(
+    'Click a point on the map to set the coordinates, or enter them manually.'
+  );
+  await waitFor(() => expect(document.activeElement).toBe(pickerInstruction));
+  fireEvent.click(screen.getByRole('button', { name: 'Enter coordinates manually' }));
+
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Latitude')));
+  expect(chooseOnMap.getAttribute('aria-pressed')).toBe('false');
+  await waitFor(() => expect(engine.setLocationPicker).toHaveBeenLastCalledWith(null));
+
+  fireEvent.click(chooseOnMap);
+  const mapPanel = screen.getByRole('region', { name: 'Building map' });
+  fireEvent.click(within(mapPanel).getByRole('button', { name: 'Cancel' }));
+  expect(document.activeElement).toBe(chooseOnMap);
+});
+
+it('cancels map picking when More closes the details panel', async () => {
+  preferMap();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+  installDefaultCapability();
+  await openDetails();
+
+  const chooseOnMap = await screen.findByRole('button', { name: 'Choose on map' }) as HTMLButtonElement;
+  await waitFor(() => expect(chooseOnMap.disabled).toBe(false));
+  fireEvent.click(chooseOnMap);
+  await waitFor(() => expect(engine.setLocationPicker).toHaveBeenLastCalledWith(expect.any(Function)));
+  fireEvent.click(screen.getByRole('button', { name: `More actions for ${north.name}` }));
+
+  await waitFor(() => expect(engine.setLocationPicker).toHaveBeenLastCalledWith(null));
+  expect(screen.queryByText(
+    'Click a point on the map to set the coordinates, or enter them manually.'
+  )).toBeNull();
+});
+
+it('cancels map picking while current details are being checked', async () => {
+  preferMap();
+  let resolveCheck!: (result: ResponseFixture) => void;
+  const checkResponse = new Promise<ResponseFixture>(resolve => { resolveCheck = resolve; });
+  vi.stubGlobal('fetch', detailsFetcher(() => checkResponse));
+  render(<Dashboard account={account} />);
+  installDefaultCapability();
+  await openDetails();
+
+  const pendingKey = addPending(attemptOne, '1');
+  storageChanged(pendingKey);
+  expect(await screen.findByText(/may have been saved/i)).toBeTruthy();
+
+  const chooseOnMap = await screen.findByRole('button', { name: 'Choose on map' }) as HTMLButtonElement;
+  await waitFor(() => expect(chooseOnMap.disabled).toBe(false));
+  fireEvent.click(chooseOnMap);
+  await waitFor(() => expect(engine.setLocationPicker).toHaveBeenLastCalledWith(expect.any(Function)));
+  fireEvent.click(screen.getByRole('button', { name: 'Check current details' }));
+
+  await waitFor(() => expect(resolveCheck).toBeTypeOf('function'));
+  await waitFor(() => expect(engine.setLocationPicker).toHaveBeenLastCalledWith(null));
+  expect(chooseOnMap.getAttribute('aria-pressed')).toBe('false');
+  expect(screen.queryByText(
+    'Click a point on the map to set the coordinates, or enter them manually.'
+  )).toBeNull();
+
+  await act(async () => {
+    resolveCheck(response(200, {
+      id: north.id, name: north.name, latitude: north.latitude, longitude: north.longitude, detailsRevision: '2'
+    }));
+    await checkResponse;
+  });
+  expect(await screen.findByText('Current building details loaded. Review them before saving.')).toBeTruthy();
+});
+
+it('disables map picking while a details save is pending', async () => {
+  preferMap();
+  let resolveUpdate!: (result: ResponseFixture) => void;
+  const updateResponse = new Promise<ResponseFixture>(resolve => { resolveUpdate = resolve; });
+  const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (options?.method === 'PUT') return updateResponse;
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<Dashboard account={account} />);
+  installDefaultCapability();
+  await openDetails();
+
+  const chooseOnMap = await screen.findByRole('button', { name: 'Choose on map' }) as HTMLButtonElement;
+  await waitFor(() => expect(chooseOnMap.disabled).toBe(false));
+  fireEvent.click(chooseOnMap);
+  await waitFor(() => expect(engine.setLocationPicker).toHaveBeenLastCalledWith(expect.any(Function)));
+  fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
+
+  await waitFor(() => expect(fetcher.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(true));
+  await waitFor(() => expect(engine.setLocationPicker).toHaveBeenLastCalledWith(null));
+  expect(screen.queryByText(
+    'Click a point on the map to set the coordinates, or enter them manually.'
+  )).toBeNull();
+
+  await act(async () => {
+    resolveUpdate(response(200, {
+      id: north.id, name: north.name, latitude: north.latitude, longitude: north.longitude, detailsRevision: '2'
+    }));
+    await updateResponse;
+  });
+  expect(await screen.findByText('Building details updated.')).toBeTruthy();
+});
+
+it('keeps manual coordinate entry available when the map cannot load', async () => {
+  engine.create.mockRejectedValue(new Error('WebGL unavailable'));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/map/config')
+      return response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' });
+    if (url === '/api/building-control/buildings') return response(200, [north]);
+    if (url.endsWith('/access')) return response(200, { role: 'editor' });
+    return response(200, []);
+  }));
+  render(<Dashboard account={account} />);
+  installDefaultCapability();
+  await openDetails();
+
+  const chooseOnMap = await screen.findByRole('button', { name: 'Choose on map' }) as HTMLButtonElement;
+  expect(chooseOnMap.disabled).toBe(true);
+  expect(screen.getByText('Map selection is unavailable. You can enter coordinates manually.')).toBeTruthy();
+  expect((screen.getByLabelText('Latitude') as HTMLInputElement).disabled).toBe(false);
+  expect((screen.getByLabelText('Longitude') as HTMLInputElement).disabled).toBe(false);
 });
 
 it('requires a current details check after an invalid successful update response', async () => {
@@ -1655,7 +2157,7 @@ it('recovers the persisted attempt after a deterministic request timeout and rel
   vi.stubGlobal('fetch', detailsFetcher(async () => new Promise(() => {})));
   const first = render(<Dashboard account={account} />);
   await openDetails();
-  vi.useFakeTimers();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
   expect(pendingKeys()).toHaveLength(1);
   await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
@@ -1774,7 +2276,11 @@ it.each(['throw', 'silent'])('does not dispatch a PUT when durable registration 
 it.each(['invalid-json', 'invalid-revision', 'invalid-key', 'unavailable'])('fails closed for pending storage that is %s', async mode => {
   if (mode === 'unavailable') {
     addPending(attemptOne, '1');
-    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('Storage unavailable'); });
+    const getItem = Storage.prototype.getItem;
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key: string) {
+      if (key === 'devices.map-choice.v1') return getItem.call(this, key);
+      throw new Error('Storage unavailable');
+    });
   } else if (mode === 'invalid-key') {
     window.localStorage.setItem(`${pendingPrefix}${buildingId}:${attemptOne}`, JSON.stringify({ detailsRevision: '1' }));
   } else {
@@ -2898,36 +3404,39 @@ it('keeps a reconciled building selected when the search matches its ID', async 
   expect(screen.getByRole('form', { name: 'Edit building details: West Campus' })).toBeTruthy();
 });
 
-it('confirms list-only and returns focus to the nearby reload control on mobile', async () => {
+it('confirms list-only and returns focus to Map privacy on mobile', async () => {
+  preferMap();
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 760px)' }));
-  vi.stubGlobal('fetch', vi.fn(async () => response(200, {
-    ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png'
-  })));
-  render(<BuildingMap buildings={[north]} selectedId={null} onSelectionChange={vi.fn()}
-    renderBuildingActions={actions} />);
-  await screen.findByText('tiles.example.test');
-  const listOnly = screen.getByRole('button', { name: 'Continue with list only' });
-  listOnly.focus();
-  fireEvent.click(listOnly);
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/map/config'
+    ? response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' })
+    : response(200, url === '/api/building-control/buildings' ? [north] : [])));
+  render(<Dashboard account={account} />);
+  await screen.findByRole('button', { name: 'Select North Campus' });
+  const trigger = screen.getAllByRole('button', { name: 'Map privacy' })[0];
+  trigger.focus();
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole('button', { name: 'Turn off map' }));
   expect(screen.getByText(/map is not loaded/i)).toBeTruthy();
-  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Load map imagery' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Load map imagery' }));
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole('button', { name: 'Load map' }));
   expect(screen.getByRole('button', { name: 'Hide map' }).getAttribute('aria-expanded')).toBe('true');
-  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Continue with list only' }));
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
 });
 
-it('focuses the reload control after choosing list-only on desktop', async () => {
+it('returns focus to Map privacy after choosing list-only on desktop', async () => {
+  preferMap();
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
-  vi.stubGlobal('fetch', vi.fn(async () => response(200, {
-    ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png'
-  })));
-  render(<BuildingMap buildings={[north]} selectedId={null} onSelectionChange={vi.fn()}
-    renderBuildingActions={actions} />);
-  await screen.findByText('tiles.example.test');
-  const listOnly = screen.getByRole('button', { name: 'Continue with list only' });
-  listOnly.focus();
-  fireEvent.click(listOnly);
-  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Load map imagery' }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/map/config'
+    ? response(200, { ...attribution, tileUrl: 'https://tiles.example.test/{z}/{x}/{y}.png' })
+    : response(200, url === '/api/building-control/buildings' ? [north] : [])));
+  render(<Dashboard account={account} />);
+  await screen.findByRole('button', { name: 'Select North Campus' });
+  const trigger = screen.getAllByRole('button', { name: 'Map privacy' })[0];
+  trigger.focus();
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole('button', { name: 'Turn off map' }));
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
 });
 
 it('keeps site navigation available to viewers without showing editor actions', async () => {

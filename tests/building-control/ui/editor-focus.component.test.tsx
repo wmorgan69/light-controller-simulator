@@ -69,6 +69,30 @@ it('retains a focus target during failed-load retry and restores the site headin
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Test building' })));
 });
 
+it('returns a dashboard-launched editor to the selected dashboard only after confirming exit', async () => {
+  window.history.replaceState(null, '', `/building-control/?buildingId=${buildingId}&editDesign=1&returnTo=dashboard`);
+  render(siteContext(<BuildingEditor mutationAccess={access(async () => response())} />));
+  const width = await screen.findByRole('spinbutton', { name: 'Building width (m)' });
+  fireEvent.change(width, { target: { value: '22' } });
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Exit editor' }));
+  expect(window.location.pathname).toBe('/building-control/');
+  expect(screen.getByRole('spinbutton', { name: 'Building width (m)' })).toBe(width);
+  fireEvent.click(screen.getByRole('button', { name: 'Exit editor' }));
+  await waitFor(() => expect(window.location.pathname).toBe('/'));
+  expect(window.location.search).toBe(`?buildingId=${buildingId}`);
+  expect(confirm).toHaveBeenCalledTimes(2);
+});
+
+it('does not follow arbitrary editor return destinations', async () => {
+  window.history.replaceState(null, '', `/building-control/?buildingId=${buildingId}&editDesign=1&returnTo=https://example.test`);
+  render(siteContext(<BuildingEditor mutationAccess={access(async () => response())} />));
+  await screen.findByRole('button', { name: 'Save and activate' });
+  fireEvent.click(screen.getByRole('button', { name: 'Exit editor' }));
+  expect(window.location.pathname).toBe('/building-control/');
+  expect(new URLSearchParams(window.location.search).has('editDesign')).toBe(false);
+});
+
 it('allows a clean exit while editor access is unavailable', async () => {
   const initial = access(async () => response());
   const confirm = vi.spyOn(window, 'confirm');

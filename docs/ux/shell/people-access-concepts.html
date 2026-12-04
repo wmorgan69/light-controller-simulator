@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>People and access - design alternatives</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#17243a;font:16px/1.5 "Segoe UI",sans-serif}button,select{font:inherit}button,select{min-height:44px;padding:8px 14px;border:1px solid #96a9bd;border-radius:7px;background:white;color:#1b416f}button{cursor:pointer}button:disabled{opacity:.55;cursor:not-allowed}button:focus-visible,select:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid #175bc2;outline-offset:3px}h1,h2,h3,p{margin:0}h1{font-size:30px}h2{font-size:21px}h3{font-size:18px}a{color:#1759b1}.prototype{background:#17243a;color:white;padding:16px 24px}.prototype label{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:10px}.prototype select{max-width:100%}.site-header{padding:18px 24px;background:white;border-bottom:1px solid #d5deea}.workspace{max-width:1200px;margin:32px auto;padding:0 24px}.intro{margin:8px 0 20px;color:#526278}.nav,.tabs,.actions,.pagination{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.nav{margin-bottom:20px}.nav button[aria-current],.tabs button[aria-pressed=true],.primary{background:#175bc2;border-color:#175bc2;color:white}.panel{background:white;border:1px solid #d5deea;border-radius:12px;padding:24px;margin-top:16px}.building{display:flex;justify-content:space-between;align-items:end;gap:16px;flex-wrap:wrap}.building label,.editor label{display:grid;gap:6px}.building select{width:min(360px,100%)}.context{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.context p,.muted{color:#526278}.tabs{margin:20px 0 0}.tabs button{border-radius:8px 8px 0 0}.heading{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.item{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;border-top:1px solid #d5deea;padding:18px 0}.item:first-of-type{margin-top:16px}.item p{overflow-wrap:anywhere}.role{font-weight:600}.editor{padding:16px;margin:0 0 16px;border:1px solid #b8cce4;background:#f6f9fd;border-radius:8px}.editor label{max-width:300px}.actions{margin-top:12px}.pagination{margin-top:16px}.notice{margin-top:24px;border-left:4px solid #175bc2;padding:12px 16px;background:#eaf3ff}.notice p+p{margin-top:8px}[hidden]{display:none!important}@media(max-width:760px){.workspace{margin:24px auto;padding:0 16px}.prototype{padding:16px}.panel{padding:18px}.item{align-items:flex-start;flex-direction:column}.item .actions{margin-top:0}.context{align-items:flex-start}.tabs button{flex:1 1 auto}.building label,.building select{width:100%}}
+</style>
+</head>
+<body>
+<section class="prototype" aria-label="Design options">
+  <strong>People and access: compare designs</strong>
+  <p>Design only. Fictional data; no requests or changes are made.</p>
+  <label for="approach">Approach
+    <select id="approach">
+      <option value="a">A - Tabs with inline controls</option>
+      <option value="b">B - Lists with Modify</option>
+      <option value="c" selected>C - Tabs and Modify (recommended)</option>
+    </select>
+  </label>
+</section>
+<header class="site-header"><strong>Building systems</strong></header>
+<main class="workspace">
+  <h1>People and access</h1>
+  <p class="intro">Manage building membership separately from application-wide accounts.</p>
+  <nav class="nav" aria-label="People and access"><button type="button" aria-current="page">Building access</button><button type="button" disabled>Users</button></nav>
+  <section class="panel building" aria-label="Selected building">
+    <label>Building <select><option>North Campus</option></select></label>
+    <div><p>Your role: <strong>Owner</strong></p><button type="button" disabled>Leave building</button></div>
+  </section>
+  <div class="tabs" id="sections" role="group" aria-label="Building access sections">
+    <button type="button" id="show-members" aria-pressed="true">Members</button>
+    <button type="button" id="show-invitations" aria-pressed="false">Invitations <span>(2)</span></button>
+  </div>
+  <section class="panel" id="members" aria-labelledby="members-title">
+    <div class="heading"><div><h2 id="members-title">Members</h2><p class="muted">People who currently have access to North Campus.</p></div></div>
+    <article class="item"><div><p><strong>Account 018f…a821</strong></p><p class="role">Owner · You</p></div>
+      <div class="actions inline-controls"><label>Role <select aria-label="Role for account 018f…a821"><option>Owner</option><option>Editor</option><option>Operator</option><option>Viewer</option></select></label><button type="button" aria-label="Change role for account 018f…a821" disabled>Change role</button><button type="button" aria-label="Remove member account 018f…a821" disabled>Remove member</button></div>
+      <button type="button" class="modify" aria-label="Modify account 018f…a821" aria-expanded="false" aria-controls="editor-one">Modify</button>
+    </article>
+    <div class="editor" id="editor-one" hidden><h3>Modify account 018f…a821</h3><label>Role <select aria-label="Role for account 018f…a821"><option>Owner</option><option>Editor</option><option>Operator</option><option>Viewer</option></select></label><div class="actions"><button type="button" disabled>Change role</button><button type="button" disabled>Remove member</button><button type="button" class="cancel">Cancel</button></div><p class="muted">Real changes require confirmation and the existing access checks.</p></div>
+    <article class="item"><div><p><strong>Account 018f…b534</strong></p><p class="role">Editor</p></div>
+      <div class="actions inline-controls"><label>Role <select aria-label="Role for account 018f…b534"><option>Editor</option><option>Owner</option><option>Operator</option><option>Viewer</option></select></label><button type="button" aria-label="Change role for account 018f…b534" disabled>Change role</button><button type="button" aria-label="Remove member account 018f…b534" disabled>Remove member</button></div>
+      <button type="button" class="modify" aria-label="Modify account 018f…b534" aria-expanded="false" aria-controls="editor-two">Modify</button>
+    </article>
+    <div class="editor" id="editor-two" hidden><h3>Modify account 018f…b534</h3><label>Role <select aria-label="Role for account 018f…b534"><option>Editor</option><option>Owner</option><option>Operator</option><option>Viewer</option></select></label><div class="actions"><button type="button" disabled>Change role</button><button type="button" disabled>Remove member</button><button type="button" class="cancel">Cancel</button></div><p class="muted">Real changes require confirmation and the existing access checks.</p></div>
+    <div class="pagination"><button type="button" aria-label="Previous members" disabled>Previous</button><span>Members 1–2 of 2</span><button type="button" aria-label="Next members" disabled>Next</button></div>
+  </section>
+  <section class="panel" id="invitations" aria-labelledby="invitations-title" hidden>
+    <div class="heading"><div><h2 id="invitations-title">Pending invitations</h2><p class="muted">Access starts only after an invitation is accepted.</p></div><button type="button" class="primary" disabled>Invite to building</button></div>
+    <article class="item"><div><p><strong>alex@example.test</strong></p><p>Editor · Expires 1 Jan 2027</p></div><button type="button" disabled>Revoke</button></article>
+    <article class="item"><div><p><strong>sam@example.test</strong></p><p>Viewer · Expires 2 Jan 2027</p></div><button type="button" disabled>Revoke</button></article>
+    <div class="pagination"><button type="button" aria-label="Previous invitations" disabled>Previous</button><span>Invitations 1–2 of 2</span><button type="button" aria-label="Next invitations" disabled>Next</button><button type="button" disabled>Refresh invitations</button></div>
+  </section>
+  <aside class="notice"><strong>What to compare</strong><p id="description">Separate members and invitations, with member controls revealed only when needed.</p><p>Names and emails for existing members are not currently supplied by the member API. Shortened sample IDs are illustrative; an implementation must retain a way to identify the full ID.</p><p><a href="people-access-concepts.md">Read the review, trade-offs and implementation safeguards</a>.</p></aside>
+</main>
+<script>
+const approach=document.getElementById('approach'),sections=document.getElementById('sections'),members=document.getElementById('members'),invitations=document.getElementById('invitations'),memberButton=document.getElementById('show-members'),invitationButton=document.getElementById('show-invitations');
+function closeEditors(){document.querySelectorAll('.modify').forEach(button=>{button.setAttribute('aria-expanded','false');const editor=document.getElementById(button.getAttribute('aria-controls'));editor.hidden=true;editor.querySelector('select').selectedIndex=0;});}
+function show(section){closeEditors();const both=approach.value==='b';members.hidden=!both&&section!=='members';invitations.hidden=!both&&section!=='invitations';memberButton.setAttribute('aria-pressed',String(section==='members'));invitationButton.setAttribute('aria-pressed',String(section==='invitations'));}
+function setApproach(){const value=approach.value;sections.hidden=value==='b';document.querySelectorAll('.inline-controls').forEach(element=>element.hidden=value!=='a');document.querySelectorAll('.modify').forEach(element=>element.hidden=value==='a');document.getElementById('description').textContent=value==='a'?'Separate lists with role and removal controls always visible.':value==='b'?'Show both lists together; reveal member controls using Modify.':'Separate members and invitations, with member controls revealed only when needed.';show('members');}
+memberButton.onclick=()=>show('members');invitationButton.onclick=()=>show('invitations');approach.onchange=setApproach;
+document.querySelectorAll('.modify').forEach(button=>{button.onclick=()=>{const editor=document.getElementById(button.getAttribute('aria-controls')),open=editor.hidden;closeEditors();editor.hidden=!open;button.setAttribute('aria-expanded',String(open));if(open)editor.querySelector('select').focus();};});
+document.querySelectorAll('.cancel').forEach(button=>{button.onclick=()=>{const editor=button.closest('.editor'),opener=document.querySelector('[aria-controls="'+editor.id+'"]');closeEditors();opener.focus();};});
+setApproach();
+</script>
+</body>
+</html>

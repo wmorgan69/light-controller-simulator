@@ -5,17 +5,20 @@ import * as control from '../../src/building-control/ui/frontend/microsite';
 import * as instrumentation from '../../src/instrumentation/ui/frontend/microsite';
 
 vi.mock('../../src/building-control/ui/frontend/SimulatorApp.js', () => ({
-  App: ({ showLegacyAccountNavigation }: { showLegacyAccountNavigation: boolean }) =>
-    <div data-feature="control" data-legacy={String(showLegacyAccountNavigation)} />
+  App: ({ showLegacyAccountNavigation, embedded }: { showLegacyAccountNavigation: boolean; embedded: boolean }) =>
+    <div data-feature="control" data-legacy={String(showLegacyAccountNavigation)} data-embedded={String(embedded)} />
 }));
 vi.mock('../../src/instrumentation/ui/frontend/Dashboard.js', () => ({
-  default: ({ showLegacyAccountNavigation }: { showLegacyAccountNavigation: boolean }) =>
-    <div data-feature="instrumentation" data-legacy={String(showLegacyAccountNavigation)} />
+  default: ({ showLegacyAccountNavigation, embedded }: { showLegacyAccountNavigation: boolean; embedded: boolean }) =>
+    <div data-feature="instrumentation" data-legacy={String(showLegacyAccountNavigation)} data-embedded={String(embedded)} />
 }));
 vi.mock('../../src/shared/frontend/building-site.js', () => ({
-  BuildingSiteBoundary: ({ currentSite, children }: {
-    currentSite: string; children: (building: { id: string; name: string }) => ReactNode;
-  }) => <section data-building-site={currentSite}>{children({ id: 'test', name: 'Test' })}</section>
+  BuildingSiteBoundary: ({ currentSite, children, embedded, onHeaderSlot }: {
+    currentSite: string; embedded: boolean; children: (building: { id: string; name: string }) => ReactNode;
+    onHeaderSlot?: (element: HTMLElement | null) => void;
+  }) => <section data-building-site={currentSite} data-embedded={String(embedded)}>
+    <div ref={onHeaderSlot} />{children({ id: 'test', name: 'Test' })}
+  </section>
 }));
 
 it.each([
@@ -25,12 +28,16 @@ it.each([
   const host = document.createElement('div');
   document.body.appendChild(host);
   expect(module.contractVersion).toBe(1);
-  const handle = module.mount(host, { active: true, accountGeneration: 1 });
+  const onHeaderSlot = vi.fn();
+  const handle = module.mount(host, { active: true, accountGeneration: 1, onHeaderSlot });
   const link = document.querySelector<HTMLLinkElement>(`link[href="${stylesheet}"]`)!;
   await act(async () => { fireEvent.load(link); await handle.ready; });
   expect(host.querySelector(`[data-building-site="${site}"] [data-feature="${site}"][data-legacy="false"]`)).toBeTruthy();
+  expect(host.querySelector(`[data-building-site="${site}"][data-embedded="true"] [data-feature="${site}"][data-embedded="true"]`)).toBeTruthy();
   expect(host.querySelector('.shared-account-header')).toBeNull();
+  expect(onHeaderSlot).toHaveBeenLastCalledWith(host.querySelector(`[data-building-site="${site}"] > div`));
   act(() => handle.unmount());
+  expect(onHeaderSlot.mock.lastCall?.[0]).toBeNull();
   expect(link.isConnected).toBe(false);
   host.remove();
 });

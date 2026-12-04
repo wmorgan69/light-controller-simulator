@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import KeyboardArrowLeftIcon from '@mui/icons-material/KeyboardArrowLeft';
+import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRight';
 import { boundedFetch, boundedRequest, loginHref, useAccountActive } from '../../../shared/frontend/account.js';
 import { text } from '../../../shared/frontend/localization.en.js';
 import { useNavigationGuard } from '../../../shared/frontend/navigation.js';
@@ -41,11 +43,13 @@ export function Users({ embedded = false }: { embedded?: boolean }): React.JSX.E
   const Container = embedded ? 'section' : 'main';
   const Heading = embedded ? 'h2' : 'h1';
   const ListHeading = embedded ? 'h3' : 'h2';
+  const UserHeading = embedded ? 'h4' : 'h3';
   const accountActive = useAccountActive();
   const [offset, setOffset] = useState(0);
   const [state, setState] = useState<ListState>({ kind: 'loading' });
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [canCreateBuildings, setCanCreateBuildings] = useState(true);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState('');
   const [confirm, setConfirm] = useState<User | null>(null);
@@ -181,13 +185,16 @@ export function Users({ embedded = false }: { embedded?: boolean }): React.JSX.E
       const response = await boundedFetch('/api/accounts/users/invitations', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'X-CSRF': '1' },
-        body: JSON.stringify({ name: name.trim(), email: email.trim() })
+        body: JSON.stringify({
+          name: name.trim(), email: email.trim(), canCreateBuildings
+        })
       });
       notifyAuthentication(response);
       if (response.status === 403) { setMessage(text.invitationForbidden); forbidden(true); return; }
       if (!response.ok) { setMessage(response.status === 409 ? text.conflict : text.invitationFailed); return; }
       setName('');
       setEmail('');
+      setCanCreateBuildings(true);
       setMessage(text.invitationSent);
       if (offset === 0) load(0, true);
       else { userInitiatedPageLoad.current = true; setOffset(0); }
@@ -248,6 +255,45 @@ export function Users({ embedded = false }: { embedded?: boolean }): React.JSX.E
     }
   };
 
+  const resendInvitation = async (user: User) => {
+    if (pending) return;
+    focusOutcome.current = true;
+    setPending(true);
+    setMessage('');
+    try {
+      const { response, problemType } = await boundedRequest(
+        `/api/accounts/users/${encodeURIComponent(user.userId)}/resend-invitation`, {
+          method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF': '1' }
+        }, async response => {
+          let problemType: unknown = null;
+          if (response.status === 409 || response.status === 429) {
+            try {
+              const body: unknown = await response.json();
+              if (body && typeof body === 'object' && 'type' in body) problemType = body.type;
+            } catch {
+              // A missing or malformed problem body is an unconfirmed request.
+            }
+          }
+          return { response, problemType };
+        });
+      notifyAuthentication(response);
+      if (response.status === 403) { setMessage(text.actionForbidden); forbidden(true); return; }
+      if (response.status === 202) setMessage(text.invitationResent);
+      else if (response.status === 429 && problemType === 'urn:devices:problem:invitation-resend-rate-limited')
+        setMessage(text.invitationResendRateLimited);
+      else if (response.status === 409 && problemType === 'urn:devices:problem:incomplete-invitation')
+        setMessage(text.invitationResendIncomplete);
+      else if (response.status === 404 ||
+          (response.status === 409 && problemType === 'urn:devices:problem:invitation-not-pending'))
+        setMessage(text.invitationResendNotPending);
+      else setMessage(text.invitationResendPending);
+    } catch {
+      setMessage(text.invitationResendPending);
+    } finally {
+      setPending(false);
+    }
+  };
+
   return <Container className={embedded ? undefined : 'shell-main'}>
     <Heading>{text.usersTitle}</Heading><p>{text.usersIntro}</p>
     {state.kind === 'forbidden' ? <section role="alert"><p>{text.listForbidden}</p>
@@ -255,11 +301,16 @@ export function Users({ embedded = false }: { embedded?: boolean }): React.JSX.E
       <a ref={stepUpLink} className="shell-button" href={loginHref('/users', true)} target="_blank" rel="noopener noreferrer"
         title={text.opensNewTab}>{text.stepUp}</a></section> : <>
       {(state.kind === 'ready' || state.kind === 'error') && <section className="shell-panel" aria-labelledby="invite-title">
-        <h2 id="invite-title">{text.invite}</h2>
+        <ListHeading id="invite-title">{text.invite}</ListHeading>
         <p>{text.inviteApplicationIntro}</p>
         <form onSubmit={event => void invite(event)}>
           <label>{text.name}<input required maxLength={200} value={name} onChange={event => setName(event.target.value)} /></label>
           <label>{text.email}<input required type="email" maxLength={320} value={email} onChange={event => setEmail(event.target.value)} /></label>
+          <label className="account-invitation-creator">
+            <input type="checkbox" checked={canCreateBuildings}
+              onChange={event => setCanCreateBuildings(event.target.checked)} />
+            <span>{text.inviteCanCreateBuildings}</span>
+          </label>
           <button type="submit" disabled={pending || !name.trim() || !email.trim()}>{text.sendInvite}</button>
         </form>
       </section>}
@@ -273,24 +324,31 @@ export function Users({ embedded = false }: { embedded?: boolean }): React.JSX.E
           <button type="button" onClick={() => load(offset, true)} disabled={pending}>{text.refresh}</button>
           {state.page.users.length === 0 ? <p>{text.empty}</p> : <ul className="user-list">
             {state.page.users.map(user => <li key={user.userId}>
-              <div><h3>{user.name}</h3><p>{user.email}</p><p>{text.status}: {user.status === 'active' ? text.active : user.status === 'invited' ? text.invited : user.status === 'disabled' ? text.disabled : user.status}</p>
+              <div><UserHeading>{user.name}</UserHeading><p>{user.email}</p><p>{text.status}: {user.status === 'active' ? text.active : user.status === 'invited' ? text.invited : user.status === 'disabled' ? text.disabled : user.status}</p>
                 <p>{text.verified}: {user.emailVerified ? text.yes : text.no}</p></div>
               {confirm?.userId === user.userId ? <div role="group"
                 aria-label={(user.status === 'disabled' ? text.enableUser : text.disableUser).replace('{name}', user.name)}>
                 <p>{user.status === 'disabled' ? text.confirmEnable : text.confirmDisable}</p>
                 <button ref={confirmationButton} type="button" disabled={pending} onClick={() => void changeStatus(user)}>{user.status === 'disabled' ? text.enable : text.disable}</button>
                 <button type="button" disabled={pending} onClick={() => { restoreFocus.current = user.userId; setConfirm(null); }}>{text.cancel}</button>
-              </div> : <button type="button" disabled={pending}
-                ref={element => { if (element) actionButtons.current.set(user.userId, element); else actionButtons.current.delete(user.userId); }}
-                aria-label={(user.status === 'disabled' ? text.enableUser : text.disableUser).replace('{name}', user.name)}
-                onClick={() => setConfirm(user)}>{user.status === 'disabled' ? text.enable : text.disable}</button>}
+              </div> : <div className="user-actions">
+                {user.status === 'invited' && <button type="button" disabled={pending}
+                  aria-label={text.resendInvitationTo.replace('{name}', () => user.name)}
+                  onClick={() => void resendInvitation(user)}>{text.resendInvitation}</button>}
+                <button type="button" disabled={pending}
+                  ref={element => { if (element) actionButtons.current.set(user.userId, element); else actionButtons.current.delete(user.userId); }}
+                  aria-label={(user.status === 'disabled' ? text.enableUser : text.disableUser).replace('{name}', user.name)}
+                  onClick={() => setConfirm(user)}>{user.status === 'disabled' ? text.enable : text.disable}</button>
+              </div>}
             </li>)}
           </ul>}
           <div className="pagination">
-            <button type="button" disabled={pending || offset === 0} onClick={() => { userInitiatedPageLoad.current = true; setOffset(Math.max(0, offset - 50)); }}>{text.previous}</button>
+            <button type="button" disabled={pending || offset === 0} onClick={() => { userInitiatedPageLoad.current = true; setOffset(Math.max(0, offset - 50)); }}>
+              <KeyboardArrowLeftIcon aria-hidden="true" focusable="false" fontSize="small" />{text.previous}</button>
             <span>{text.page.replace('{start}', String(state.page.total ? state.page.offset + 1 : 0))
               .replace('{end}', String(state.page.offset + state.page.users.length)).replace('{total}', String(state.page.total))}</span>
-            <button type="button" disabled={pending || state.page.offset + state.page.users.length >= state.page.total} onClick={() => { userInitiatedPageLoad.current = true; setOffset(offset + 50); }}>{text.next}</button>
+            <button type="button" disabled={pending || state.page.offset + state.page.users.length >= state.page.total} onClick={() => { userInitiatedPageLoad.current = true; setOffset(offset + 50); }}>
+              {text.next}<KeyboardArrowRightIcon aria-hidden="true" focusable="false" fontSize="small" /></button>
           </div>
         </>}
       </section>

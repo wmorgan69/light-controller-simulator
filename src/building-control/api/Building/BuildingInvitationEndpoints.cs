@@ -12,13 +12,16 @@ public static class BuildingInvitationEndpoints
                 {
                     context.Response.Headers.CacheControl = "no-store";
                     var owner = BuildingAuthorizationContext.GetUserAccountId(context);
-                    return owner is null ? Results.Forbid() :
-                        Results.Ok(store.ListForOwner(buildingId, owner.Value,
-                            Math.Max(0, offset ?? 0), Math.Clamp(limit ?? 50, 1, 100)));
+                    if (owner is null) return Results.Forbid();
+                    var page = store.ListForOwnerWithTotalCount(buildingId, owner.Value,
+                        Math.Max(0, offset ?? 0), Math.Clamp(limit ?? 50, 1, 100));
+                    context.Response.Headers["X-Total-Count"] =
+                        page.TotalCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    return Results.Ok(page.Items);
                 })
             .RequireBuildingAccess(BuildingRole.Owner)
             .WithName("ListBuildingInvitations")
-            .WithSummary("List pending building invitations.");
+            .WithSummary("List pending building invitations with an exact X-Total-Count header.");
 
         app.MapPost("/api/buildings/{buildingId:guid}/invitations",
                 (Guid buildingId, CreateBuildingInvitationRequest request, HttpContext context,

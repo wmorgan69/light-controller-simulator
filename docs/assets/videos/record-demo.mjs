@@ -1,4 +1,4 @@
-export async function rotateFullTurn(page, box, clock = globalThis.performance ?? Date) {
+export async function rotateFullTurn(page, box, clock = globalThis.performance ?? Date, duration = 4000) {
   const distance = box.height;
   if (distance + 20 > box.width) {
     throw new Error('The building canvas is too narrow for a full rotation.');
@@ -10,9 +10,9 @@ export async function rotateFullTurn(page, box, clock = globalThis.performance ?
   const start = clock.now();
   let progress = 0;
   while (progress < 1) {
-    progress = Math.min((clock.now() - start) / 4000, 1);
+    progress = Math.min((clock.now() - start) / duration, 1);
     await page.mouse.move(x + distance * progress, y);
-    const remaining = 4000 - (clock.now() - start);
+    const remaining = duration - (clock.now() - start);
     if (progress < 1 && remaining > 0) await page.waitForTimeout(Math.min(100, remaining));
   }
   await page.mouse.up({ button: 'left' });
@@ -100,7 +100,7 @@ export async function showOccupancyScenario(page, postAndWait, waitForState) {
 export async function recordingCamera(viewportWidth, canvasWidth, canvasHeight) {
   const { tsImport } = await import('tsx/esm/api');
   const { fieldOfViewForAspect, selectedFloorCamera } =
-    await tsImport('../../src/building-control/ui/frontend/scene/floor-view.ts', import.meta.url);
+    await tsImport('../../../src/building-control/ui/frontend/scene/floor-view.ts', import.meta.url);
   return {
     fieldOfView: fieldOfViewForAspect(canvasWidth / canvasHeight),
     preset: selectedFloorCamera(2, viewportWidth)
@@ -327,7 +327,7 @@ export async function captureBuildingLightingDemo(page, outputDirectory, {
     const even = value => Math.max(2, Math.floor(value / 2) * 2);
     const scale = Math.min(1, 1280 / viewport.width);
     await page.screencast.start({
-      path: outputPath('videos/building-lighting-demo.webm'),
+      path: outputPath('videos/orchestration/building-lighting-demo/building-lighting-demo.webm'),
       size: { width: even(viewport.width * scale), height: even(viewport.height * scale) }
     });
     recordingStarted = true;

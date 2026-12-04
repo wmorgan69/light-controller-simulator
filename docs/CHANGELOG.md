@@ -15,6 +15,25 @@ As of 15:13 UTC:
 
 Usage figures cover the session in progress at the time of this snapshot, not the whole project. Commit trailers do not capture every instance of AI assistance.
 
+## UAT branch refresh - 3 December 2026
+
+- Added desktop Split view for Building Control and Lighting Instrumentation, with a shared building selection, responsive closure below `1200px`, editor exclusion and focus recovery.
+- Added selected-room corner resizing and keyboard access to room dimensions, fixture-preserving validation and undo/redo behavior. Building creation now opens the blank editor directly and supports returning to the dashboard.
+- Reworked the live traffic monitor into controller lanes with separate MQTT heartbeats/messages, one-second HTTP outcomes, fault first observations, observed occupied transitions, pause/resume, filters and accessible detail tables. Bounded in-memory traffic observations do not constitute packet capture or durable audit history.
+- Added live building-card operational/fault/unknown status, precise member/invitation pagination, explicit member editing, optional building-creation permission on account invitation and rate-limited resend for completed pending invitations.
+- Refreshed current screenshots and paced walkthroughs, including split view and a real room resize followed by undo/redo and persistence checks. Historical UX concepts remain labelled as history rather than final implementation.
+- Audited all four README files and the plan, technical and UX guides; added a [branch UAT acceptance guide](uat/branch-uat.md). Updated branch-coupled tests to scope map loading announcements and make MFA completion deterministic.
+- Updated the Compose CI smoke flow to verify that a newly created building is blank, then explicitly save and activate the optional four-floor template before exercising its devices.
+
+## MapTiler upgrade — 2 December 2026
+
+- Added an optional public `MAPTILER_API_KEY` configuration for the shared building map, with MapTiler Road and Satellite layers and a compact style picker. Road remains the default; changing styles preserves the map position, zoom, building selection and location-picking mode.
+- Added MapTiler-specific consent and privacy disclosures, provider attribution and a linked privacy policy. Requests and logos for MapTiler Road and Satellite imagery wait for the user's explicit map choice; list-only mode initiates no new tile requests, while already queued requests may still start or finish.
+- Refined Cesium map rendering for MapTiler and custom tile providers, including higher-DPI Road tiles, device-resolution rendering, white marker halos, higher-resolution building symbols and compact marker/storey behavior.
+- Kept Map privacy and loading, error, retry and list-only feedback available in collapsed mobile and map-error states. Consolidated the privacy trigger at the map footer or as a fallback when no map workspace exists, and preserved accessible expanded-state relationships and focus recovery.
+- Added preview, configuration and component coverage for MapTiler setup, tile origin validation, Road/Satellite switching, consent, cancellation and privacy details. Live MapTiler imagery and account quota still require validation with an operator-provided key.
+- `d8df50b` refined building-map markers and attribution controls, and improved marker/storey and Cesium rendering behavior for the MapTiler upgrade.
+
 ## Initial development — 21–22 November 2026
 
 ### Planning and first implementation

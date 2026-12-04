@@ -17,7 +17,7 @@
 
 ## Purpose
 
-Building Control provides simulated device state that can be changed through HTTP or MQTT. A fresh building catalog starts empty; new buildings start with a four-floor office design, which a local editor can change. The shell-hosted site shows the selected building name above **Building Control · Simulated connection**; this identifies the configured connector, not its health or MQTT transport status. It uses an in-process simulator connector; it does not connect to physical devices. It remains intended for local use, IoT protocol experiments, and testing the separate instrumentation dashboard.
+Building Control provides simulated device state that can be changed through HTTP or MQTT. A fresh building catalog starts empty; new buildings start with one empty floor and a controller in a 20 × 20 m footprint. The creator is taken to the editor, where they can design the building or choose the four-floor template. The shell-hosted site shows the selected building name above **Building Control · Simulated connection**; this identifies the configured connector, not its health or MQTT transport status. It uses an in-process simulator connector; it does not connect to physical devices. It remains intended for local use, IoT protocol experiments, and testing the separate instrumentation dashboard.
 
 ## Design
 
@@ -25,7 +25,7 @@ The application separates:
 
 - **Device state** - controllers, rooms, sensors, light strips, presence, faults, and revisions.
 - **HTTP control** - browser-visible commands and state inspection.
-- **MQTT telemetry** - retained state snapshots and command acknowledgements.
+- **MQTT telemetry** - retained state snapshots, non-retained controller heartbeats and command acknowledgements.
 - **3D presentation** - local Three.js scene with floor and room selection.
 
 The [building editor technical guide](building-editor.md) covers operation and implementation; the [specification](../plans/building-editor-spec.md) describes the design and remaining gaps.
@@ -36,7 +36,7 @@ The [building editor technical guide](building-editor.md) covers operation and i
 
 ![Building model: the building has four floors; Floor 1 contains a controller, Open Workspace with six strips, and Reception Office and Support Office with one strip each.](../assets/diagrams/building-control-model.svg)
 
-The initial design template has one controller and one sensor per room:
+The optional four-floor design template has one controller per floor and one sensor per room:
 
 - 4 controllers
 - 9 rooms and 9 presence sensors
@@ -48,7 +48,7 @@ The initial design template has one controller and one sensor per room:
 
 ![Floor layouts and named rooms on all four floors, with their light-strip counts.](../assets/diagrams/building-control-floors.svg)
 
-Stable IDs are created in [Ids.cs](../../src/shared/Devices.Contracts/Ids.cs):
+The original template's stable IDs are created in [Ids.cs](../../src/shared/Devices.Contracts/Ids.cs):
 
 - Controller: `controller-floor-{n}`
 - Room: `floor-{n}-{room}`
@@ -82,7 +82,7 @@ Choose a building from the signed-in shell selector before opening either site. 
 - **Floor selection** displays only the chosen floor in the 3D view, opens its main room where present (otherwise the first room), and moves the camera to that floor. Selecting the same floor again resets its camera without changing the selected room. The Building list and live status table retain the other floors' status.
 - **Startup** selects Floor 3's Collaboration Space and uses the selected-floor camera for the baseline design; an edited design may not have that floor or room.
 - **All floors** clears the floor selection, restores detailed floors and normal spacing, and restores the complete-building camera.
-- **Building geometry** uses the active design's dimensions, rooms, doors, fixtures and controllers at every revision. A fresh database uses the four-floor 10 × 8 m layout; its room geometry approximates the original scene on the grid. Existing designs retain their saved dimensions and coordinates, so older 20 × 20 m designs display that footprint rather than the old fixed 10 × 8 m slab.
+- **Building geometry** uses the active design's dimensions, rooms, doors, fixtures and controllers at every revision. New buildings use an empty 20 × 20 m footprint; the optional four-floor template uses a 10 × 8 m layout approximating the original scene on the grid. Existing designs retain their saved dimensions and coordinates.
 - **Architecture and access** include illustrative pillars, stairs, landings and walkways. Legacy null or absent access arrays are generated relative to the design footprint in memory; empty arrays remove the corresponding objects. Floor slabs, landings, walkways, floor labels, room walls and doors select their associated floor or room. The scene remains illustrative and does not guarantee routes from interior doors.
 - **Sensors** normally sit just below the illustrative ceiling at the end of their wiring connection. Sensor routes use separate offsets from light routes and each other; office sensors are also positioned apart from the light strips. When edited rooms share a sensor position, the 3D view separates the markers toward their room interiors and raises them above the ceiling and lights without changing the saved positions. Sensors without presence or a fault are white, sensors detecting presence are green, and faulted sensors are red and pulse even when their room is not selected; with reduced motion enabled they remain steadily red. A faulted sensor's route is red and dashed instead of blue, indicating the sensor fault rather than a faulty wire. Selected rooms have light outlines rather than sensor-wire-colored walls. A sensor fault does not turn the room's walls or floor red; active fault rows identify their targets in text.
 - **Room illumination** warms its floor and walls in proportion to its working lights and shows soft, illustrative rays widening downward from each working strip toward the floor. These effects and the live-status light counts exclude faulted strips, rather than assuming presence always means lights are on; the effects are not ray tracing.
@@ -137,6 +137,8 @@ Simulator and editor routes are building-scoped; an unknown building or a buildi
 
 The authorized building list derives `floorCount` from each building's active design in the same membership-filtered query. It does not expose an unactivated saved draft, add a denormalized database column, or load a separate editor snapshot per marker. The dashboard renders an illustrative building symbol with one storey per active floor; neither its footprint nor height represents surveyed geometry. A missing count from an older response is explicitly shown as unavailable, not guessed.
 
+The owner-only `GET /api/buildings/{buildingId}/members` and `GET /api/buildings/{buildingId}/invitations` endpoints retain JSON array response bodies and include `X-Total-Count` on successful responses. The header is an invariant decimal integer counting all matching rows before pagination: members of that building, or its pending, unexpired invitations visible to the owner. Each count and page come from one PostgreSQL statement and snapshot, with the invitation filter evaluated once for both. The member listing also rechecks the caller's ownership in that statement: a caller demoted after middleware authorization receives `403`, and a caller whose membership disappeared receives `404`; neither receives member data or the count header. Empty lists return `[]` with `X-Total-Count: 0`; an offset past the end returns `[]` with the actual total. Pagination remains bounded: offset defaults to zero and is clamped to at least zero; limit defaults to 50 and is clamped to 1–100. Owner membership and MFA requirements remain unchanged, and denied requests do not receive the header. The invitee `GET /api/invitations` contract is unchanged.
+
 Building detail updates accept `{ "name": "...", "latitude": null, "longitude": null, "detailsRevision": "1" }`; coordinates must both be absent or both be finite WGS84 values within latitude `[-90, 90]` and longitude `[-180, 180]`. Names are trimmed, nonblank, at most 200 characters and cannot contain NUL. The required positive decimal-string revision is supplied by building list, detail, creation and update responses. The update rechecks membership and the revision under the building lock, then persists the change, incremented revision and audit event in one transaction. A stale revision returns `409` with problem type `urn:devices:problem:building-details-conflict`; no update or audit is committed. If the commit outcome is uncertain, the API reports `503` and stops for recovery.
 
 To settle an uncertain update, an editor or owner with MFA can call `POST /api/buildings/{buildingId}/details/reconcile` with `{ "detailsRevision": "1" }` from that attempt. Under the building lock, it advances the revision if still current, or leaves an already-advanced revision unchanged, and returns current details. A revision newer than the stored revision returns `409` without fencing. A late update with a fenced revision cannot take effect after reconciliation. The dashboard records pending revisions in browser storage before sending saves and invokes this action only when the user explicitly checks current details, replacing any open draft for review; it does not automatically retry the update. Markers contain a hash of the building ID, a random attempt ID and the revision, not draft details. Hashes are deterministic, not confidentiality or account isolation: other users or scripts sharing the origin can inspect them and test known building IDs. They survive reloads and tabs on the same origin, but clearing site data or switching browsers, devices or origins removes this safeguard.
@@ -175,7 +177,7 @@ JSON uses camelCase. Successful state responses include saved and active revisio
 
 ## MQTT protocol
 
-The publisher uses `buildings/{buildingId}/controllers/{controllerId}/telemetry` for retained state telemetry.
+The publisher uses `buildings/{buildingId}/controllers/{controllerId}/telemetry` for retained state telemetry. While connected, it also publishes a non-retained `heartbeat` for each simulated controller approximately every 10 seconds, even if its state has not changed. This reports simulator publication, not the reachability of a physical controller; instrumentation continues to use HTTP polling as a fallback.
 Commands are received on `buildings/{buildingId}/controllers/{controllerId}/commands`; validly routed commands that are accepted or rejected return a non-retained acknowledgement on `buildings/{buildingId}/controllers/{controllerId}/commands/{commandId}/ack`.
 
 ![MQTT command flow: DeviceCommand reaches the command handler via the controller commands topic. The resulting state mutation produces an acknowledgement and controller telemetry.](../assets/diagrams/building-control-mqtt.svg)
@@ -267,6 +269,7 @@ src/building-control/api/
     ControllerCleanupProcessor.cs revision-fenced cleanup processing
     MqttCommandRouting.cs    command topic and ID validation
     MqttTelemetryPublisher.cs telemetry publishing and commands
+    HeartbeatScheduler.cs periodic simulated-controller heartbeat scheduling
   Security/
     SimulatorCapabilities.cs permission-based capability endpoint
   Audit/

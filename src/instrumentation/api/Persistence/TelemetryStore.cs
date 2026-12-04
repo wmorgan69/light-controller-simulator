@@ -13,20 +13,33 @@ public sealed class TelemetryStore
     private readonly ILogger<TelemetryStore> logger;
     private readonly string connectionString;
     private readonly Guid buildingId;
+    private readonly TimeProvider clock;
     private readonly Dictionary<string, ControllerState> latest = new();
     private readonly Dictionary<string, DateTimeOffset> lastObserved = new();
     private readonly List<DeviceTelemetry> events = new();
     private readonly HashSet<string> tombstones = new(StringComparer.Ordinal);
     private readonly HashSet<string> authoritativeIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> lastHttpStates = new(StringComparer.Ordinal);
+    private DateTimeOffset? lastSnapshotObservedAt;
     private long? designRevision;
     private readonly TimeSpan staleAfter;
     public Guid BuildingId => buildingId;
+    public bool HasCurrentSnapshot
+    {
+        get
+        {
+            lock (gate)
+                return lastSnapshotObservedAt is { } observedAt &&
+                    clock.GetUtcNow() - observedAt <= staleAfter;
+        }
+    }
 
-    public TelemetryStore(Guid buildingId, IConfiguration configuration, ILogger<TelemetryStore>? logger = null)
+    public TelemetryStore(Guid buildingId, IConfiguration configuration, ILogger<TelemetryStore>? logger = null,
+        TimeProvider? clock = null)
     {
         this.buildingId = buildingId;
         this.logger = logger ?? NullLogger<TelemetryStore>.Instance;
+        this.clock = clock ?? TimeProvider.System;
         var connectionString = configuration.GetConnectionString("Telemetry");
         if (string.IsNullOrWhiteSpace(connectionString))
             throw new InvalidOperationException("ConnectionStrings:Telemetry must be configured.");
@@ -37,8 +50,9 @@ public sealed class TelemetryStore
         LoadPersistedState(connection);
     }
 
-    public TelemetryStore(IConfiguration configuration, ILogger<TelemetryStore>? logger = null)
-        : this(ResolveBuildingId(configuration), configuration, logger)
+    public TelemetryStore(IConfiguration configuration, ILogger<TelemetryStore>? logger = null,
+        TimeProvider? clock = null)
+        : this(ResolveBuildingId(configuration), configuration, logger, clock)
     {
     }
 
@@ -68,7 +82,7 @@ public sealed class TelemetryStore
                         return;
                 }
             }
-            var observedAt = DateTimeOffset.UtcNow;
+            var observedAt = clock.GetUtcNow();
             Persist(telemetry, observedAt);
             RecordInMemory(telemetry, observedAt);
         }
@@ -79,7 +93,7 @@ public sealed class TelemetryStore
         lock (gate)
         {
             if (!CanAccept(telemetry)) return;
-            var observedAt = DateTimeOffset.UtcNow;
+            var observedAt = clock.GetUtcNow();
             Persist(telemetry, observedAt);
             RecordInMemory(telemetry, observedAt);
         }
@@ -87,12 +101,35 @@ public sealed class TelemetryStore
 
     public void Observe(string controllerId)
     {
-        var observedAt = DateTimeOffset.UtcNow;
+        var observedAt = clock.GetUtcNow();
         lock (gate)
         {
             if (!latest.ContainsKey(controllerId)) return;
             PersistObservation(controllerId, observedAt);
-            lastObserved[controllerId] = observedAt;
+            RecordObservation(controllerId, observedAt);
+        }
+    }
+
+    public bool ObserveHeartbeat(DeviceTelemetry telemetry)
+    {
+        lock (gate)
+        {
+            var now = clock.GetUtcNow();
+            if (!ValidTelemetry(telemetry) || telemetry.EventType != "heartbeat" ||
+                !CanAccept(telemetry) || !latest.TryGetValue(telemetry.ControllerId, out var current) ||
+                current.Status == ControllerStatus.Offline ||
+                telemetry.Timestamp < now - staleAfter || telemetry.Timestamp > now.AddSeconds(5) ||
+                (lastObserved.TryGetValue(telemetry.ControllerId, out var observed) && telemetry.Timestamp <= observed) ||
+                JsonSerializer.Serialize(current, JsonOptions) != JsonSerializer.Serialize(telemetry.State, JsonOptions))
+                return false;
+
+            var observedAt = (telemetry.Timestamp > now ? telemetry.Timestamp : now).ToUniversalTime();
+            // PostgreSQL stores microseconds; round up so a replay cannot cross a restart boundary.
+            var remainder = observedAt.Ticks % 10;
+            if (remainder != 0) observedAt = observedAt.AddTicks(10 - remainder);
+            PersistObservation(telemetry.ControllerId, observedAt);
+            RecordObservation(telemetry.ControllerId, observedAt);
+            return true;
         }
     }
 
@@ -104,9 +141,15 @@ public sealed class TelemetryStore
     private void RecordInMemory(DeviceTelemetry telemetry, DateTimeOffset observedAt)
     {
         latest[telemetry.ControllerId] = telemetry.State;
-        lastObserved[telemetry.ControllerId] = observedAt;
+        RecordObservation(telemetry.ControllerId, observedAt);
         events.Insert(0, telemetry);
         if (events.Count > 500) events.RemoveAt(events.Count - 1);
+    }
+
+    private void RecordObservation(string controllerId, DateTimeOffset observedAt)
+    {
+        if (!lastObserved.TryGetValue(controllerId, out var previous) || observedAt > previous)
+            lastObserved[controllerId] = observedAt;
     }
 
     public bool ApplySnapshot(BuildingControllerSnapshot snapshot)
@@ -128,7 +171,7 @@ public sealed class TelemetryStore
 
             var removed = latest.Keys.Concat(authoritativeIds).Where(id => !ids.Contains(id))
                 .Distinct(StringComparer.Ordinal).ToArray();
-            var observedAt = DateTimeOffset.UtcNow;
+            var observedAt = clock.GetUtcNow();
             var updates = PrepareHttpUpdates(snapshot.Controllers, observedAt);
             using var connection = OpenConnection();
             using var transaction = connection.BeginTransaction();
@@ -189,6 +232,7 @@ public sealed class TelemetryStore
             transaction.Commit();
 
             designRevision = snapshot.Revision;
+            lastSnapshotObservedAt = clock.GetUtcNow();
             authoritativeIds.Clear();
             authoritativeIds.UnionWith(ids);
             foreach (var id in removed)
@@ -212,7 +256,7 @@ public sealed class TelemetryStore
         {
             var eligible = controllers.Where(c => !tombstones.Contains(c.Id) &&
                 (designRevision is null || authoritativeIds.Contains(c.Id))).ToArray();
-            var observedAt = DateTimeOffset.UtcNow;
+            var observedAt = clock.GetUtcNow();
             var updates = PrepareHttpUpdates(eligible, observedAt);
             using var connection = OpenConnection();
             using var transaction = connection.BeginTransaction();
@@ -222,6 +266,7 @@ public sealed class TelemetryStore
                 else PersistObservation(connection, transaction, update.Controller.Id, observedAt);
             }
             transaction.Commit();
+            lastSnapshotObservedAt = clock.GetUtcNow();
             ApplyHttpUpdates(updates, observedAt);
         }
     }
@@ -270,7 +315,7 @@ public sealed class TelemetryStore
         {
             lastHttpStates[update.Controller.Id] = update.Json;
             if (update.Telemetry is not null) RecordInMemory(update.Telemetry, observedAt);
-            else lastObserved[update.Controller.Id] = observedAt;
+            else RecordObservation(update.Controller.Id, observedAt);
         }
     }
 
@@ -278,7 +323,7 @@ public sealed class TelemetryStore
     {
         lock (gate)
         {
-            var now = DateTimeOffset.UtcNow;
+            var now = clock.GetUtcNow();
             return latest.Values
                 .Select(state => ApplyStaleStatus(state, now))
                 .OrderBy(state => state.Floor)
@@ -291,7 +336,7 @@ public sealed class TelemetryStore
         lock (gate)
         {
             if (!latest.TryGetValue(controllerId, out var state)) return null;
-            return ApplyStaleStatus(state, DateTimeOffset.UtcNow);
+            return ApplyStaleStatus(state, clock.GetUtcNow());
         }
     }
 
@@ -577,9 +622,10 @@ public sealed class TelemetryStore
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            INSERT INTO telemetry.controller_observed (building_id, controller_id, observed_at)
+            INSERT INTO telemetry.controller_observed AS existing (building_id, controller_id, observed_at)
             VALUES (@buildingId, @controllerId, @observedAt)
-            ON CONFLICT (building_id, controller_id) DO UPDATE SET observed_at = EXCLUDED.observed_at
+            ON CONFLICT (building_id, controller_id) DO UPDATE
+                SET observed_at = GREATEST(existing.observed_at, EXCLUDED.observed_at)
             """;
         command.Parameters.AddWithValue("buildingId", buildingId);
         command.Parameters.AddWithValue("controllerId", controllerId);

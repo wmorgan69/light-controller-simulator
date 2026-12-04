@@ -11,8 +11,9 @@ const userBase = '/api/building-control/invitations';
 const ownerBase = `/api/building-control/buildings/${buildingId}/invitations`;
 const invitation = { id: invitationId, buildingId, buildingName: 'North', email: 'person@example.test',
   role: 'editor', expiresAt: '2027-01-01T00:00:00Z' };
-const response = (status: number, body: unknown = {}) => ({
-  status, ok: status >= 200 && status < 300, json: async () => body
+const response = (status: number, body: unknown = {}, total = Array.isArray(body) ? body.length : 0) => ({
+  status, ok: status >= 200 && status < 300, json: async () => body,
+  headers: new Headers({ 'X-Total-Count': String(total) })
 });
 
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
@@ -23,6 +24,72 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   window.history.replaceState({}, '', '/');
+});
+
+it('shows the pending invitation range and total across pages', async () => {
+  const invitations = Array.from({ length: 52 }, (_, index) => ({
+    ...invitation, id: `0195b7d0-96d1-7b11-9d8a-${String(index).padStart(12, '0')}`
+  }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const offset = Number(new URL(url, 'http://localhost').searchParams.get('offset'));
+    return response(200, invitations.slice(offset, offset + 51), invitations.length);
+  }));
+  render(<BuildingInvitations buildingId={buildingId} />);
+  expect(await screen.findByText('Invitations 1–50 of 52')).toBeTruthy();
+  const previous = screen.getByRole('button', { name: 'Previous invitations' });
+  const next = screen.getByRole('button', { name: 'Next invitations' });
+  expect(previous.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+  expect(next.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+  fireEvent.click(next);
+  expect(await screen.findByText('Invitations 51–52 of 52')).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Pending building invitations' }));
+  expect((screen.getByRole('button', { name: 'Next invitations' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Previous invitations' }));
+  expect(await screen.findByText('Invitations 1–50 of 52')).toBeTruthy();
+});
+
+it('treats a role-only invitation draft as unsaved and clears it after a successful send', async () => {
+  const work = vi.fn();
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) =>
+    url === ownerBase && init?.method === 'POST' ? response(202) : response(200, [])));
+  render(<BuildingInvitations buildingId={buildingId} onWorkState={work} />);
+  const role = await screen.findByRole('combobox', { name: 'Invitation role' }) as HTMLSelectElement;
+  await waitFor(() => expect(role.disabled).toBe(false));
+  fireEvent.change(role, { target: { value: 'editor' } });
+  expect(work).toHaveBeenLastCalledWith({ dirty: true, pending: false });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Email address' }), { target: { value: 'new@example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+  await screen.findByText('Invitation requested.');
+  await waitFor(() => expect(work).toHaveBeenLastCalledWith({ dirty: false, pending: false }));
+  expect((screen.getByRole('combobox', { name: 'Invitation role' }) as HTMLSelectElement).value).toBe('viewer');
+});
+
+it.each([false, true])('handles focus after a pending invitation mutation (user moved: %s)', async moved => {
+  let finish!: (value: ReturnType<typeof response>) => void;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) =>
+    url === ownerBase && init?.method === 'POST'
+      ? new Promise<ReturnType<typeof response>>(resolve => { finish = resolve; })
+      : response(200, [])));
+  render(<><button>Outside</button><BuildingInvitations buildingId={buildingId} /></>);
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Email address' }), { target: { value: 'new@example.test' } });
+  const send = screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement;
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  const outside = screen.getByRole('button', { name: 'Outside' });
+  if (moved) outside.focus();
+  await act(async () => { finish(response(202)); });
+  const result = await screen.findByText('Invitation requested.');
+  expect(document.activeElement).toBe(moved ? outside : result);
+});
+
+it('reports an error if the owner invitation count is missing', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({
+    ...response(200, []), headers: new Headers()
+  })));
+  render(<BuildingInvitations buildingId={buildingId} />);
+  expect(await screen.findByText('Invitations could not be loaded. Try again.')).toBeTruthy();
+  expect(screen.queryByText('Invitations 0–0 of 0')).toBeNull();
 });
 
 it('keeps an uncertain owner attempt fenced after a list refresh and a failed check', async () => {
@@ -304,6 +371,24 @@ it('lists invitations without a building membership and accepts only after confi
   await screen.findByText('No pending invitations.');
   expect(accepted).toHaveBeenCalledOnce();
   expect(screen.getByText('Invitation updated.')).toBeTruthy();
+});
+
+it('returns to an earlier invitee page when its last invitation is accepted', async () => {
+  let invitations = Array.from({ length: 51 }, (_, index) => ({
+    ...invitation, id: `0195b7d0-96d1-7b11-9d8a-${String(index).padStart(12, '0')}`,
+    buildingName: `Building ${index}`
+  }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') { invitations = invitations.slice(0, 50); return response(204); }
+    const offset = Number(new URL(url, 'http://localhost').searchParams.get('offset'));
+    return response(200, invitations.slice(offset, offset + 51));
+  }));
+  render(<BuildingInvitations />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Next invitations' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Accept invitation to Building 50' }));
+  fireEvent.click(within(screen.getByRole('group', { name: 'Confirm' })).getByRole('button', { name: 'Confirm' }));
+  expect(await screen.findByText('Building 0')).toBeTruthy();
+  expect(screen.queryByText('No pending invitations.')).toBeNull();
 });
 
 it('describes the selected invitation on the focused confirmation and shows expiry in UTC', async () => {

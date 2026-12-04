@@ -1,21 +1,67 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="390" height="1450" viewBox="0 0 390 1450" role="img" aria-labelledby="title desc">
-  <title id="title">Instrumentation mobile wireframe</title>
-  <desc id="desc">Two-column summary followed by lighting activity, stacked controller cards and recent events.</desc>
-  <rect width="390" height="1450" fill="#fff"/>
-  <g fill="none" stroke="#333" stroke-width="2">
-    <path d="M0 56H390"/><rect x="12" y="175" width="177" height="84"/><rect x="201" y="175" width="177" height="84"/><rect x="12" y="271" width="177" height="84"/><rect x="201" y="271" width="177" height="84"/>
-    <rect x="12" y="374" width="366" height="126"/><rect x="28" y="435" width="334" height="12"/>
-    <rect x="12" y="554" width="366" height="145"/><rect x="12" y="711" width="366" height="145"/><rect x="12" y="868" width="366" height="145"/><rect x="12" y="1025" width="366" height="145"/><rect x="12" y="1190" width="366" height="235"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="2160" viewBox="0 0 390 2160" role="img" aria-labelledby="title desc">
+  <title id="title">Current Instrumentation narrow-mobile wireframe</title>
+  <desc id="desc">Schematic 390px single-view layout: building header, two-column summaries, traffic metrics stacked below 420px, response chart with local horizontal scrolling, poll-success ring, horizontally scrollable rhythm lanes and disclosure tables, table-only filters and an uncollapsed observations table or empty state, followed by lighting activity, stacked controllers and recent events. Not to scale.</desc>
+  <rect width="390" height="2160" fill="#fff"/>
+  <g fill="#f5f5f5" stroke="#526176" stroke-width="1.5">
+    <rect x="16" y="16" width="358" height="88" rx="8"/>
+    <rect x="16" y="218" width="173" height="88" rx="8"/><rect x="201" y="218" width="173" height="88" rx="8"/>
+    <rect x="16" y="318" width="173" height="88" rx="8"/><rect x="201" y="318" width="173" height="88" rx="8"/>
+    <rect x="16" y="426" width="358" height="1102" rx="8"/>
+    <rect x="30" y="528" width="330" height="76" rx="6"/><rect x="30" y="616" width="330" height="76" rx="6"/>
+    <rect x="30" y="710" width="330" height="186" rx="6"/><rect x="30" y="908" width="330" height="170" rx="6"/>
+    <rect x="30" y="1128" width="330" height="164" rx="6"/>
+    <rect x="30" y="1420" width="330" height="72" rx="6"/>
+    <g transform="translate(0 120)">
+      <rect x="16" y="1428" width="358" height="126" rx="8"/>
+      <rect x="16" y="1610" width="358" height="160" rx="8"/>
+      <rect x="16" y="1782" width="358" height="80" rx="8"/>
+      <rect x="16" y="1882" width="358" height="114" rx="8"/>
+    </g>
   </g>
-  <g font-family="Arial, sans-serif" font-size="14" fill="#222">
-    <text x="12" y="34" font-weight="bold">Lighting</text><text x="210" y="34">Connection status</text><text x="12" y="82">LIVE MONITORING</text><text x="12" y="112" font-size="24" font-weight="bold">Lighting overview</text><text x="12" y="136">Controller health, occupancy and lighting</text><text x="12" y="157">Updates automatically</text>
-    <text x="24" y="201">Controllers online</text><text x="24" y="238" font-size="24">4</text><text x="213" y="201">Active faults</text><text x="213" y="238" font-size="24">1</text><text x="24" y="297">Lights on</text><text x="24" y="334" font-size="24">6</text><text x="213" y="297">Occupied rooms</text><text x="213" y="334" font-size="24">1</text>
-    <text x="28" y="402" font-weight="bold">Lighting activity</text><text x="28" y="425">6 of 37 fixtures currently on</text><text x="28" y="475">6 On · 31 Off · 0 Faulted</text>
-    <text x="12" y="535" font-size="19" font-weight="bold">Controllers</text>
-    <text x="28" y="583" font-weight="bold">Floor 1 · Healthy</text><text x="28" y="614">Lighting load</text><text x="28" y="645">Rooms · occupancy · lights</text>
-    <text x="28" y="740" font-weight="bold">Floor 2 · Faulted</text><text x="28" y="771">Lighting load</text><text x="28" y="802">Rooms · active fault</text>
-    <text x="28" y="897" font-weight="bold">Floor 3 · Healthy</text><text x="28" y="928">Lighting load</text><text x="28" y="959">Rooms · occupancy · lights</text>
-    <text x="28" y="1054" font-weight="bold">Floor 4 · Healthy</text><text x="28" y="1085">Lighting load</text><text x="28" y="1116">Rooms · occupancy · lights</text>
-    <text x="28" y="1220" font-weight="bold">Recent events</text><text x="28" y="1258">Fault changed · controller · time</text><text x="28" y="1294">State changed · controller · time</text><text x="28" y="1330">State changed · controller · time</text><text x="28" y="1366">Further events…</text>
+  <g font-family="Arial, sans-serif" fill="#24354b" font-size="14">
+    <text x="30" y="44" font-weight="bold">Building name</text><text x="30" y="68">Lighting Instrumentation</text>
+    <text x="30" y="91">Open Building Control</text>
+    <text x="16" y="134" font-size="12">LIVE MONITORING</text>
+    <text x="16" y="165" font-size="25" font-weight="bold">Lighting overview</text>
+    <text x="16" y="188">Connection / update / HTTP source status</text>
+    <text x="30" y="246">Controllers online</text><text x="215" y="246">Active faults</text>
+    <text x="30" y="281">Value / total</text><text x="215" y="281">Value / affected</text>
+    <text x="30" y="346">Lights on</text><text x="215" y="346">Occupied rooms</text>
+    <text x="30" y="381">Value / fixtures</text><text x="215" y="381">Value / monitored</text>
+    <text x="30" y="458" font-size="20" font-weight="bold">Traffic monitor</text>
+    <text x="30" y="484">Live / Pause</text><text x="30" y="507">60-second observation window</text>
+    <text x="44" y="556" font-weight="bold">Observed poll reliability</text><text x="44" y="582">Available-history qualification</text>
+    <text x="44" y="644" font-weight="bold">Median response time</text><text x="44" y="670">Building snapshot samples</text>
+    <text x="44" y="740" font-weight="bold">HTTP snapshot response time</text>
+    <text x="44" y="765">Scroll horizontally within this chart</text>
+    <path d="M60 782V852H342" fill="none" stroke="#526176"/>
+    <text x="76" y="822">Time series / labelled axes</text><text x="44" y="879">Individual measurements disclosure</text>
+    <text x="44" y="936" font-weight="bold">Poll success</text>
+    <circle cx="92" cy="992" r="31" fill="none" stroke="#8290a1" stroke-width="7"/>
+    <text x="144" y="980">Rate / successes</text><text x="144" y="1005">Failures / coverage</text>
+    <text x="44" y="1057">Building-level polling, not device latency</text>
+    <text x="30" y="1105">Rhythm map / scroll hint</text>
+    <text x="44" y="1158">Building HTTP</text><text x="44" y="1190">Controller ID</text>
+    <text x="44" y="1214">Heartbeat</text><text x="44" y="1238">Messages</text>
+    <path d="M188 1156H344M188 1211H344M188 1235H344" stroke="#8290a1" stroke-dasharray="3 5"/>
+    <text x="44" y="1274">Local scroll exposes the full time axis</text>
+    <text x="30" y="1320">Legend / fault and occupancy observations</text>
+    <text x="30" y="1347">Explanations / controller details</text>
+    <text x="30" y="1374">Interval / fault / presence disclosures</text>
+    <text x="30" y="1404">Table filters: All / MQTT / HTTP / Errors</text>
+    <text x="44" y="1446" font-weight="bold">Observations / empty state</text>
+    <text x="44" y="1473">Time / source / activity / result</text>
+    <text x="30" y="1514">Shown / total; local table scrolling</text>
+    <g transform="translate(0 120)">
+    <text x="30" y="1458" font-weight="bold">Lighting activity</text><text x="30" y="1486">Labelled on / off / faulted counts</text>
+    <text x="30" y="1514">Fixture activity bar</text>
+    <text x="16" y="1590" font-size="20" font-weight="bold">Controllers</text>
+    <text x="30" y="1640" font-weight="bold">Floor / full controller ID / health</text><text x="30" y="1669">Lighting load</text>
+    <text x="30" y="1698">Room name / occupancy</text><text x="30" y="1727">Wrapping fixtures / fault text</text>
+    <text x="30" y="1812" font-weight="bold">Further controller cards</text><text x="30" y="1841">Single-column reading order</text>
+    <text x="30" y="1912" font-weight="bold">Recent events</text><text x="30" y="1941">Type / controller / time / show more</text>
+    <text x="30" y="1970">Locally scrolling event list</text>
+    <text x="16" y="2025" font-size="12">Schematic, not to scale. No page-level horizontal scroll.</text>
+    </g>
   </g>
 </svg>

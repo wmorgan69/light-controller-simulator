@@ -73,6 +73,7 @@ public sealed class MqttEndToEndTests
             var created = catalog.Create("Reconnect building", null, null, Guid.NewGuid(),
                 new(DateTimeOffset.UtcNow, Guid.NewGuid(), "test", "building.created",
                     "building", null, "success", Guid.NewGuid().ToString("N"))).Creation!;
+            ControlTestDatabase.SeedTemplate(created.Building.Id);
             Volatile.Write(ref newBuildingPrefix, $"buildings/{created.Building.Id:D}/");
             Assert.True(runtimes.Register(created.Building, publisher, NullLoggerFactory.Instance));
             Assert.True(runtimes.TryGet(created.Building.Id, out var runtime));

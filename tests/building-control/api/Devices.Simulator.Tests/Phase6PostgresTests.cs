@@ -190,6 +190,28 @@ public sealed class Phase6PostgresTests
     }
 
     [Fact]
+    public void RegisteredNewBuildingStartsWithOnlyItsBlankFloorController()
+    {
+        ControlTestDatabase.ResetEmpty();
+        var catalog = new BuildingCatalogStore(ControlTestDatabase.ConnectionString, 3);
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:Control"] = ControlTestDatabase.ConnectionString,
+            ["BuildingControl:MaxBuildings"] = "3"
+        }).Build();
+        var runtimes = new BuildingRuntimeRegistry(configuration, catalog);
+        var publisher = new MqttTelemetryPublisher(NullLogger<MqttTelemetryPublisher>.Instance, configuration, runtimes);
+        var created = catalog.Create("Blank", null, null, Guid.NewGuid(), AuditEvent()).Creation!;
+
+        Assert.True(runtimes.Register(created.Building, publisher, NullLoggerFactory.Instance));
+        Assert.True(runtimes.TryGet(created.Building.Id, out var runtime));
+        var controller = Assert.Single(runtime.Simulator.GetControllers());
+        Assert.Equal(1, controller.Floor);
+        Assert.Equal(Assert.Single(runtime.Store.Read().Active.Floors).ControllerId, controller.Id);
+        Assert.Empty(controller.Rooms);
+    }
+
+    [Fact]
     public async Task RegisterSchedulesLatestStatesIndependentlyOfFullMutationQueue()
     {
         ControlTestDatabase.Reset();
@@ -208,6 +230,7 @@ public sealed class Phase6PostgresTests
         typeof(MqttTelemetryPublisher).GetField("outbound", BindingFlags.Instance | BindingFlags.NonPublic)!
             .SetValue(publisher, outbound);
         var created = catalog.Create("New building", null, null, Guid.NewGuid(), AuditEvent()).Creation!;
+        ControlTestDatabase.SeedTemplate(created.Building.Id);
 
         Assert.True(runtimes.Register(created.Building, publisher, NullLoggerFactory.Instance));
 
@@ -242,6 +265,7 @@ public sealed class Phase6PostgresTests
         var catalog = new BuildingCatalogStore(ControlTestDatabase.ConnectionString, 3);
         var created = catalog.Create("Second building", null, null, Guid.NewGuid(), AuditEvent());
         Assert.Equal(BuildingCreationStatus.Created, created.Status);
+        ControlTestDatabase.SeedTemplate(created.Creation!.Building.Id);
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ConnectionStrings:Control"] = ControlTestDatabase.ConnectionString,

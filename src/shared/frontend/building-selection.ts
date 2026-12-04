@@ -32,6 +32,7 @@ export function setBuildingSelection(buildingId: string, mode: 'push' | 'replace
   url.searchParams.set('buildingId', normalized);
   url.searchParams.delete('buildingSelection');
   url.searchParams.delete('editDesign');
+  url.searchParams.delete('returnTo');
   const stateUrl = `${url.pathname}${url.search}${url.hash}`;
   if (!navigate(stateUrl, mode)) return false;
   window.dispatchEvent(new Event(selectionChangedEvent));

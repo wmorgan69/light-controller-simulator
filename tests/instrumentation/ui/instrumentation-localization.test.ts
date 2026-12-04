@@ -44,6 +44,10 @@ test('formats singular and plural English messages', () => {
   assert.equal(localize('faultedFixtureCount', { count: 2 }), '2 faulted fixtures');
   assert.equal(localize('fixtureRowAriaLabel', { on: 1, total: 3, faulted: 2 }), '1 of 3 lights on, 2 faulted');
   assert.equal(localize('faultedFixtureIdentities', { ids: '<strip>' }), 'Faulted fixtures: <strip>');
+  assert.equal(localize('trafficHeartbeatCount', { count: 1 }), '1 heartbeat');
+  assert.equal(localize('trafficHeartbeatCount', { count: 0 }), '0 heartbeats');
+  assert.equal(localize('trafficMqttMessageCount', { count: 1 }), '1 other message');
+  assert.equal(localize('trafficMqttMessageCount', { count: 2 }), '2 other messages');
 });
 
 test('maps known controller statuses and preserves unknown protocol values', () => {

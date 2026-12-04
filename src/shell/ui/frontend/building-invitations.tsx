@@ -1,18 +1,21 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import KeyboardArrowLeftIcon from '@mui/icons-material/KeyboardArrowLeft';
+import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRight';
 import { boundedRequest, loginHref, useAccountActive } from '../../../shared/frontend/account.js';
 import { isBuildingId } from '../../../shared/frontend/building-selection.js';
 import { text } from '../../../shared/frontend/localization.en.js';
 import { useNavigationGuard } from '../../../shared/frontend/navigation.js';
 import { isRole, roleLabels, roles } from './building-roles.js';
 import { buildingAttemptsChanged, PendingBuildingAttempts } from './pending-building-attempts.js';
+import { listRange, listTotal } from './pagination.js';
 import type { Role } from './building-roles.js';
 
 interface Invitation {
   id: string; buildingId: string; buildingName: string; email: string; role: Role; expiresAt: string;
 }
 type ListState = { kind: 'loading' | 'error' | 'denied' | 'mfa' } |
-  { kind: 'ready'; invitations: Invitation[]; more: boolean };
+  { kind: 'ready'; invitations: Invitation[]; more: boolean; total: number | null };
 type Action = { kind: 'accept' | 'decline' | 'revoke'; invitation: Invitation };
 const expiryFormatter = new Intl.DateTimeFormat('en-US', {
   year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
@@ -39,10 +42,15 @@ async function problemType(response: Response): Promise<unknown> {
   } catch { return null; }
 }
 
-export function BuildingInvitations({ buildingId, emailVerified, onAccepted, onOwnerAccessLost }: {
+export function BuildingInvitations({ buildingId, emailVerified, onAccepted, onOwnerAccessLost, onWorkState, externalBusy = false, draftLocked = false }: {
   buildingId?: string; emailVerified?: boolean; onAccepted?: () => void; onOwnerAccessLost?: () => void;
+  onWorkState?: (state: { dirty: boolean; pending: boolean }) => void;
+  externalBusy?: boolean;
+  draftLocked?: boolean;
 }): React.JSX.Element {
   const active = useAccountActive();
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const owner = buildingId !== undefined;
   const base = owner ? `/api/building-control/buildings/${encodeURIComponent(buildingId)}/invitations` :
     '/api/building-control/invitations';
@@ -61,7 +69,7 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted, onO
   const [attemptLimit, setAttemptLimit] = useState(false);
   const [checkingAttempts, setCheckingAttempts] = useState(false);
   const [attemptReload, setAttemptReload] = useState(0);
-  useNavigationGuard(pending || checkingAttempts || (!owner && uncertain) ? 'pending' : owner && email.trim() ? 'dirty' : 'clean',
+  useNavigationGuard(pending || checkingAttempts || !!action || (!owner && uncertain) ? 'pending' : owner && (email.trim() || role !== 'viewer') ? 'dirty' : 'clean',
     owner ? 'building-more' : undefined);
   const generation = useRef(0);
   const pendingRef = useRef(false);
@@ -78,6 +86,9 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted, onO
   const headingRef = useRef<HTMLHeadingElement>(null);
   const focusOutcome = useRef(false);
   const confirmationDescriptionId = useId();
+  useEffect(() => {
+    onWorkState?.({ dirty: owner && (!!email.trim() || role !== 'viewer'), pending: pending || checkingAttempts || !!action });
+  }, [action, checkingAttempts, email, onWorkState, owner, pending, role]);
 
   useEffect(() => {
     if (!buildingId || !active) {
@@ -144,7 +155,8 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted, onO
       if (response.status === 403) return { status: 403, body: await problemType(response) };
       if (response.status === 404) return { status: 404, body: null };
       if (!response.ok) throw new Error('Invitation list failed');
-      return { status: response.status, body: await response.json() as unknown };
+      return { status: response.status, body: await response.json() as unknown,
+        total: owner ? listTotal(response) : null };
     }).then(result => {
       if (current !== requestGeneration.current) return;
       if (result.status === 403 || result.status === 404) {
@@ -153,12 +165,22 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted, onO
         setState({ kind: mfa ? 'mfa' : 'denied' });
         return;
       }
+      const total = typeof result.total === 'number' ? result.total : null;
       if (!Array.isArray(result.body) || !result.body.every(isInvitation) ||
-          (owner && result.body.some(item => item.buildingId.toLowerCase() !== buildingId.toLowerCase()))) {
+          (owner && (result.body.some(item => item.buildingId.toLowerCase() !== buildingId.toLowerCase()) ||
+            total === null || result.body.length > Math.max(0, total - offset)))) {
         setState({ kind: 'error' });
         return;
       }
-      setState({ kind: 'ready', invitations: result.body.slice(0, 50), more: result.body.length > 50 });
+      if (total !== null && offset > 0 && offset >= total) {
+        setOffset(total ? Math.floor((total - 1) / 50) * 50 : 0);
+        return;
+      }
+      if (total === null && offset > 0 && result.body.length === 0) {
+        setOffset(Math.max(0, offset - 50));
+        return;
+      }
+      setState({ kind: 'ready', invitations: result.body.slice(0, 50), more: result.body.length > 50, total });
       if (!owner && !pendingRef.current) setUncertain(false);
     }).catch(() => {
       if (current === requestGeneration.current) setState({ kind: 'error' });
@@ -183,7 +205,7 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted, onO
 
   const refresh = () => setReload(value => value + 1);
   const checkAttempts = async () => {
-    if (!attemptStore || attemptLimit || pendingRef.current || checkingAttemptsRef.current || !active || state.kind !== 'ready') return;
+    if (!attemptStore || attemptLimit || pendingRef.current || checkingAttemptsRef.current || externalBusy || !active || state.kind !== 'ready') return;
     const current = generation.current;
     checkingAttemptsRef.current = true;
     setCheckingAttempts(true);
@@ -232,7 +254,7 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted, onO
     }
   };
   const mutate = async (target: 'create' | Action) => {
-    if (pendingRef.current || uncertain || !active || state.kind !== 'ready' ||
+    if (pendingRef.current || uncertain || externalBusy || !active || state.kind !== 'ready' ||
         (owner && (!attemptStore || attemptError || attemptLimit || attempts.length > 0 || checkingAttempts))) return;
     const current = generation.current;
     let attempt: string | null = null;
@@ -301,7 +323,7 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted, onO
         setMessage(owner ? text.invitationOwnerUncertain : text.invitationUncertain);
       } else {
         setMessage(create ? text.invitationRequested : text.invitationUpdated);
-        if (create) setEmail('');
+        if (create) { setEmail(''); setRole('viewer'); }
         if (!create && target.kind === 'accept') onAccepted?.();
         refresh();
       }
@@ -309,6 +331,8 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted, onO
       if (!owner) setUncertain(true);
       setMessage(owner ? text.invitationOwnerUncertain : text.invitationUncertain);
     } finally {
+      if (pendingStatusRef.current && document.activeElement !== pendingStatusRef.current && activeRef.current)
+        focusOutcome.current = false;
       pendingRef.current = false;
       setPending(false);
       if (externalRefresh.current) {
@@ -327,10 +351,11 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted, onO
     setAction(next);
   };
   const title = owner ? text.buildingInvitations : text.yourInvitations;
-  const mutationDisabled = state.kind !== 'ready' || pending || uncertain || (owner &&
+  const inputDisabled = state.kind !== 'ready' || pending || uncertain || (owner &&
     (!attemptStore || attemptError || attemptLimit || attempts.length > 0 || checkingAttempts));
+  const mutationDisabled = inputDisabled || externalBusy;
   return <section className={owner ? 'invitation-section' : 'shell-panel'} aria-label={title}>
-    {owner ? <h3 ref={headingRef} tabIndex={-1}>{title}</h3> : <h2>{title}</h2>}
+    {owner ? <h3 ref={headingRef} tabIndex={-1}>{title}</h3> : <h2 ref={headingRef} tabIndex={-1}>{title}</h2>}
     {!owner && emailVerified === false && <p>{text.invitationsRequireVerifiedEmail}</p>}
     {state.kind === 'loading' && <p role="status">{text.invitationsLoading}</p>}
     {state.kind === 'error' && <div role="alert"><p>{text.invitationsError}</p><button type="button" onClick={refresh}>{text.refreshInvitations}</button></div>}
@@ -347,7 +372,7 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted, onO
       <button type="button" onClick={() => { headingRef.current?.focus(); setAttemptLimit(false); }}>{text.retry}</button></div>}
     {owner && attempts.length > 0 && <div role="alert">
       <p>{text.invitationAttemptPending}</p>
-      {state.kind === 'ready' && <button ref={checkAttemptsRef} type="button" disabled={pending || attemptLimit || !attemptStore}
+      {state.kind === 'ready' && <button ref={checkAttemptsRef} type="button" disabled={pending || externalBusy || attemptLimit || !attemptStore}
         aria-disabled={checkingAttempts}
         onClick={() => void checkAttempts()}>
         {checkingAttempts ? text.invitationAttemptChecking : text.invitationAttemptCheck}</button>}
@@ -357,9 +382,9 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted, onO
       <p>{text.inviteBuildingMemberIntro}</p>
       <form onSubmit={submit} aria-label={text.inviteBuildingMember}>
         <label>{text.inviteEmail}<input type="email" required maxLength={320} value={email}
-          disabled={mutationDisabled} onChange={event => setEmail(event.target.value)} /></label>
-        <label>{text.inviteRole}<select value={role} disabled={mutationDisabled}
-          onChange={event => { if (isRole(event.target.value)) setRole(event.target.value); }}>
+          disabled={inputDisabled || draftLocked} onChange={event => { if (!draftLocked) setEmail(event.target.value); }} /></label>
+        <label>{text.inviteRole}<select value={role} disabled={inputDisabled || draftLocked}
+          onChange={event => { if (!draftLocked && isRole(event.target.value)) setRole(event.target.value); }}>
           {roles.map(value => <option key={value} value={value}>{roleLabels[value]}</option>)}
         </select></label>
         <button type="submit" disabled={mutationDisabled || !email.trim()}>{text.sendInvite}</button>
@@ -375,19 +400,24 @@ export function BuildingInvitations({ buildingId, emailVerified, onAccepted, onO
           <div>{owner ? <button type="button" disabled={mutationDisabled}
             aria-label={text.revokeInvitationNamed.replace('{email}', () => invitation.email)}
             onClick={() => confirm({ kind: 'revoke', invitation })}>{text.revokeInvitation}</button> : <>
-            <button type="button" disabled={pending || uncertain}
+            <button type="button" disabled={pending || uncertain || externalBusy}
               aria-label={text.acceptInvitationNamed.replace('{name}', () => invitation.buildingName)}
               onClick={() => confirm({ kind: 'accept', invitation })}>{text.acceptInvitation}</button>
-            <button type="button" disabled={pending || uncertain}
+            <button type="button" disabled={pending || uncertain || externalBusy}
               aria-label={text.declineInvitationNamed.replace('{name}', () => invitation.buildingName)}
               onClick={() => confirm({ kind: 'decline', invitation })}>{text.declineInvitation}</button>
           </>}</div>
         </li>)}
       </ul>}
       <div className="pagination">
-        <button type="button" disabled={pending || uncertain || checkingAttempts || offset === 0} onClick={() => setOffset(Math.max(0, offset - 50))}>{text.previousInvitations}</button>
-        <button type="button" disabled={pending || uncertain || checkingAttempts || !state.more} onClick={() => setOffset(offset + 50)}>{text.moreInvitations}</button>
-        <button type="button" disabled={pending || checkingAttempts} onClick={refresh}>{text.refreshInvitations}</button>
+        <button type="button" aria-label={text.previousInvitations} disabled={pending || uncertain || checkingAttempts || externalBusy || !!action || offset === 0}
+          onClick={() => { headingRef.current?.focus(); setOffset(Math.max(0, offset - 50)); }}>
+          <KeyboardArrowLeftIcon aria-hidden="true" focusable="false" fontSize="small" />{owner ? text.previous : text.previousInvitations}</button>
+        {state.total !== null && <span role="status">{listRange(text.invitationsPage, offset, state.invitations.length, state.total)}</span>}
+        <button type="button" aria-label={text.moreInvitations} disabled={pending || uncertain || checkingAttempts || externalBusy || !!action || !state.more}
+          onClick={() => { headingRef.current?.focus(); setOffset(offset + 50); }}>
+          {owner ? text.next : text.moreInvitations}<KeyboardArrowRightIcon aria-hidden="true" focusable="false" fontSize="small" /></button>
+        <button type="button" disabled={pending || checkingAttempts || externalBusy || !!action} onClick={refresh}>{text.refreshInvitations}</button>
       </div>
       {action && <div role="group" aria-label={text.confirmAction}>
         <p id={confirmationDescriptionId}>{(action.kind === 'accept' ? text.confirmAcceptInvitation : action.kind === 'decline'

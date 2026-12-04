@@ -10,6 +10,7 @@
 - [Kubernetes deployment: isolated Kiri development stack](../deploy/kubernetes/README.md)
 - [Kubernetes deployment specification](plans/kubernetes-deployment-spec.md)
 - [Building editor specification](plans/building-editor-spec.md)
+- [Instrumentation traffic monitor specification](plans/instrumentation-traffic-monitor-spec.md)
 - [Accounts and sign-in specification](plans/accounts-and-sign-in-spec.md)
 - [Self-service sign-up, building allowance and map consent (proposed)](plans/self-service-signup-spec.md)
 - [OpenAPI and gateway documentation (proposed)](plans/openapi-gateway-spec.md)
@@ -20,8 +21,10 @@
 - [Accounts and gateway technical guide](technical/accounts-and-gateway.md)
 - [Building editor technical guide](technical/building-editor.md)
 - [Development environment: setup and recovery](technical/development-environment.md)
+- [Git workflows and pull request checks](technical/git-workflows.md)
 - [Simulated device connector](technical/simulated-device-connector.md)
 - [Changelog](CHANGELOG.md)
+- [Branch UAT guide](uat/branch-uat.md)
 - [Applications](#applications)
 - [Directory structure](#directory-structure)
 - [Running the system](#running-the-system)
@@ -197,15 +200,48 @@ The direct-host applications are not a self-contained alternative: each requires
 
 ## Screenshots and demo
 
-The [root README](../README.md#screenshots-and-demo) has one 2-by-2 gallery of the landing/sign-in page, building dashboard, Building Control and Lighting Instrumentation, followed by one demo link. The [demo page](demo.html) and its [GitHub Pages version](https://wmorgan69.github.io/light-controller-simulator/demo.html) contain the editor and selected-floor screenshots and three VP9 WebM videos with text summaries: sign-in and creating a Carrigaline building at latitude `51.8139`, longitude `-8.3986`, including Start blank and the editor's Start with default building action to generate and activate four demo floors; building navigation, presence, sensor fault and live instrumentation; and constructing a one-floor warehouse with two offices from scratch. Each video is under a minute and has no audio.
+The [root README](../README.md#screenshots-and-demo) has a gallery of the landing/sign-in page, building dashboard, Building Control, Users & access, Lighting Instrumentation and split view, followed by a demo link. The [UX references](ux/README.md) include current desktop and mobile editor captures and retain the earlier [room-resize screenshot](ux/building-control/editor/history/resize-capture-03-12-2026.png) as historical evidence. The [demo page](demo.html) and its [GitHub Pages version](https://wmorgan69.github.io/light-controller-simulator/demo.html) contain screenshots and three VP9 WebM videos with text summaries. The recordings use deliberately slower, clearly labelled chapters:
 
-The captures use real services, persistence and simulated-device telemetry in an isolated Compose stack, with the repository's test OIDC issuer and a synthetic administrator. They do not prove live Auth0 login, password entry or an interactive MFA challenge. Public OpenStreetMap imagery is loaded for the illustrative location; the marker is not a surveyed footprint. Initial-design screenshots show four floors; the warehouse editor example has one floor, three rooms and 12 lights: eight in the warehouse and two in each office. Screenshots are in [`assets/screenshots/`](assets/screenshots/) and videos in [`assets/videos/`](assets/videos/). Diagrams are in [`assets/diagrams/`](assets/diagrams/).
+- **Sign-in and creation:** test-OIDC sign-in, creating a one-storey studio with a room and light on camera, activating and viewing it, then creating and activating the four-floor template. After each build, the dashboard shows the selected building and real map imagery. The illustrative Carrigaline locations are `51.8139, -8.3986` and `51.81412, -8.39825`, about 34 metres apart. Split view shows live presence and a sensor fault, then scrolls through Instrumentation traffic, controller details and events before the Users screen and Building access Members/Invitations tabs. No invitations or membership changes are submitted.
+- **Lighting:** split-view presence and sensor faults, followed by traffic pause/resume.
+- **Editor:** creating a one-floor building with a warehouse, two offices and ten lights (eight warehouse lights and one per office), then dragging the warehouse resize handle from 14 × 8 m to 16 × 10 m, Undo and reselect, Redo and reselect, saving/activating and inspecting the result in 3D. Door and walkway creation are not demonstrated.
+
+The creation action is **Create building and open editor**. Dashboard-launched editor URLs carry `returnTo=dashboard`, so **Exit editor** returns to the dashboard with that building selected; unsaved-change confirmation still applies.
+
+### Repeat the recordings
+
+The scenario sources are saved beside their videos: [sign-in and creation](assets/videos/signin-create-building.mjs), [lighting](assets/videos/building-lighting-demo.mjs) and [editor](assets/videos/building-editor-demo.mjs), with [shared recording helpers](assets/videos/recording.mjs). The [video README](assets/videos/README.md) documents the standalone runner, prerequisites, verification and [guarded cleanup SQL](assets/videos/cleanup-demo-buildings.sql). Each scenario exports `run(page, options)` for a visible Playwright page supporting `page.screencast`. Use only the isolated local demo stack and synthetic test identity, not production or another user's buildings. Sign out before the creation scenario and open a fresh visible page; sign in before the editor or lighting scenario. The test issuer completes sign-in without a password.
+
+```js
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { run } from './docs/assets/videos/signin-create-building.mjs';
+const outputDirectory = '<existing-absolute-session-directory>';
+const createdBuildings = [];
+const result = await run(page, {
+  baseUrl: 'http://localhost:5099',
+  nameSuffix: 'demo-unique-run',
+  record: false,
+  onBuildingCreated: async building => {
+    createdBuildings.push(building);
+    await writeFile(join(outputDirectory, 'created-buildings.json'), JSON.stringify(createdBuildings, null, 2));
+  }
+});
+```
+
+Dry-run first with `record: false`, then sign out and repeat on a fresh visible page with a different unique `nameSuffix`, `record: true` and an absolute `videoPath` in session storage. The shared capture path rejects repository outputs, including symlink targets. Creation and editor require an `onBuildingCreated` callback that durably persists cleanup IDs immediately, including during rehearsals; the standalone runner supplies it automatically. Use a fresh output directory for each run. The creation scenario returns `communityId`; pass it as `buildingId` to the lighting script. The editor script creates its own warehouse during recording. Both creation and editor runs retain their newly created buildings; dry runs also create buildings. The creation scenario leaves a sensor fault active in its community building. The lighting script resets and changes only its supplied demo building, leaving the demonstrated sensor fault active. Never pass an unrelated building ID.
+
+Helpers establish and verify a 1600-by-1200 CSS viewport, compensate for browser zoom, size the recording from actual PNG capture dimensions to avoid padded borders, and reject clipped action targets rather than recording them unseen. Chapters and short result holds are intentional recording delays, not test synchronization. State assertions wait for real UI/API results. `try/finally` finalizes even a failed partial recording; do not publish partial failures. Review the decoded video, verify its duration is no longer than five minutes, and encode to VP9 before copying successful outputs to the matching WebM filenames here. The recordings have no audio; the [demo page](demo.html) provides text summaries.
+
+The captures use real services, persistence and simulated-device telemetry in an isolated Compose stack, with the repository's test OIDC issuer and a synthetic administrator. They do not prove live Auth0 login, password entry or an interactive MFA challenge. The refreshed map screenshots load real MapTiler Road and Satellite imagery with attribution, after consent; the markers are illustrative, not surveyed footprints. The studio starts at latitude `51.8139`, longitude `-8.3986`; the community centre is another illustrative nearby location. The studio has one room and one light on one floor. The warehouse editor example has one floor, three rooms and ten lights: eight in the warehouse and one in each office. Screenshots are in [`assets/screenshots/`](assets/screenshots/) and videos in [`assets/videos/`](assets/videos/). Diagrams are in [`assets/diagrams/`](assets/diagrams/).
+
+The refreshed [Map privacy](assets/screenshots/map-privacy.png), [Layers](assets/screenshots/map-layers.png), [Satellite map](assets/screenshots/building-dashboard-satellite.png), [single-storey studio](assets/screenshots/single-storey-building.png), [studio editor](assets/screenshots/single-storey-editor.png) and [live sensor fault](assets/screenshots/lighting-instrumentation-fault.png) captures show additional states. The building list includes current Operational/Fault status; the fault label counts affected controllers. The traffic chart shows application-level MQTT messages, HTTP snapshot polls and fault observations, not device pings or packet capture. Its bounded in-memory history and separate fault snapshot can be incomplete; see the [traffic monitor specification](plans/instrumentation-traffic-monitor-spec.md). People and access [members and Modify](assets/screenshots/people-access-members.png) and [invitations](assets/screenshots/people-access-invitations.png) now also use the real isolated APIs and persistence, not mocked responses. The fictional invitation is handled by the test identity provider; these captures do not establish real email delivery, invitation acceptance or role-change success. Screenshots are separate saved states, not frames taken from the published video.
 
 The GitHub Pages deployment publishes this `docs/` directory from `main`. A historical copy of the `proto` demo from PR #7 is available at [`proto/demo.html`](proto/demo.html) and [on GitHub Pages](https://wmorgan69.github.io/light-controller-simulator/proto/demo.html); its matching video assets are stored alongside the copy, leaving the current root demo unchanged. Enable **Settings > Pages > Build and deployment > Source > GitHub Actions** in the repository to activate the deployment workflow.
 
-An alternative, longer main walkthrough and baseline screenshots can be captured with [record-demo.mjs](assets/record-demo.mjs). This helper uses Floor 2's Meeting Office for presence and the sensor fault, with a baseline occupied room on Floor 1; it requires the four-floor initial design. Install the frontend dependencies with `npm ci` and use a Playwright environment supporting local module imports and `page.screencast`. Import `captureBuildingLightingDemo` and call `await captureBuildingLightingDemo(page, outputDirectory, { simulatorUrl, instrumentationUrl })` with a visible page. Supply URLs such as `http://localhost:5082/building-control/?buildingId=<UUID>` and `http://localhost:5082/instrumentation/?buildingId=<same-UUID>` for the same isolated building. Requests target that building's API; unscoped URLs are not a supported recording target. The helper waits for each scenario control to become visible and paint before displaying its chapter so the preceding instrumentation result is not mislabeled.
+The older [record-demo.mjs helper](assets/videos/record-demo.mjs) remains available for an alternative walkthrough and baseline screenshots; it is not the source of the current focused recordings. It uses Floor 2's Meeting Office for presence and the sensor fault, with a baseline occupied room on Floor 1, and requires the four-floor initial design. Install the frontend dependencies with `npm ci` and use a Playwright environment supporting local module imports and `page.screencast`. Import `captureBuildingLightingDemo` and call `await captureBuildingLightingDemo(page, outputDirectory, { simulatorUrl, instrumentationUrl })` with a visible page. Supply URLs such as `http://localhost:5082/building-control/?buildingId=<UUID>` and `http://localhost:5082/instrumentation/?buildingId=<same-UUID>` for the same isolated building. Requests target that building's API; unscoped URLs are not a supported recording target. The helper waits for each scenario control to become visible and paint before displaying its chapter so the preceding instrumentation result is not mislabeled.
 
-The helper uses `tsx` to load TypeScript camera presets; the Integrated Browser's code runner may not support importing local modules directly. The output directory must contain writable `screenshots/` and `videos/` subdirectories. The helper resets the building and restores a baseline occupancy/fault state when it finishes; use isolated instances and databases to avoid changing other users' state. The published short walkthroughs use separate scenario scripts; the selected-floor and editor screenshots are also separate captures.
+The older helper uses `tsx` to load TypeScript camera presets; the Integrated Browser's code runner may not support importing local modules directly. In that case, load the shared helper and selected scenario source into one runner call, removing only the module import/export declarations. The output directory for the older helper must contain writable `screenshots/` and `videos/` subdirectories. It resets the building and restores a baseline occupancy/fault state when it finishes; use isolated instances and databases to avoid changing other users' state. The selected-floor and editor screenshots are separate captures.
 
 If the process or browser is terminated, cleanup may not run: check the simulator state and reset it if needed. Verify that the recording completed before publishing it; an interrupted output may be incomplete.
 
@@ -289,6 +325,7 @@ The CI workflow also checks GitHub Actions files with a checksum-verified, pinne
 | [Building editor](technical/building-editor.md) | Editing, validation, editor API, persistence and recovery |
 | [Building Instrumentation](technical/building-instrumentation.md) | Lighting dashboard design, telemetry flow, persistence, stale/offline behavior, source map |
 | [Development environment](technical/development-environment.md) | Compose setup, local access, release-build and live-development modes, PostgreSQL backup and restore limitations |
+| [Git workflows](technical/git-workflows.md) | Pull request checks, security scans, review gates and GitHub Pages deployment |
 | [SPA shell and microsites](technical/spa-shell.md) | Routes, separately built module contract, session rechecks, navigation guards, dashboard and map privacy |
 | [Accounts and gateway](technical/accounts-and-gateway.md) | Identity and account APIs, OIDC sessions, MFA claim policies, invitations, revocation and configuration |
 | [Production IoT architecture proposal](infrastructure/production-iot-architecture.md) | Implemented Auth0/BFF/Accounts baseline, proposed AWS and Azure deployments, optional Cognito migration, IoT integration, phased scaling and security |
@@ -297,6 +334,7 @@ The CI workflow also checks GitHub Actions files with a checksum-verified, pinne
 | [Project plan](plans/plan.md) | Goals, delivery phases, implementation decisions, acceptance criteria |
 | [Development environment specification](plans/development-environment-spec.md) | Requirements and remaining validation for the local Compose environment; see the [implementation guide](technical/development-environment.md) for current behavior |
 | [Building editor specification](plans/building-editor-spec.md) | Current editor workflow, validation, storage, access limits, and remaining gaps |
+| [Instrumentation traffic monitor specification](plans/instrumentation-traffic-monitor-spec.md) | Building-scoped traffic monitoring, UX, access, retention, and limitations |
 | [Accounts and sign-in specification](plans/accounts-and-sign-in-spec.md) | Accounts API, Auth0 sign-in, session security and audit behavior; implementation status and later phases |
 | [Self-service sign-up specification (proposed)](plans/self-service-signup-spec.md) | Self-registration, 10 created buildings per user, shared access and optional map consent |
 | [Scaling and availability plan (proposed)](plans/scaling-plan.md) | Phased health checks, replica safety, ingestion, ownership, heartbeats and production availability |

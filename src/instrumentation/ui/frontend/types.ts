@@ -46,6 +46,17 @@ export interface TransportStatusDto {
   lastMqttConnectedAt: string | null;
   message: string;
   simulatorHttpSource?: string | null;
+  buildingSnapshotAvailable?: boolean;
+}
+
+export interface TrafficEventDto {
+  id: string;
+  timestamp: string;
+  source: 'mqtt' | 'http';
+  controllerId: string | null;
+  activity: string;
+  outcome: 'received' | 'success' | 'error';
+  responseTimeMs?: number | null;
 }
 
 export interface TelemetrySnapshot {

@@ -42,7 +42,11 @@ it('does not reopen a dismissed direct editor route after access is granted', ()
     <BuildingEditor mutationAccess={access(allowed, allowed ? 'Available' : 'View only', request)} />
   </div>;
   const { rerender } = render(context(false));
+  const navigated = vi.fn();
+  window.addEventListener('devices:navigation', navigated);
   fireEvent.click(screen.getByRole('button', { name: 'Exit editor' }));
+  window.removeEventListener('devices:navigation', navigated);
+  expect(navigated).toHaveBeenCalledOnce();
   expect(new URLSearchParams(window.location.search).has('editDesign')).toBe(false);
   expect(screen.queryByRole('button', { name: 'Exit editor' })).toBeNull();
   rerender(context(true));

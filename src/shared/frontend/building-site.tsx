@@ -28,9 +28,11 @@ function isSelectedBuilding(value: unknown): value is SelectedBuilding {
     (value as Record<string, string>).name.trim().length > 0;
 }
 
-export function BuildingSiteBoundary({ currentSite, children }: {
+export function BuildingSiteBoundary({ currentSite, children, embedded = false, onHeaderSlot }: {
   currentSite: 'control' | 'instrumentation';
   children: (building: SelectedBuilding) => ReactNode;
+  embedded?: boolean;
+  onHeaderSlot?: (element: HTMLElement | null) => void;
 }): JSX.Element {
   const [buildingId, setBuildingId] = useState<string | null>(selectedBuildingId());
   const [state, setState] = useState<SelectionState>({ kind: 'missing' });
@@ -155,8 +157,9 @@ export function BuildingSiteBoundary({ currentSite, children }: {
   const otherSite = currentSite === 'control'
     ? { label: text.openInstrumentation, href: '/instrumentation/' }
     : { label: text.openControl, href: '/building-control/' };
+  const Recovery = embedded ? 'div' : 'main';
   return <>
-    {!ready && <main className={`building-selection-state building-selection-state--${currentSite}`} role={currentState.kind === 'loading' ? 'status' : 'alert'}>
+    {!ready && <Recovery className={`building-selection-state building-selection-state--${currentSite}`} role={currentState.kind === 'loading' ? 'status' : 'alert'}>
       <h1 ref={recoveryHeading} tabIndex={-1}>{text.buildingSelectionTitle}</h1>
       <p>{message}</p>
       {currentState.kind === 'unavailable' && <>
@@ -167,7 +170,7 @@ export function BuildingSiteBoundary({ currentSite, children }: {
         <a href={withBuildingSelection('/', currentState.buildingId)}>{text.applicationsHome}</a>
       </>}
       {currentState.kind === 'missing' && <a href="/">{text.applicationsHome}</a>}
-    </main>}
+    </Recovery>}
     {currentBuilding && <ProtectedContent active={ready} rootRef={protectedRoot}>
     <header className={`building-site-context building-site-context--${currentSite}`}>
       <div className="building-site-heading">
@@ -184,7 +187,8 @@ export function BuildingSiteBoundary({ currentSite, children }: {
       </div>
       <nav aria-label={text.buildingSites}>
         <div ref={setHeaderActions} className="building-site-actions" />
-        <a href={withBuildingSelection(otherSite.href, currentBuilding.id)}>{otherSite.label}</a>
+        <a className="building-site-switch" href={withBuildingSelection(otherSite.href, currentBuilding.id)}>{otherSite.label}</a>
+        {onHeaderSlot && <div ref={ready ? onHeaderSlot : undefined} className="building-site-shell-slot" />}
       </nav>
     </header>
     <BuildingSiteHeaderContext.Provider value={{ actions: headerActions }}>

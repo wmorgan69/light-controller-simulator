@@ -11,15 +11,25 @@
   background: #f3f6fa;
 }
 .building-site-context--control {
+  display: block;
+  padding: 0;
   color: #17243a;
   background: #f3f6fa;
-  border-color: #d5deea;
+  border-bottom: 0;
+}
+.building-site-context--control .building-site-heading {
+  padding: 1rem max(var(--workspace-gutter), calc((100% - var(--workspace-max-width)) / 2));
+  border-bottom: 1px solid #d5deea;
+}
+.building-site-context--control nav {
+  padding: .75rem max(var(--workspace-gutter), calc((100% - var(--workspace-max-width)) / 2));
 }
 .building-site-context--instrumentation {
   color: #17243a;
   background: #f3f6fa;
 }
 .building-site-context a { color: #1759b1; text-decoration: none; }
+.building-site-heading { min-width: 0; }
 .building-site-name { min-width: 0; max-width: 100%; margin: .25rem 0 0; overflow-wrap: anywhere; font-size: clamp(1.5rem, 4vw, 2rem); }
 .building-site-heading p { margin: .2rem 0 0; color: #52657d; }
 .building-site-context a:hover { text-decoration: underline; }
@@ -30,6 +40,7 @@
 }
 .building-site-context nav, .building-site-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .building-site-actions:empty { display: none; }
+.building-site-shell-slot:empty { display: none; }
 .building-site-actions .editor-entry { min-height: 44px; text-transform: none; }
 .building-site-actions .editor-entry[hidden] { display: none; }
 .building-site-actions .editor-entry[aria-disabled="true"] { color: #64748b; border-color: #94a3b8; }
@@ -38,6 +49,7 @@
 .building-site-actions .mobile-navigation-trigger { display: none; }
 .building-site-actions button:focus-visible { outline: 3px solid #285da7; outline-offset: 3px; }
 .building-site-context nav a { display: inline-flex; align-items: center; min-height: 44px; padding: .5rem .85rem; border: 1px solid #99acc0; border-radius: .5rem; background: #fff; font-weight: 600; }
+.building-site-context nav > a { border: 0; background: transparent; text-decoration: underline; text-underline-offset: .15em; }
 .building-site-context--control:has(~ .simulator-app--editor) nav > a[href^="/instrumentation/"] { display: none; }
 .building-selection-state {
   max-width: 42rem;

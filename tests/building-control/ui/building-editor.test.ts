@@ -20,6 +20,18 @@ const makeDesign = () => {
   return { revision: 1, width: 20, depth: 20, floors: [floor] };
 };
 const reply = (value: unknown, status = 200) => new Response(value === null ? null : JSON.stringify(value), { status });
+test('new room sensors start at the centre, snapped to the device grid', () => {
+  for (const [width, depth, sensorX, sensorZ] of [[4, 6, 4, 6], [2.5, 3.5, 3.5, 5]]) {
+    const floor = newFloor(1);
+    const room = newRoom(2, 3, width, depth, 'Office', floor.controllerId);
+    assert.equal(room.sensor.x, sensorX);
+    assert.equal(room.sensor.z, sensorZ);
+    assert.equal(room.sensor.controllerId, floor.controllerId);
+    assert.equal(validateDesign({ revision: 1, width: 20, depth: 20,
+      floors: [{ ...floor, rooms: [room] }] }), null);
+  }
+});
+
 function server() {
   const saved = makeDesign();
   const calls: Array<{ url: string; body: SaveBuildingEditorDto | undefined; method: string | undefined; credentials: RequestCredentials | undefined }> = [];

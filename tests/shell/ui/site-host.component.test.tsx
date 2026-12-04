@@ -60,6 +60,24 @@ it('does not mount an import that resolves after the host unmounts', async () =>
   expect(site.mount).not.toHaveBeenCalled();
 });
 
+it('keeps the other site mounted when one of two hosts fails', async () => {
+  const control = moduleHandle();
+  const instrumentation = moduleHandle();
+  const load = vi.fn(async (path: string) => path.startsWith('/building-control/') ? control.module : instrumentation.module);
+  const view = render(<><SiteHost site="control" load={load} /><SiteHost site="instrumentation" load={load} /></>);
+  await waitFor(() => {
+    expect(control.mount).toHaveBeenCalledOnce();
+    expect(instrumentation.mount).toHaveBeenCalledOnce();
+    expect(screen.queryAllByRole('status')).toHaveLength(0);
+  });
+  await act(async () => { control.fail(new Error('control failed')); });
+  expect(screen.getByRole('alert')).toBeTruthy();
+  expect(control.handle.unmount).toHaveBeenCalledOnce();
+  expect(instrumentation.handle.unmount).not.toHaveBeenCalled();
+  view.unmount();
+  expect(instrumentation.handle.unmount).toHaveBeenCalledOnce();
+});
+
 it('shows recovery controls when mounting throws', async () => {
   const load = vi.fn().mockResolvedValue({
     contractVersion: 1, mount: () => { throw new Error('mount failed'); }

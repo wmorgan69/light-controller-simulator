@@ -73,6 +73,167 @@ public sealed class IdentityProviderAdminTests
     }
 
     [Fact]
+    public async Task BuildingCreatorAssignmentUsesOnlyTheConfiguredCreatorRole()
+    {
+        using var handler = new RoutingHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/oauth/token" => JsonResponse(HttpStatusCode.OK,
+                """{"access_token":"management-token","expires_in":600}"""),
+            "/api/v2/roles/role-building-creator/permissions" => JsonResponse(HttpStatusCode.OK,
+                """[{"resource_server_identifier":"https://devices-api.test","permission_name":"buildings:create"}]"""),
+            _ => new HttpResponseMessage(HttpStatusCode.NoContent)
+        });
+        var admin = CreateAdmin(handler);
+
+        await admin.AssignBuildingCreatorRoleAsync("auth0|invited", CancellationToken.None);
+
+        Assert.Contains(handler.Requests, request =>
+            request.Method == HttpMethod.Get &&
+            request.RequestUri.AbsolutePath == "/api/v2/roles/role-building-creator/permissions");
+        var assignment = Assert.Single(handler.Requests,
+            request => request.RequestUri.AbsolutePath.EndsWith("/roles", StringComparison.Ordinal));
+        Assert.EndsWith("/api/v2/users/auth0%7Cinvited/roles", assignment.RequestUri.AbsolutePath,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Bearer management-token", assignment.Authorization);
+        using var body = JsonDocument.Parse(assignment.Body);
+        Assert.Equal("role-building-creator",
+            Assert.Single(body.RootElement.GetProperty("roles").EnumerateArray()).GetString());
+    }
+
+    [Fact]
+    public async Task BuildingCreatorRoleWithAdditionalPermissionsIsNotAssigned()
+    {
+        using var handler = new RoutingHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/oauth/token" => JsonResponse(HttpStatusCode.OK,
+                """{"access_token":"management-token","expires_in":600}"""),
+            "/api/v2/roles/role-building-creator/permissions" => JsonResponse(HttpStatusCode.OK,
+                """[{"resource_server_identifier":"https://devices-api.test","permission_name":"buildings:create"},{"resource_server_identifier":"https://devices-api.test","permission_name":"accounts:admin"}]"""),
+            _ => new HttpResponseMessage(HttpStatusCode.NoContent)
+        });
+
+        var error = await Assert.ThrowsAsync<IdentityProviderException>(() =>
+            CreateAdmin(handler).AssignBuildingCreatorRoleAsync("auth0|invited", CancellationToken.None));
+
+        Assert.Contains("only buildings:create", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(handler.Requests,
+            request => request.Method == HttpMethod.Post &&
+                request.RequestUri.AbsolutePath.EndsWith("/roles", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("https://devices-api.test", "accounts:admin")]
+    [InlineData("https://other-api.test", "buildings:create")]
+    public async Task BuildingCreatorRoleWithUnexpectedPermissionIsNotAssigned(
+        string resourceServer,
+        string permissionName)
+    {
+        var permission = JsonSerializer.Serialize(new[]
+        {
+            new { resource_server_identifier = resourceServer, permission_name = permissionName }
+        });
+        using var handler = new RoutingHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/oauth/token" => JsonResponse(HttpStatusCode.OK,
+                """{"access_token":"management-token","expires_in":600}"""),
+            "/api/v2/roles/role-building-creator/permissions" => JsonResponse(HttpStatusCode.OK, permission),
+            _ => new HttpResponseMessage(HttpStatusCode.NoContent)
+        });
+
+        var error = await Assert.ThrowsAsync<IdentityProviderException>(() =>
+            CreateAdmin(handler).AssignBuildingCreatorRoleAsync("auth0|invited", CancellationToken.None));
+
+        Assert.Contains("only buildings:create", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(handler.Requests,
+            request => request.Method == HttpMethod.Post &&
+                request.RequestUri.AbsolutePath.EndsWith("/roles", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("""[{"resource_server_identifier":123,"permission_name":"buildings:create"}]""")]
+    [InlineData("""[{"resource_server_identifier":"https://devices-api.test","permission_name":123}]""")]
+    public async Task BuildingCreatorPermissionWithNonStringFieldsIsRejected(string permissions)
+    {
+        using var handler = new RoutingHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/oauth/token" => JsonResponse(HttpStatusCode.OK,
+                """{"access_token":"management-token","expires_in":600}"""),
+            "/api/v2/roles/role-building-creator/permissions" => JsonResponse(HttpStatusCode.OK, permissions),
+            _ => new HttpResponseMessage(HttpStatusCode.NoContent)
+        });
+
+        var error = await Assert.ThrowsAsync<IdentityProviderException>(() =>
+            CreateAdmin(handler).AssignBuildingCreatorRoleAsync("auth0|invited", CancellationToken.None));
+
+        Assert.Contains("only buildings:create", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(handler.Requests,
+            request => request.Method == HttpMethod.Post &&
+                request.RequestUri.AbsolutePath.EndsWith("/roles", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task BuildingCreatorPermissionInvalidJsonIsNormalized()
+    {
+        using var handler = new RoutingHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/oauth/token" => JsonResponse(HttpStatusCode.OK,
+                """{"access_token":"management-token","expires_in":600}"""),
+            "/api/v2/roles/role-building-creator/permissions" => JsonResponse(HttpStatusCode.OK, "["),
+            _ => new HttpResponseMessage(HttpStatusCode.NoContent)
+        });
+
+        var error = await Assert.ThrowsAsync<IdentityProviderException>(() =>
+            CreateAdmin(handler).AssignBuildingCreatorRoleAsync("auth0|invited", CancellationToken.None));
+
+        Assert.Contains("invalid JSON response", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(handler.Requests,
+            request => request.Method == HttpMethod.Post &&
+                request.RequestUri.AbsolutePath.EndsWith("/roles", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task BuildingCreatorPermissionLookupTransportFailureIsNormalized()
+    {
+        using var handler = new RoutingHandler(request =>
+            request.RequestUri!.AbsolutePath == "/oauth/token"
+                ? JsonResponse(HttpStatusCode.OK,
+                    """{"access_token":"management-token","expires_in":600}""")
+                : throw new HttpRequestException("sensitive transport details"));
+
+        var error = await Assert.ThrowsAsync<IdentityProviderException>(() =>
+            CreateAdmin(handler).AssignBuildingCreatorRoleAsync("auth0|invited", CancellationToken.None));
+
+        Assert.Contains("Management API request failed", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("sensitive transport details", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task BuildingCreatorPermissionLookupTimeoutIsNormalized()
+    {
+        using var handler = new RoutingHandler(request =>
+            request.RequestUri!.AbsolutePath == "/oauth/token"
+                ? JsonResponse(HttpStatusCode.OK,
+                    """{"access_token":"management-token","expires_in":600}""")
+                : throw new TaskCanceledException("sensitive timeout details"));
+
+        var error = await Assert.ThrowsAsync<IdentityProviderException>(() =>
+            CreateAdmin(handler).AssignBuildingCreatorRoleAsync("auth0|invited", CancellationToken.None));
+
+        Assert.Contains("Management API request timed out", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("sensitive timeout details", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BuildingCreatorRoleCannotBeConfiguredAsTheAdministratorRole()
+    {
+        using var handler = new CapturingHandler(HttpStatusCode.OK);
+
+        var error = Assert.Throws<InvalidOperationException>(() => CreateAdmin(handler, "role-admin"));
+
+        Assert.Contains("must be different", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ManagementProviderFailureDoesNotExposeResponseBody()
     {
         using var handler = new RoutingHandler(_ =>
@@ -175,7 +336,9 @@ public sealed class IdentityProviderAdminTests
         Assert.DoesNotContain(handler.Requests, request => request.Method == HttpMethod.Patch);
     }
 
-    private static IdentityProviderAdmin CreateAdmin(HttpMessageHandler handler)
+    private static IdentityProviderAdmin CreateAdmin(
+        HttpMessageHandler handler,
+        string buildingCreatorRoleId = "role-building-creator")
     {
         var configuration = new ConfigurationManager();
         configuration["Auth0:Domain"] = "test-issuer";
@@ -185,7 +348,9 @@ public sealed class IdentityProviderAdminTests
         configuration["Auth0:ManagementClientSecret"] = "management-secret";
         configuration["Auth0:ManagementAudience"] = "http://test-issuer/api/v2/";
         configuration["Auth0:DatabaseConnection"] = "Username-Password-Authentication";
+        configuration["Security:Audience"] = "https://devices-api.test";
         configuration["Auth0:AdminRoleId"] = "role-admin";
+        configuration["Auth0:BuildingCreatorRoleId"] = buildingCreatorRoleId;
         return new IdentityProviderAdmin(
             configuration,
             new SingleHandlerFactory(handler),

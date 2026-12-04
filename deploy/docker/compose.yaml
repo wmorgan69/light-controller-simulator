@@ -138,6 +138,7 @@ services:
       Auth0__ManagementAudience: ${AUTH0_MANAGEMENT_AUDIENCE:?Configure the Auth0 Management API audience}
       Auth0__DatabaseConnection: ${AUTH0_DATABASE_CONNECTION:?Configure the Auth0 database connection}
       Auth0__AdminRoleId: ${AUTH0_ADMIN_ROLE_ID:?Configure the Auth0 accounts administrator role}
+      Auth0__BuildingCreatorRoleId: ${AUTH0_BUILDING_CREATOR_ROLE_ID:?Configure the Auth0 building creator role}
       Auth0__SessionRevocationClientId: ${AUTH0_REVOCATION_CLIENT_ID:?Configure the session-revocation M2M client}
       Auth0__SessionRevocationClientSecret: ${AUTH0_REVOCATION_CLIENT_SECRET:?Configure the session-revocation M2M secret}
       Gateway__InternalBaseUrl: http://gateway:8080
@@ -165,6 +166,7 @@ services:
       Accounts__BaseUrl: http://accounts-api:8080
       Sites__BuildingControl: /app/sites/building-control
       Sites__Instrumentation: /app/sites/instrumentation
+      MAPTILER_API_KEY: ${MAPTILER_API_KEY:-}
       Map__TileUrl:
       Map__AttributionText:
       Map__AttributionUrl:

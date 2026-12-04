@@ -18,8 +18,9 @@ function isMicrositeHandle(value: unknown): value is MicrositeHandle {
     'unmount' in value && typeof value.unmount === 'function';
 }
 
-export function SiteHost({ site, load = loadSite }: {
+export function SiteHost({ site, load = loadSite, onHeaderSlot }: {
   site: keyof typeof paths; load?: (path: string) => Promise<unknown>;
+  onHeaderSlot?: (element: HTMLElement | null) => void;
 }): React.JSX.Element {
   const active = useAccountActive();
   const currentActive = useRef(active);
@@ -33,13 +34,13 @@ export function SiteHost({ site, load = loadSite }: {
   useLayoutEffect(() => {
     const current = handle.current;
     if (!current) return;
-    try { current.update({ active, accountGeneration }); }
+    try { current.update({ active, accountGeneration, onHeaderSlot }); }
     catch {
       current.unmount();
       handle.current = null;
       setState('error');
     }
-  }, [active, accountGeneration]);
+  }, [active, accountGeneration, onHeaderSlot]);
 
   useEffect(() => {
     let disposed = false;
@@ -60,7 +61,7 @@ export function SiteHost({ site, load = loadSite }: {
             !('mount' in module) || typeof module.mount !== 'function' || !host.current)
           throw new Error('Unsupported microsite module.');
         const candidate: unknown = (module as MicrositeModule).mount(host.current, {
-          active: currentActive.current, accountGeneration
+          active: currentActive.current, accountGeneration, onHeaderSlot
         });
         if (!isMicrositeHandle(candidate)) {
           if (candidate && typeof candidate === 'object' &&
@@ -95,7 +96,7 @@ export function SiteHost({ site, load = loadSite }: {
       mounted?.unmount();
       handle.current = null;
     };
-  }, [site, attempt, accountGeneration, load]);
+  }, [site, attempt, accountGeneration, load, onHeaderSlot]);
 
   return <>
     {state === 'loading' && <p role="status">{text.siteLoading}</p>}

@@ -2,7 +2,7 @@
 
 A multi-user, multi-building control application built with .NET and React. Auth0 sign-in opens a searchable building dashboard with an interactive map, giving each user access to their buildings' 3D lighting controls, floor-plan editor and live instrumentation. Owners can share buildings through invitations and manage viewer, operator, editor and owner roles, with access enforced by the APIs.
 
-The local Docker Compose stack includes PostgreSQL and a TLS-secured Mosquitto MQTT broker, with MQTT enabled for Building Control and Instrumentation. A fresh installation starts with no buildings; authorized users can create buildings with a four-floor initial design and customize their layouts. The deployment supports up to 10 buildings by default. Devices are currently simulated; physical IoT integration is not implemented.
+The local Docker Compose stack includes PostgreSQL and a TLS-secured Mosquitto MQTT broker, with MQTT enabled for Building Control and Instrumentation. A fresh installation starts with no buildings; authorized users can create a blank building and open its editor to design the layout. The deployment supports up to 10 buildings by default. Devices are currently simulated; physical IoT integration is not implemented.
 
 ## Purpose and evolution
 
@@ -27,18 +27,19 @@ The emphasis is on understanding the engineering journey and its trade-offs. Dev
 Current functionality includes:
 
 - **Authentication and accounts:** invite-only Auth0 sign-in through a YARP backend-for-frontend, server-side sessions, administrator account management and JWT-protected APIs.
-- **Multi-building dashboard and map:** a searchable, membership-filtered building list, authorized building creation, optional latitude/longitude, floor-aware map markers and direct navigation to lighting instrumentation.
-- **Sharing and access control:** users can belong to multiple buildings with a different viewer, operator, editor or owner role in each. Owners invite users, change roles and remove access through People and access. Application invitations and building invitations have separate scopes; global administration does not grant building membership.
+- **Multi-building dashboard and map:** a searchable, membership-filtered building list, authorized building creation, optional latitude/longitude, map-based location picking, floor-aware markers and direct navigation to instrumentation. Imagery requires explicit consent; MapTiler Road/Satellite layers are available when configured. Building rows show current telemetry status, faulted-controller counts and separate offline counts, with waiting and access/unavailability states rather than assumed health.
+- **Sharing and access control:** users can belong to multiple buildings with a different viewer, operator, editor or owner role in each. Owners invite users, change roles and remove access through Users & access. Application invitations and building invitations have separate scopes; global administration does not grant building membership.
 - **Interactive lighting control:** a Three.js building view with floor selection, room controls, occupancy and sensor-fault scenarios, and simulated controller, sensor and light state.
-- **Building design:** blank and default starting layouts, floor-plan tools, drag-to-move, undo/redo, and saving and activating designs. Editors and owners can prepare drafts before MFA; protected saves require server-verified MFA and an explicit save.
-- **Live instrumentation:** controller health, occupancy, lighting activity, faults and events for the selected building, with stale/offline status and persisted history.
+- **Building design:** blank and default starting layouts, floor-plan tools, drag-to-move and room resizing, undo/redo, and saving and activating designs. Editors and owners can prepare drafts before MFA; protected saves require server-verified MFA and an explicit save.
+- **Side-by-side workspace:** on wide desktop screens, open Building Control and Lighting Instrumentation together in split view; the layout closes when the viewport narrows or the editor opens.
+- **Live instrumentation:** controller health, occupancy, lighting activity, faults and events for the selected building, with stale/offline status and persisted history. A building-scoped traffic monitor shows a rolling 60-second view of MQTT messages and HTTP snapshot polls, fault observations, incomplete-history indicators, filters and pause/resume. Traffic observations are bounded in-memory operational data, not persisted history, device pings or a packet capture.
 - **MQTT-enabled local environment:** the Docker Compose stack runs Mosquitto with TLS, per-application credentials and topic access controls. Building Control publishes state and acknowledgements and handles commands; Instrumentation subscribes to telemetry. Retained state and reconnect handling are implemented.
 - **HTTP snapshots and recovery:** authenticated service-to-service snapshot polling runs alongside MQTT and provides fallback telemetry when the broker is unavailable.
 - **Application architecture:** a React, TypeScript, Material UI and Vite shell with separately built Building Control and Instrumentation frontends, separate APIs, and PostgreSQL persistence for accounts, sessions, building designs, simulator state and telemetry.
 
 ## Screenshots and demo
 
-Select an image to view it at full size. These captures use real services and simulated devices in an isolated test stack with a synthetic administrator, not live Auth0 password entry or MFA. The dashboard uses public OpenStreetMap imagery for an illustrative Carrigaline, Cork location.
+Select an image to view it at full size. These captures use real services and simulated devices in an isolated test stack with a synthetic administrator, not live Auth0 password entry or MFA. The dashboard uses MapTiler imagery for illustrative Carrigaline, Cork locations, with the required provider and data attribution.
 
 <table width="100%">
   <tr>
@@ -50,24 +51,38 @@ Select an image to view it at full size. These captures use real services and si
       <a href="docs/assets/screenshots/landing-page.png"><img src="docs/assets/screenshots/landing-page.png" width="640" alt="Signed-out landing page with Sign in and building systems overview"></a>
     </td>
     <td width="50%" valign="top">
-      <a href="docs/assets/screenshots/building-dashboard.png"><img src="docs/assets/screenshots/building-dashboard.png" width="640" alt="Signed-in dashboard with the Carrigaline map, four-floor building marker and selected building actions"></a>
+      <a href="docs/assets/screenshots/building-dashboard.png"><img src="docs/assets/screenshots/building-dashboard.png" width="640" alt="Signed-in dashboard with two listed buildings, the selected four-floor marker on MapTiler imagery, and building actions"></a>
     </td>
   </tr>
   <tr>
     <th scope="col">Building Control</th>
-    <th scope="col">Lighting Instrumen<wbr>tation</th>
+    <th scope="col">Users &amp; access</th>
   </tr>
   <tr>
     <td valign="top">
-      <a href="docs/assets/screenshots/building-control.png"><img src="docs/assets/screenshots/building-control.png" width="640" alt="Four-floor Building Control overview with Collaboration Space occupied"></a>
+      <a href="docs/assets/screenshots/building-control.png"><img src="docs/assets/screenshots/building-control.png" width="640" alt="Four-floor Building Control overview with no occupied rooms"></a>
     </td>
     <td valign="top">
+      <a href="docs/assets/screenshots/people-access-invitations.png"><img src="docs/assets/screenshots/people-access-invitations.png" width="640" alt="Users and access page showing building invitations and invitation roles"></a>
+    </td>
+  </tr>
+  <tr>
+    <th scope="col">Lighting Instrumen<wbr>tation</th>
+    <th scope="col">Split view</th>
+  </tr>
+  <tr>
+    <td valign="top">
       <a href="docs/assets/screenshots/lighting-instrumentation.png"><img src="docs/assets/screenshots/lighting-instrumentation.png" width="640" alt="Lighting Instrumentation with four controllers, six lights on, one occupied room and no active faults"></a>
+    </td>
+    <td valign="top">
+      <a href="docs/assets/screenshots/split-view.png"><img src="docs/assets/screenshots/split-view.png" width="640" alt="Building Control and Lighting Instrumentation displayed side by side"></a>
     </td>
   </tr>
 </table>
 
-[Watch the demos](https://wmorgan69.github.io/light-controller-simulator/demo.html) for sign-in and default-building creation, live lighting and instrumentation, and creating a one-floor warehouse with two offices from scratch. The gallery also includes editor and selected-floor screenshots.
+Current workspace captures also show the [current editor desktop](docs/ux/building-control/editor/current-desktop.png) and [mobile](docs/ux/building-control/editor/current-mobile.png) views. The earlier [editor room-resize screenshot](docs/ux/building-control/editor/history/resize-capture-03-12-2026.png) is historical. Split view requires a viewport at least `1200px` wide; it closes below that width and when the editor opens. The [UX references](docs/ux/README.md) distinguish current implementation captures from earlier design concepts and historical screenshots.
+
+[Watch the demos](https://wmorgan69.github.io/light-controller-simulator/demo.html) in focused chapters: test-OIDC sign-in and Map privacy, creating and activating a four-floor community building, then split-view presence; split-view presence and sensor faults with traffic pause/resume; and resizing a prepared warehouse room from 14 × 8 m to 16 × 10 m, undo/redo, saving/activation and 3D inspection. The one-room/one-light studio and warehouse draft are prepared before recording. The warehouse already has two offices and ten lights (eight warehouse lights and one per office); their construction, doors and walkways are not demonstrated.
 
 ## Architecture
 
@@ -115,11 +130,11 @@ The applications currently use English localization resources. There is no langu
 
 | Application | URL | Purpose |
 |---|---|---|
-| Shell | `http://localhost:5080/` | Landing/sign-in, building dashboard, People and access, and administrator user management |
+| Shell | `http://localhost:5080/` | Landing/sign-in, building dashboard, Users & access, and administrator user management |
 | Building Control | `http://localhost:5080/building-control/` | 3D building view, room controls, faults, scenarios, and simulated device state |
 | Lighting Instrumentation | `http://localhost:5080/instrumentation/` | Controller health, occupancy, lighting activity, faults, and events |
 
-Sign in through the shell at `http://localhost:5080/`. The dashboard can create buildings when the account has `buildings:create`, optionally set latitude/longitude, and select a building for either site. Map markers reflect the active floor count and open Lighting Instrumentation. People and access is at `/people`: owners manage building memberships and invitations, and members can leave their buildings. Administrators manage application accounts at `/users`; an application invitation alone does not grant building access. Global account permissions are assigned in Auth0; owners manage per-building roles through People and access. Editors and owners can prepare design drafts without an upfront MFA challenge; protected saves and owner actions still require server-verified MFA. The Auth0 tenant and initial-administrator setup are documented in the [development environment guide](docs/technical/development-environment.md#auth0-setup-and-first-administrator).
+Sign in through the shell at `http://localhost:5080/`. The dashboard can create buildings when the account has `buildings:create`, optionally set latitude/longitude, and select a building for either site. **Create building and open editor** creates a blank building and opens its editor; **Exit editor** returns to the dashboard with that building selected when launched with `returnTo=dashboard`. Map markers reflect the active floor count and open Lighting Instrumentation. Users & access is at `/people`: owners manage building memberships and invitations, and members can leave their buildings. Administrators manage application accounts at `/users`; application invitations can grant building creation, but do not grant access to existing buildings. Global account permissions are assigned in Auth0; owners manage per-building roles through Users & access. Editors and owners can prepare design drafts without an upfront MFA challenge; protected saves and owner actions still require server-verified MFA. The Auth0 tenant and initial-administrator setup are documented in the [development environment guide](docs/technical/development-environment.md#auth0-setup-and-first-administrator).
 
 ## Local deployment infrastructure
 
@@ -150,13 +165,16 @@ The [Kubernetes configuration helper](deploy/kubernetes/init-secrets.sh) can
 explicitly import allow-listed Auth0/settings fields using `--auth0-env-file`;
 it never executes `.env` or reuses Compose's database, MQTT or ingress passwords.
 
-Kiri platform checks for image import, DNS, storage persistence and NetworkPolicy
-enforcement passed. The deployment script completed with all seven deployments
-ready and both schema Jobs successful; the localhost landing page and login
-redirect to Auth0 were verified. A complete authenticated session, MFA and
-application recovery are **not yet verified**.
+Earlier Kiri platform checks for image import, DNS, storage persistence and
+NetworkPolicy enforcement passed. Before the Auth0 egress-proxy change, the
+deployment script completed with seven deployments ready and both schema Jobs
+successful; the localhost landing page and login redirect were verified.
+The current configuration adds an eighth deployment, the Auth0 proxy; its live
+rollout and proxy-policy enforcement remain unverified. A complete authenticated
+session, MFA and application recovery are **not yet verified**.
 See the [infrastructure comparison](docs/technical/development-environment.md#infrastructure-diagrams)
 and [Kubernetes operating guide](deploy/kubernetes/README.md) for setup and limitations.
+The branch-specific [UAT guide](docs/uat/branch-uat.md) records the current acceptance walkthrough and evidence.
 
 ## Quick start
 
@@ -177,6 +195,7 @@ Open `http://localhost:5080/` and sign in with the bootstrapped Auth0 administra
 ## Documentation
 
 - [Documentation home](docs/README.md)
+- [Git workflows and pull request checks](docs/technical/git-workflows.md)
 - Plans
   - [Project plan](docs/plans/plan.md)
   - [Development environment specification](docs/plans/development-environment-spec.md)
@@ -184,6 +203,7 @@ Open `http://localhost:5080/` and sign in with the bootstrapped Auth0 administra
   - [Building editor specification](docs/plans/building-editor-spec.md)
   - [Accounts and sign-in specification](docs/plans/accounts-and-sign-in-spec.md)
   - [Multi-building dashboard specification](docs/plans/multi-building-dashboard-spec.md)
+  - [Instrumentation traffic monitor specification](docs/plans/instrumentation-traffic-monitor-spec.md)
   - [SPA shell and microsite integration](docs/plans/microsite-spa-spec.md)
   - [Self-service sign-up, building allowance and map consent (proposed)](docs/plans/self-service-signup-spec.md)
   - [OpenAPI and gateway documentation (proposed)](docs/plans/openapi-gateway-spec.md)

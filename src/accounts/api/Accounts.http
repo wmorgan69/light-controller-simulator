@@ -33,8 +33,13 @@ Content-Type: application/json
 
 {
   "email": "new-user@example.invalid",
-  "name": "New User"
+  "name": "New User",
+  "canCreateBuildings": true
 }
+
+### Request another invitation email (accounts:admin with MFA; subject to 60-second cooldown)
+POST {{baseUrl}}/api/accounts/users/{{userId}}/resend-invitation
+Authorization: Bearer {{adminToken}}
 
 ### Provision a building invitee (machine token with accounts:invite)
 POST {{baseUrl}}/internal/accounts/invitations

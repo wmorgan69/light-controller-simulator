@@ -151,7 +151,8 @@ public sealed class AccountsPostgresTests
         var request = new CreateAccountInvitationRequest
         {
             Name = "Invite Retry",
-            Email = "retry@example.invalid"
+            Email = "retry@example.invalid",
+            CanCreateBuildings = true
         };
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -162,6 +163,7 @@ public sealed class AccountsPostgresTests
 
         Assert.Equal("invited", retry.Status);
         Assert.Equal(2, provider.EmailAttempts);
+        Assert.Equal(3, provider.BuildingCreatorRoleAssignments);
         Assert.Equal(1L, AccountsTestDatabase.Scalar(
             AccountsTestDatabase.AccountsConnectionString,
             "SELECT count(*) FROM accounts.user_account WHERE lower(email) = 'retry@example.invalid'"));
@@ -170,6 +172,139 @@ public sealed class AccountsPostgresTests
         Assert.NotNull(AccountsTestDatabase.Scalar(
             AccountsTestDatabase.AccountsConnectionString,
             "SELECT invitation_email_sent_at FROM accounts.user_account WHERE id = '" + retry.UserId + "'"));
+    }
+
+    [Fact]
+    public async Task ApplicationInvitationsWithoutCreatorPermissionDoNotAssignCreatorRole()
+    {
+        var store = new AccountsStore(AccountsTestDatabase.Configuration("Accounts"));
+        var provider = new RetryingInvitationProvider { FailFirstEmail = false };
+        var service = new AccountsService(
+            store, provider, new ConfigurationManager { ["Security:Authority"] = Issuer });
+        var actor = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim("sub", "admin-subject")], "test"));
+        var requests = new[]
+        {
+            new CreateAccountInvitationRequest { Name = "Default Access", Email = "default@example.invalid" },
+            new CreateAccountInvitationRequest
+            {
+                Name = "Explicit Access",
+                Email = "explicit@example.invalid",
+                CanCreateBuildings = false
+            }
+        };
+
+        foreach (var request in requests)
+            await service.InviteAsync(request, actor, Guid.NewGuid().ToString("N"), CancellationToken.None);
+
+        Assert.Equal(0, provider.BuildingCreatorRoleAssignments);
+        Assert.Equal(2, provider.EmailAttempts);
+    }
+
+    [Fact]
+    public async Task ResendChecksCompletionAndInitialCooldownAndDoesNotProvisionOrChangeRoles()
+    {
+        var store = new AccountsStore(AccountsTestDatabase.Configuration("Accounts"));
+        var provider = new RetryingInvitationProvider { FailFirstEmail = false };
+        var service = new AccountsService(store, provider, new ConfigurationManager { ["Security:Authority"] = Issuer });
+        var actor = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "admin-subject")], "test"));
+        var account = await store.BeginInvitationAsync("Invitee", "resend@example.invalid", "admin", "initial", CancellationToken.None);
+        Assert.Equal(InvitationResendResult.NotFound,
+            await service.ResendInvitationAsync(Guid.NewGuid(), actor, "missing", CancellationToken.None));
+        Assert.Equal(InvitationResendResult.Incomplete,
+            await service.ResendInvitationAsync(account.Id, actor, "incomplete", CancellationToken.None));
+        await store.MarkInvitationEmailSentAsync(account.Id, CancellationToken.None);
+        Assert.Equal(InvitationResendResult.Incomplete,
+            await service.ResendInvitationAsync(account.Id, actor, "missing-identity", CancellationToken.None));
+        await store.LinkIdentityAsync(account.Id, Issuer, "auth0|resend", CancellationToken.None);
+        await ExecuteAsync("UPDATE accounts.user_account SET invitation_email_sent_at = NULL WHERE id = @id", account.Id);
+        Assert.Equal(InvitationResendResult.Incomplete,
+            await service.ResendInvitationAsync(account.Id, actor, "missing-marker", CancellationToken.None));
+        await store.MarkInvitationEmailSentAsync(account.Id, CancellationToken.None);
+        Assert.Equal(InvitationResendResult.RateLimited,
+            await service.ResendInvitationAsync(account.Id, actor, "initial-cooldown", CancellationToken.None));
+        Assert.Equal(0, provider.EmailAttempts);
+
+        await ExecuteAsync("UPDATE accounts.user_account SET invitation_email_sent_at = clock_timestamp() - interval '60 seconds' WHERE id = @id", account.Id);
+        Assert.Equal(InvitationResendResult.Requested,
+            await service.ResendInvitationAsync(account.Id, actor, "resend", CancellationToken.None));
+        Assert.Equal(InvitationResendResult.RateLimited,
+            await service.ResendInvitationAsync(account.Id, actor, "too-soon", CancellationToken.None));
+        Assert.Equal(1, provider.EmailAttempts);
+        Assert.Equal(0, provider.CreationAttempts);
+        Assert.Equal(0, provider.MetadataAttempts);
+        Assert.Equal(0, provider.BuildingCreatorRoleAssignments);
+        Assert.Equal(1L, AccountsTestDatabase.Scalar(AccountsTestDatabase.AccountsConnectionString,
+            "SELECT count(*) FROM accounts.audit_event WHERE action = 'account.invitation_resend' AND actor_subject = 'admin-subject' AND target_type = 'user' AND target_id = '" + account.Id + "' AND outcome = 'requested' AND correlation_id = 'resend'"));
+        await ExecuteAsync("UPDATE accounts.user_account SET status = 'active' WHERE id = @id", account.Id);
+        Assert.Equal(InvitationResendResult.NotPending,
+            await service.ResendInvitationAsync(account.Id, actor, "active", CancellationToken.None));
+        await ExecuteAsync("UPDATE accounts.user_account SET status = 'disabled' WHERE id = @id", account.Id);
+        Assert.Equal(InvitationResendResult.NotPending,
+            await service.ResendInvitationAsync(account.Id, actor, "disabled", CancellationToken.None));
+        Assert.Equal(1, provider.EmailAttempts);
+    }
+
+    [Fact]
+    public async Task ResendReservationSurvivesProviderFailureAndSerializesConcurrentRequests()
+    {
+        var store = new AccountsStore(AccountsTestDatabase.Configuration("Accounts"));
+        var provider = new RetryingInvitationProvider
+        {
+            FailFirstEmail = true,
+            EmailFailure = new IdentityProviderException("provider unavailable")
+        };
+        var service = new AccountsService(store, provider, new ConfigurationManager { ["Security:Authority"] = Issuer });
+        var actor = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "admin-subject")], "test"));
+        var account = await store.BeginInvitationAsync("Invitee", "failure@example.invalid", "admin", "initial", CancellationToken.None);
+        await store.LinkIdentityAsync(account.Id, Issuer, "auth0|failure", CancellationToken.None);
+        await store.MarkInvitationEmailSentAsync(account.Id, CancellationToken.None);
+        await ExecuteAsync("UPDATE accounts.user_account SET invitation_email_sent_at = clock_timestamp() - interval '61 seconds' WHERE id = @id", account.Id);
+        await Assert.ThrowsAsync<IdentityProviderException>(() =>
+            service.ResendInvitationAsync(account.Id, actor, "failure", CancellationToken.None));
+        Assert.Equal(InvitationResendResult.RateLimited,
+            await service.ResendInvitationAsync(account.Id, actor, "after-failure", CancellationToken.None));
+        Assert.Equal(1, provider.EmailAttempts);
+
+        var migrationConnection = AccountsTestDatabase.Configuration("Accounts").GetConnectionString("AccountsMigrations")!;
+        AccountsTestDatabase.Execute(migrationConnection,
+            "UPDATE accounts.audit_event SET occurred_at = clock_timestamp() - interval '60 seconds' WHERE action = 'account.invitation_resend'");
+        var requests = await Task.WhenAll(
+            service.ResendInvitationAsync(account.Id, actor, "concurrent-1", CancellationToken.None),
+            service.ResendInvitationAsync(account.Id, actor, "concurrent-2", CancellationToken.None));
+        Assert.Single(requests, result => result == InvitationResendResult.Requested);
+        Assert.Single(requests, result => result == InvitationResendResult.RateLimited);
+        Assert.Equal(2, provider.EmailAttempts);
+        Assert.Equal(2L, AccountsTestDatabase.Scalar(AccountsTestDatabase.AccountsConnectionString,
+            "SELECT count(*) FROM accounts.audit_event WHERE action = 'account.invitation_resend'"));
+    }
+
+    [Fact]
+    public async Task ResendRechecksStatusAfterAcquiringRevocationLock()
+    {
+        var store = new AccountsStore(AccountsTestDatabase.Configuration("Accounts"));
+        var provider = new RetryingInvitationProvider { FailFirstEmail = false };
+        var service = new AccountsService(store, provider, new ConfigurationManager { ["Security:Authority"] = Issuer });
+        var actor = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "admin-subject")], "test"));
+        var account = await store.BeginInvitationAsync("Invitee", "lock@example.invalid", "admin", "initial", CancellationToken.None);
+        await store.LinkIdentityAsync(account.Id, Issuer, "auth0|lock", CancellationToken.None);
+        await store.MarkInvitationEmailSentAsync(account.Id, CancellationToken.None);
+        await ExecuteAsync("UPDATE accounts.user_account SET invitation_email_sent_at = clock_timestamp() - interval '61 seconds' WHERE id = @id", account.Id);
+        var locked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var proceed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var changeStatus = store.UnderRevocationLockAsync(account.Id, async ct =>
+        {
+            locked.SetResult();
+            await proceed.Task.WaitAsync(ct);
+            return await store.SetDisabledAsync(account.Id, true, "admin-subject", "disable", ct);
+        }, timeout.Token);
+        await locked.Task.WaitAsync(timeout.Token);
+        var resend = service.ResendInvitationAsync(account.Id, actor, "resend", timeout.Token);
+        proceed.SetResult();
+        Assert.True(await changeStatus);
+        Assert.Equal(InvitationResendResult.NotPending, await resend);
+        Assert.Equal(0, provider.EmailAttempts);
     }
 
     [Fact]
@@ -192,6 +327,7 @@ public sealed class AccountsPostgresTests
 
         Assert.Equal(2, provider.EmailAttempts);
         Assert.Equal(1, provider.CreationAttempts);
+        Assert.Equal(0, provider.BuildingCreatorRoleAssignments);
         Assert.Equal(creationAttempts, provider.CreationAttempts);
         Assert.Equal(metadataAttempts, provider.MetadataAttempts);
         Assert.Equal("retry-internal@example.invalid", account.Name);
@@ -655,7 +791,10 @@ public sealed class AccountsPostgresTests
         public int CreationAttempts { get; private set; }
         public int MetadataAttempts { get; private set; }
         public int EmailAttempts { get; private set; }
+        public int BuildingCreatorRoleAssignments { get; private set; }
         public bool FailFirstMetadata { get; init; }
+        public bool FailFirstEmail { get; init; } = true;
+        public Exception? EmailFailure { get; init; }
 
         public Task<string> EnsureInvitedUserAsync(
             string email,
@@ -664,7 +803,7 @@ public sealed class AccountsPostgresTests
             CancellationToken cancellationToken)
         {
             CreationAttempts++;
-            return Task.FromResult("auth0|retry-invite");
+            return Task.FromResult($"auth0|retry-invite-{accountId:D}");
         }
 
         public Task<bool> EnsureAccountIdAsync(string userId, Guid accountId, CancellationToken cancellationToken)
@@ -678,8 +817,8 @@ public sealed class AccountsPostgresTests
         public Task SendPasswordChangeEmailAsync(string email, CancellationToken cancellationToken)
         {
             EmailAttempts++;
-            return EmailAttempts == 1
-                ? Task.FromException(new InvalidOperationException("Provider temporarily unavailable."))
+            return FailFirstEmail && EmailAttempts == 1
+                ? Task.FromException(EmailFailure ?? new InvalidOperationException("Provider temporarily unavailable."))
                 : Task.CompletedTask;
         }
 
@@ -694,6 +833,12 @@ public sealed class AccountsPostgresTests
 
         public Task AssignAdminRoleAsync(string userId, CancellationToken cancellationToken) =>
             Task.CompletedTask;
+
+        public Task AssignBuildingCreatorRoleAsync(string userId, CancellationToken cancellationToken)
+        {
+            BuildingCreatorRoleAssignments++;
+            return Task.CompletedTask;
+        }
 
         public Task<IReadOnlyList<string>> GetAdminUserIdsAsync(CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<string>>([]);
@@ -735,6 +880,7 @@ public sealed class AccountsPostgresTests
         public Task RevokeRefreshTokensAsync(string userId, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task<Auth0UserProfile> GetUserAsync(string userId, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task AssignAdminRoleAsync(string userId, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task AssignBuildingCreatorRoleAsync(string userId, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task<IReadOnlyList<string>> GetAdminUserIdsAsync(CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<string>>([]);
     }
@@ -784,6 +930,9 @@ public sealed class AccountsPostgresTests
             throw new NotSupportedException();
 
         public Task AssignAdminRoleAsync(string userId, CancellationToken cancellationToken) =>
+            Task.CompletedTask;
+
+        public Task AssignBuildingCreatorRoleAsync(string userId, CancellationToken cancellationToken) =>
             Task.CompletedTask;
 
         public Task<IReadOnlyList<string>> GetAdminUserIdsAsync(CancellationToken cancellationToken) =>

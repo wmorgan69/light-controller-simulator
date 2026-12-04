@@ -109,7 +109,7 @@ function RoomInspector({
   </Paper>;
 }
 
-export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountNavigation?: boolean } = {}): React.JSX.Element {
+export function App({ showLegacyAccountNavigation = true, embedded = false }: { showLegacyAccountNavigation?: boolean; embedded?: boolean } = {}): React.JSX.Element {
   const accountActive = useAccountActive();
   const siteHeader = useBuildingSiteHeader();
   const buildingId = selectedBuildingId();
@@ -672,7 +672,7 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
       <Typography component={showLegacyAccountNavigation ? 'h1' : 'h2'} variant="h6">{t('appTitle')}</Typography>
       <Typography className="connection-label" variant="body2">{t('simulatedConnection')}</Typography>
     </Box>}
-    <Chip role="status" className={`transport-chip${transportOffline ? ' offline' : ''}`} label={transport ?? t('checkingMqtt')} />
+    {!editorRoute && <Chip role="status" className={`transport-chip${transportOffline ? ' offline' : ''}`} label={transport ?? t('checkingMqtt')} />}
   </>;
   return <ThemeProvider theme={accountTheme}>
     <Box className={`simulator-app${editorRoute ? ' simulator-app--editor' : ''}`}>
@@ -681,16 +681,18 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
           <AppBar component="div" position="sticky" className="simulator-app-bar" elevation={0}>
             <Toolbar className="simulator-toolbar">{headerControls}</Toolbar>
           </AppBar>}
-        <Box className="header-details">
+        {(showLegacyAccountNavigation || !buildingId || !editorRoute) && <Box className="header-details">
           {showLegacyAccountNavigation && <><a className="applications-link" href="/">{t('applicationsHome')}</a>
             <AccountActions /></>}
           {!buildingId && <Alert severity="info">{t('buildingSelectionRequired')} <a href="/">{t('applicationsHome')}</a></Alert>}
-          <Typography className="header-hint">{t('floorSelectionHint')}</Typography>
-          <details className="design-status">
-            <summary><span role="status">{designSummary}</span> · {t('buildingStatusDetails')}</summary>
-            <Typography>{designStatus}</Typography>
-          </details>
-        </Box>
+          {!editorRoute && <>
+            <Typography className="header-hint">{t('floorSelectionHint')}</Typography>
+            <details className="design-status">
+              <summary><span role="status">{designSummary}</span> · {t('buildingStatusDetails')}</summary>
+              <Typography>{designStatus}</Typography>
+            </details>
+          </>}
+        </Box>}
       </Box>
       {buildingId && <BuildingEditor key={buildingId} mutationAccess={mutationAccess} onActivated={async () => {
         await Promise.all([refresh(), refreshDesignStatus()]);
@@ -700,7 +702,7 @@ export function App({ showLegacyAccountNavigation = true }: { showLegacyAccountN
         setEditorRouteRequested(false);
         setEditorRoute(false);
       }} />}
-      {!editorRoute && <Box component="main" className="simulator-main">
+      {!editorRoute && <Box component={embedded ? 'div' : 'main'} role={embedded ? 'region' : undefined} aria-label={t('appTitle')} className="simulator-main">
         <Box ref={desktopNavigationRef} className="desktop-floor-navigation" tabIndex={-1}>{navigation(false)}</Box>
         <Drawer open={navigationOpen} onClose={() => setNavigationOpen(false)}
           ModalProps={{ disableRestoreFocus: true }}

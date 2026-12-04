@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { Tab, Tabs } from '@mui/material';
+import KeyboardArrowLeftIcon from '@mui/icons-material/KeyboardArrowLeft';
+import KeyboardArrowRightIcon from '@mui/icons-material/KeyboardArrowRight';
 import { boundedRequest, ProtectedContent, useAccountActive, useProtectedFocusFallback } from '../../../shared/frontend/account.js';
 import { MfaVerification, useMfaPopup } from '../../../shared/frontend/mfa-popup.js';
 import type { MfaPopup } from '../../../shared/frontend/mfa-popup.js';
@@ -8,11 +11,12 @@ import { useNavigationGuard } from '../../../shared/frontend/navigation.js';
 import { BuildingInvitations } from './building-invitations.js';
 import { isRole, roleLabels, roles } from './building-roles.js';
 import { buildingAttemptsChanged, PendingBuildingAttempts, setMembershipAttemptInFlight } from './pending-building-attempts.js';
+import { listRange, listTotal } from './pagination.js';
 import type { Role } from './building-roles.js';
 
 interface Member { userAccountId: string; role: Role }
 type State = { kind: 'loading' | 'error' | 'denied' | 'mfa' } |
-  { kind: 'ready'; role: Role; members: Member[]; more: boolean };
+  { kind: 'ready'; role: Role; members: Member[]; more: boolean; total: number };
 type Action = { kind: 'leave' } | { kind: 'remove' | 'role'; member: Member; role?: Role };
 const isMember = (value: unknown): value is Member => {
   if (!value || typeof value !== 'object') return false;
@@ -35,6 +39,8 @@ export function BuildingMembers({ buildingId, accountId, onMembershipChanged, ve
   verification?: MfaPopup; editing?: boolean;
 }): React.JSX.Element {
   const active = useAccountActive();
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const ownVerification = useMfaPopup(`${accountId}:${buildingId}`, active);
   const mfa = verification ?? ownVerification;
   const focusFallback = useProtectedFocusFallback();
@@ -42,9 +48,13 @@ export function BuildingMembers({ buildingId, accountId, onMembershipChanged, ve
   const [offset, setOffset] = useState(0);
   const [reload, setReload] = useState(0);
   const [pending, setPending] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const [message, setMessage] = useState('');
   const [action, setAction] = useState<Action | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Role>>({});
+  const [modifiedMember, setModifiedMember] = useState<string | null>(null);
+  const [section, setSection] = useState<'members' | 'invitations'>('members');
+  const [invitationWork, setInvitationWork] = useState({ dirty: false, pending: false });
   const [retainedOwner, setRetainedOwner] = useState(false);
   const [invitationAttemptPending, setInvitationAttemptPending] = useState(false);
   const [invitationAttemptError, setInvitationAttemptError] = useState(false);
@@ -57,6 +67,7 @@ export function BuildingMembers({ buildingId, accountId, onMembershipChanged, ve
   const sectionRoot = useRef<HTMLElement | null>(null);
   const invitationRoot = useRef<HTMLDivElement | null>(null);
   const membersRoot = useRef<HTMLDivElement | null>(null);
+  const sectionsRoot = useRef<HTMLDivElement | null>(null);
   const accessHeading = useRef<HTMLHeadingElement | null>(null);
   const focusAccessLost = useRef(false);
   const discardInvitations = useRef(false);
@@ -68,7 +79,7 @@ export function BuildingMembers({ buildingId, accountId, onMembershipChanged, ve
   const ownerVisible = state.kind === 'ready' && state.role === 'owner';
   const dirty = lastMembers.current.some(member =>
     drafts[member.userAccountId] !== undefined && drafts[member.userAccountId] !== member.role);
-  useNavigationGuard(pending || checkingMembers ? 'pending' : dirty ? 'dirty' : 'clean', 'building-more');
+  useNavigationGuard(pending || checkingMembers || action ? 'pending' : dirty ? 'dirty' : 'clean', 'building-more');
   const generation = useRef(0);
   const pendingRef = useRef(false);
   const checkingMembersRef = useRef(false);
@@ -81,17 +92,21 @@ export function BuildingMembers({ buildingId, accountId, onMembershipChanged, ve
   const pendingStatusRef = useRef<HTMLParagraphElement>(null);
   const focusOutcome = useRef(false);
   const actionOrigin = useRef<HTMLElement | null>(null);
+  const restoreActionFocus = useRef(false);
   const confirmationDescriptionId = useId();
+  const editorId = useId();
   const url = `/api/building-control/buildings/${encodeURIComponent(buildingId)}`;
   const rememberProtectedFocus = useCallback(() => {
     focusAccessLost.current = !!document.activeElement &&
       (!!invitationRoot.current?.contains(document.activeElement) ||
-       !!membersRoot.current?.contains(document.activeElement));
+       !!membersRoot.current?.contains(document.activeElement) ||
+       !!sectionsRoot.current?.contains(document.activeElement));
   }, []);
   const discardOwnerDrafts = useCallback(() => {
     preserveDrafts.current = false;
     discardInvitations.current = true;
     setDrafts({});
+    setModifiedMember(null);
   }, []);
 
   useLayoutEffect(() => {
@@ -224,14 +239,15 @@ export function BuildingMembers({ buildingId, accountId, onMembershipChanged, ve
       preserveDrafts.current = true;
       return () => { requestGeneration.current++; controller.abort(); };
     }
-    const read = async (path: string) => boundedRequest(path, {
+    const read = async (path: string, includeTotal = false) => boundedRequest(path, {
       cache: 'no-store', credentials: 'same-origin', signal: controller.signal
     }, async response => {
       if (response.status === 401) window.dispatchEvent(new Event('devices:authentication-required'));
       if (response.status === 403) return { status: 403, body: await problem(response) };
       if (response.status === 404) return { status: 404, body: null };
       if (!response.ok) throw new Error('Access request failed');
-      return { status: response.status, body: await response.json() as unknown };
+      return { status: response.status, body: await response.json() as unknown,
+        total: includeTotal ? listTotal(response) : null };
     });
     void (async () => {
       try {
@@ -250,10 +266,10 @@ export function BuildingMembers({ buildingId, accountId, onMembershipChanged, ve
         if (role !== 'owner') {
           rememberProtectedFocus();
           discardOwnerDrafts();
-          setState({ kind: 'ready', role, members: [], more: false });
+          setState({ kind: 'ready', role, members: [], more: false, total: 0 });
           return;
         }
-        const result = await read(`${url}/members?offset=${offset}&limit=51`);
+        const result = await read(`${url}/members?offset=${offset}&limit=51`, true);
         if (current !== generation.current) return;
         if (result.status === 403 || result.status === 404) {
           const mfa = result.body === 'urn:devices:problem:mfa-required';
@@ -262,11 +278,18 @@ export function BuildingMembers({ buildingId, accountId, onMembershipChanged, ve
           setState({ kind: mfa ? 'mfa' : 'denied' });
           return;
         }
-        if (!Array.isArray(result.body) || !result.body.every(isMember)) throw new Error('Invalid members');
+        if (!Array.isArray(result.body) || !result.body.every(isMember) || typeof result.total !== 'number' ||
+            result.body.length > Math.max(0, result.total - offset))
+          throw new Error('Invalid members');
+        if (offset > 0 && offset >= result.total) {
+          setOffset(result.total ? Math.floor((result.total - 1) / 50) * 50 : 0);
+          return;
+        }
         if (!preserveDrafts.current) setDrafts({});
         preserveDrafts.current = false;
         setRetainedOwner(true);
-        setState({ kind: 'ready', role, members: result.body.slice(0, 50), more: result.body.length > 50 });
+        setState({ kind: 'ready', role, members: result.body.slice(0, 50),
+          more: result.body.length > 50, total: result.total });
       } catch {
         if (current === generation.current) setState({ kind: 'error' });
       }
@@ -281,17 +304,21 @@ export function BuildingMembers({ buildingId, accountId, onMembershipChanged, ve
     setState({ kind: 'denied' });
   }, [rememberProtectedFocus, discardOwnerDrafts]);
   const confirm = (next: Action) => {
+    if (next.kind === 'leave' && (dirty || invitationWork.dirty) && !window.confirm(text.leaveWithDrafts)) return;
     actionOrigin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setAction(next);
   };
   const cancel = () => {
+    restoreActionFocus.current = true;
     setAction(null);
-    actionOrigin.current?.focus();
-    actionOrigin.current = null;
   };
   useLayoutEffect(() => {
     if (action) confirmationRef.current?.focus();
-    else if (focusOutcome.current && active) {
+    else if (restoreActionFocus.current && active) {
+      restoreActionFocus.current = false;
+      actionOrigin.current?.focus();
+      actionOrigin.current = null;
+    } else if (focusOutcome.current && active) {
       if (pending) pendingStatusRef.current?.focus();
       else if (checkingMembers) return;
       else {
@@ -306,6 +333,7 @@ export function BuildingMembers({ buildingId, accountId, onMembershipChanged, ve
 
   const checkMemberAttempts = async () => {
     if (!memberAttemptStore || memberAttemptLimit || pendingRef.current || checkingMembersRef.current ||
+        invitationWork.pending || action ||
         !active || state.kind !== 'ready' || state.role !== 'owner') return;
     const current = generation.current;
     checkingMembersRef.current = true;
@@ -357,7 +385,7 @@ export function BuildingMembers({ buildingId, accountId, onMembershipChanged, ve
     }
   };
   const perform = async () => {
-    if (!action || pendingRef.current || checkingMembersRef.current || !active || !memberAttemptStore ||
+    if (!action || pendingRef.current || checkingMembersRef.current || invitationWork.pending || !active || !memberAttemptStore ||
         memberAttemptError || memberAttemptLimit || memberAttempts.length > 0) return;
     let attempt: string;
     try {
@@ -372,6 +400,7 @@ export function BuildingMembers({ buildingId, accountId, onMembershipChanged, ve
     pendingRef.current = true;
     setMembershipAttemptInFlight(attempt, true);
     focusOutcome.current = true;
+    setLeaving(action.kind === 'leave');
     setPending(true);
     setMessage('');
     setAction(null);
@@ -425,9 +454,12 @@ export function BuildingMembers({ buildingId, accountId, onMembershipChanged, ve
     } catch {
       setMessage(text.membershipUncertain);
     } finally {
+      if (pendingStatusRef.current && document.activeElement !== pendingStatusRef.current && activeRef.current)
+        focusOutcome.current = false;
       setMembershipAttemptInFlight(attempt, false);
       pendingRef.current = false;
       setPending(false);
+      setLeaving(false);
       if (externalRefresh.current) {
         externalRefresh.current = false;
         preserveDrafts.current = true;
@@ -439,6 +471,31 @@ export function BuildingMembers({ buildingId, accountId, onMembershipChanged, ve
 
   const mutationDisabled = pending || checkingMembers || !memberAttemptStore || memberAttemptError ||
     memberAttemptLimit || memberAttempts.length > 0;
+  const leaveBusy = leaving || action?.kind === 'leave';
+  const changeSection = (next: 'members' | 'invitations') => {
+    if (next === section) return;
+    if (pending || checkingMembers || action || invitationWork.pending) {
+      window.alert(text.navigationPending);
+      return;
+    }
+    if ((dirty || invitationWork.dirty) && !window.confirm(text.switchAccessSectionDraft)) return;
+    setSection(next);
+  };
+  const editMember = (id: string | null) => {
+    if (dirty && !window.confirm(text.discardMemberDraft)) return;
+    setDrafts({});
+    setModifiedMember(id);
+    if (id === null && modifiedMember)
+      document.getElementById(`${editorId}-button-${modifiedMember}`)?.focus();
+  };
+  const pageMembers = (next: number) => {
+    if (invitationWork.pending || action) { window.alert(text.navigationPending); return; }
+    if (dirty && !window.confirm(text.discardMemberDraft)) return;
+    setDrafts({});
+    setModifiedMember(null);
+    accessHeading.current?.focus();
+    setOffset(next);
+  };
   return <section ref={sectionRoot} className="shell-panel" aria-labelledby="membership-title">
     <h2 id="membership-title" ref={accessHeading} tabIndex={-1}>{text.buildingMembershipTitle}</h2>
     {state.kind === 'loading' && <p role="status">{text.buildingAccessLoading}</p>}
@@ -466,38 +523,66 @@ export function BuildingMembers({ buildingId, accountId, onMembershipChanged, ve
       }}>{text.retry}</button></div>}
     {memberAttempts.length > 0 && <div role="alert"><p>{text.membershipAttemptPending}</p>
       {state.kind === 'ready' && state.role === 'owner' && <button ref={checkMembersRef} type="button"
-        disabled={pending || memberAttemptLimit || !memberAttemptStore} aria-disabled={checkingMembers}
+        disabled={pending || invitationWork.pending || !!action || memberAttemptLimit || !memberAttemptStore} aria-disabled={checkingMembers}
         onClick={() => void checkMemberAttempts()}>
         {checkingMembers ? text.membershipAttemptChecking : text.membershipAttemptCheck}</button>}</div>}
     {state.kind === 'ready' && <>
       <p>{text.memberRole}: {roleLabels[state.role]}</p>
-      <button type="button" disabled={mutationDisabled} onClick={() => confirm({ kind: 'leave' })}>{text.leaveBuilding}</button>
+      <button type="button" disabled={mutationDisabled || invitationWork.pending || !!action}
+        onClick={() => confirm({ kind: 'leave' })}>{text.leaveBuilding}</button>
     </>}
-    {lastOwner.current && <div ref={membersRoot} hidden={!ownerVisible} inert={!ownerVisible}>
+    {ownerVisible && <div ref={sectionsRoot} className="access-sections">
+      <Tabs value={section} aria-label={text.buildingAccessSections} variant="scrollable" scrollButtons={false}
+        onChange={(_event, value: unknown) => {
+          if (value === 'members' || value === 'invitations') changeSection(value);
+        }}>
+        <Tab value="members" label={text.membersTitle} id={`${editorId}-tab-members`} aria-controls={`${editorId}-panel-members`} />
+        <Tab value="invitations" label={text.invitationsTab} id={`${editorId}-tab-invitations`} aria-controls={`${editorId}-panel-invitations`} />
+      </Tabs>
+    </div>}
+    {lastOwner.current && <div ref={membersRoot} role="tabpanel" id={`${editorId}-panel-members`}
+      aria-labelledby={`${editorId}-tab-members`} tabIndex={0}
+      hidden={!ownerVisible || section !== 'members'} inert={!ownerVisible || section !== 'members'}>
+        {ownerVisible && section === 'members' && invitationAttemptPending && !invitationWork.pending &&
+          <p role="status">{text.invitationAttemptPending}</p>}
         <h3>{text.membersTitle}</h3>
+        <p>{text.membersIntro}</p>
         {lastOwner.current.members.length === 0 ? <p>{text.noMembers}</p> : <ul className="user-list">
           {lastOwner.current.members.map(member => <li key={member.userAccountId}>
             <div><p>{text.memberId}: {member.userAccountId}</p><p>{text.memberRole}: {roleLabels[member.role]}</p></div>
-            <div>
+            <button type="button" id={`${editorId}-button-${member.userAccountId}`}
+              aria-label={text.modifyMemberNamed.replace('{id}', () => member.userAccountId)}
+              aria-expanded={modifiedMember === member.userAccountId}
+              aria-controls={`${editorId}-${member.userAccountId}`}
+              disabled={pending || checkingMembers || invitationWork.pending || !!action}
+              onClick={() => editMember(modifiedMember === member.userAccountId ? null : member.userAccountId)}>
+              {text.modifyMember}</button>
+            <div className="member-editor" id={`${editorId}-${member.userAccountId}`} hidden={modifiedMember !== member.userAccountId}>
               <label>{text.changeMemberRole.replace('{id}', () => member.userAccountId)}
-                <select value={drafts[member.userAccountId] ?? member.role} disabled={mutationDisabled}
+                <select value={drafts[member.userAccountId] ?? member.role} disabled={mutationDisabled || leaveBusy}
                   onChange={event => {
-                    if (isRole(event.target.value)) setDrafts({ ...drafts, [member.userAccountId]: event.target.value });
+                    if (!leaveBusy && isRole(event.target.value)) setDrafts({ ...drafts, [member.userAccountId]: event.target.value });
                   }}>
                   {roles.map(role => <option key={role} value={role}>{roleLabels[role]}</option>)}
                 </select>
               </label>
-              <button type="button" disabled={mutationDisabled || !drafts[member.userAccountId] || drafts[member.userAccountId] === member.role}
+              <button type="button" disabled={mutationDisabled || leaveBusy || !drafts[member.userAccountId] || drafts[member.userAccountId] === member.role}
                 onClick={() => confirm({ kind: 'role', member, role: drafts[member.userAccountId] })}>{text.changeRole}</button>
-              <button type="button" disabled={mutationDisabled}
+              <button type="button" disabled={mutationDisabled || leaveBusy}
                 aria-label={text.removeMemberNamed.replace('{id}', () => member.userAccountId)}
                 onClick={() => confirm({ kind: 'remove', member })}>{text.removeMember}</button>
+              <button type="button" disabled={mutationDisabled || !!action} onClick={() => editMember(null)}>{text.closeMemberEditor}</button>
             </div>
           </li>)}
         </ul>}
         <div className="pagination">
-          <button type="button" disabled={pending || checkingMembers || offset === 0} onClick={() => setOffset(Math.max(0, offset - 50))}>{text.previousMembers}</button>
-          <button type="button" disabled={pending || checkingMembers || !lastOwner.current.more} onClick={() => setOffset(offset + 50)}>{text.moreMembers}</button>
+          <button type="button" aria-label={text.previousMembers} disabled={pending || checkingMembers || offset === 0}
+            onClick={() => pageMembers(Math.max(0, offset - 50))}>
+            <KeyboardArrowLeftIcon aria-hidden="true" focusable="false" fontSize="small" />{text.previous}</button>
+          <span role="status">{listRange(text.membersPage, offset, lastOwner.current.members.length, lastOwner.current.total)}</span>
+          <button type="button" aria-label={text.moreMembers} disabled={pending || checkingMembers || !lastOwner.current.more}
+            onClick={() => pageMembers(offset + 50)}>
+            {text.next}<KeyboardArrowRightIcon aria-hidden="true" focusable="false" fontSize="small" /></button>
         </div>
     </div>}
     {state.kind === 'ready' && <>
@@ -511,9 +596,14 @@ export function BuildingMembers({ buildingId, accountId, onMembershipChanged, ve
         <button type="button" disabled={pending} onClick={cancel}>{text.cancel}</button>
       </div>}
     </>}
-    {retainedOwner && <ProtectedContent rootRef={invitationRoot}
-      active={active && state.kind === 'ready' && state.role === 'owner'}>
-      <BuildingInvitations buildingId={buildingId} onOwnerAccessLost={ownerAccessLost} />
-    </ProtectedContent>}
+    {retainedOwner && <div role="tabpanel" id={`${editorId}-panel-invitations`}
+      aria-labelledby={`${editorId}-tab-invitations`} tabIndex={0}
+      hidden={!ownerVisible || section !== 'invitations'} inert={!ownerVisible || section !== 'invitations'}>
+      <ProtectedContent rootRef={invitationRoot}
+        active={active && state.kind === 'ready' && state.role === 'owner'}>
+        <BuildingInvitations buildingId={buildingId} onOwnerAccessLost={ownerAccessLost} onWorkState={setInvitationWork}
+          externalBusy={pending || checkingMembers || !!action} draftLocked={leaveBusy} />
+      </ProtectedContent>
+    </div>}
   </section>;
 }

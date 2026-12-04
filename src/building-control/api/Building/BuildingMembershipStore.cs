@@ -150,7 +150,26 @@ public sealed class BuildingMembershipStore(string connectionString)
         return ReadStatus(command);
     }
 
-    public IReadOnlyList<BuildingMember> ListMembers(Guid buildingId, int offset, int limit)
+    public IReadOnlyList<BuildingMember> ListMembers(Guid buildingId, int offset, int limit) =>
+        ListMembersWithTotalCount(buildingId, offset, limit).Items;
+
+    public (IReadOnlyList<BuildingMember> Items, long TotalCount) ListMembersWithTotalCount(
+        Guid buildingId, int offset, int limit)
+    {
+        var page = ReadMembers(buildingId, null, offset, limit);
+        return (page.Items, page.TotalCount!.Value);
+    }
+
+    public (IReadOnlyList<BuildingMember> Items, long? TotalCount, BuildingRole? Role) ListMembersForOwnerWithTotalCount(
+        Guid buildingId, Guid ownerId, int offset, int limit)
+    {
+        if (ownerId == Guid.Empty)
+            throw new ArgumentException("An owner ID is required.", nameof(ownerId));
+        return ReadMembers(buildingId, ownerId, offset, limit);
+    }
+
+    private (IReadOnlyList<BuildingMember> Items, long? TotalCount, BuildingRole? Role) ReadMembers(
+        Guid buildingId, Guid? ownerId, int offset, int limit)
     {
         if (buildingId == Guid.Empty)
             throw new ArgumentException("A building ID is required.", nameof(buildingId));
@@ -159,20 +178,41 @@ public sealed class BuildingMembershipStore(string connectionString)
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT user_account_id, role
-            FROM control.building_member
-            WHERE building_id = @building
-            ORDER BY user_account_id
-            LIMIT @limit OFFSET @offset
+            WITH access AS MATERIALIZED (
+                SELECT (SELECT role FROM control.building_member
+                    WHERE building_id = @building AND user_account_id = @owner) AS role
+            ), filtered AS MATERIALIZED (
+                SELECT m.user_account_id, m.role
+                FROM control.building_member m CROSS JOIN access
+                WHERE m.building_id = @building AND (@owner IS NULL OR access.role = 'owner')
+            ), page AS (
+                SELECT user_account_id, role FROM filtered
+                ORDER BY user_account_id LIMIT @limit OFFSET @offset
+            )
+            SELECT page.user_account_id, page.role,
+                CASE WHEN @owner IS NULL OR access.role = 'owner' THEN totals.total_count END,
+                access.role
+            FROM (SELECT count(*) AS total_count FROM filtered) totals
+            CROSS JOIN access
+            LEFT JOIN page ON true
+            ORDER BY page.user_account_id
             """;
         command.Parameters.AddWithValue("building", buildingId);
+        command.Parameters.AddWithValue("owner", NpgsqlDbType.Uuid, (object?)ownerId ?? DBNull.Value);
         command.Parameters.AddWithValue("limit", limit);
         command.Parameters.AddWithValue("offset", offset);
         using var reader = command.ExecuteReader();
         var members = new List<BuildingMember>();
+        long? totalCount = null;
+        BuildingRole? role = null;
         while (reader.Read())
-            members.Add(new(reader.GetGuid(0), ParseRole(reader.GetString(1)).ToString().ToLowerInvariant()));
-        return members;
+        {
+            totalCount = reader.IsDBNull(2) ? null : reader.GetInt64(2);
+            role = reader.IsDBNull(3) ? null : ParseRole(reader.GetString(3));
+            if (!reader.IsDBNull(0))
+                members.Add(new(reader.GetGuid(0), ParseRole(reader.GetString(1)).ToString().ToLowerInvariant()));
+        }
+        return (members, totalCount, role);
     }
 
     private BuildingMembershipChangeStatus Change(

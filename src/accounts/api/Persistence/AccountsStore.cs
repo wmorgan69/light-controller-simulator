@@ -6,6 +6,15 @@ using Npgsql;
 
 namespace Devices.Accounts.Api.Persistence;
 
+public enum InvitationResendResult
+{
+    Requested,
+    NotFound,
+    NotPending,
+    Incomplete,
+    RateLimited
+}
+
 public sealed class AccountsStore
 {
     private const int CurrentSchemaVersion = 1;
@@ -345,6 +354,57 @@ public sealed class AccountsStore
         command.Parameters.AddWithValue("id", userId);
         if (await command.ExecuteNonQueryAsync(cancellationToken) != 1)
             throw new InvalidOperationException("The account invitation is no longer pending.");
+    }
+
+    // Call while holding the per-user revocation lock, including the subsequent provider call.
+    public async Task<(InvitationResendResult Result, string? Email)> ReserveInvitationResendAsync(
+        Guid userId,
+        string issuer,
+        string actorSubject,
+        string correlationId,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var find = new NpgsqlCommand(
+            """
+            SELECT a.email, a.status, a.invitation_email_sent_at IS NOT NULL,
+                   EXISTS (SELECT 1 FROM accounts.user_identity i
+                           WHERE i.user_account_id = a.id AND i.issuer = @issuer),
+                   a.invitation_email_sent_at > clock_timestamp() - interval '60 seconds'
+                       OR EXISTS (
+                           SELECT 1 FROM accounts.audit_event e
+                           WHERE e.target_type = 'user' AND e.target_id = @target_id
+                             AND e.action = 'account.invitation_resend'
+                             AND e.occurred_at > clock_timestamp() - interval '60 seconds'
+                       )
+            FROM accounts.user_account a
+            WHERE a.id = @id
+            FOR UPDATE OF a
+            """, connection, transaction);
+        find.Parameters.AddWithValue("id", userId);
+        find.Parameters.AddWithValue("target_id", userId.ToString());
+        find.Parameters.AddWithValue("issuer", issuer);
+        await using var reader = await find.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+            return (InvitationResendResult.NotFound, null);
+        var email = reader.GetString(0);
+        var status = reader.GetString(1);
+        var completed = reader.GetBoolean(2) && reader.GetBoolean(3);
+        var rateLimited = !reader.IsDBNull(4) && reader.GetBoolean(4);
+        await reader.DisposeAsync();
+
+        if (status != "invited")
+            return (InvitationResendResult.NotPending, null);
+        if (!completed)
+            return (InvitationResendResult.Incomplete, null);
+        if (rateLimited)
+            return (InvitationResendResult.RateLimited, null);
+
+        await RecordAuditAsync(connection, transaction, null, actorSubject, "account.invitation_resend",
+            "user", userId.ToString(), "requested", correlationId, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return (InvitationResendResult.Requested, email);
     }
 
     public async Task<AccountListResponse> ListAsync(

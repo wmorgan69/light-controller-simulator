@@ -4,12 +4,14 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { BuildingMembers } from '../../../src/shell/ui/frontend/building-members';
 import { PendingSelfLeaves } from '../../../src/shell/ui/frontend/pending-self-leaves';
 import { PendingBuildingAttempts } from '../../../src/shell/ui/frontend/pending-building-attempts';
+import { navigate } from '../../../src/shared/frontend/navigation';
 
 const buildingId = '0195b7d0-96d1-7b11-9d8a-7744b0d1c516';
 const base = `/api/building-control/buildings/${buildingId}`;
 const memberId = '0195b7d0-96d1-7b11-9d8a-7744b0d1c517';
-const response = (status: number, body: unknown = {}) => ({
-  status, ok: status >= 200 && status < 300, json: async () => body, text: async () => JSON.stringify(body)
+const response = (status: number, body: unknown = {}, total = Array.isArray(body) ? body.length : 0) => ({
+  status, ok: status >= 200 && status < 300, json: async () => body, text: async () => JSON.stringify(body),
+  headers: new Headers({ 'X-Total-Count': String(total) })
 });
 
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
@@ -19,6 +21,277 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   window.history.replaceState({}, '', '/');
+});
+
+it('shows the member range and total across pages', async () => {
+  const members = Array.from({ length: 52 }, (_, index) => ({
+    userAccountId: `0195b7d0-96d1-7b11-9d8a-${String(index).padStart(12, '0')}`, role: 'viewer'
+  }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === `${base}/access`) return response(200, { role: 'owner' });
+    if (url.startsWith(`${base}/members?`)) {
+      const offset = Number(new URL(url, 'http://localhost').searchParams.get('offset'));
+      return response(200, members.slice(offset, offset + 51), members.length);
+    }
+    return response(200, []);
+  }));
+  render(<BuildingMembers buildingId={buildingId} accountId="self" onMembershipChanged={() => {}} />);
+  expect(await screen.findByText('Members 1–50 of 52')).toBeTruthy();
+  const previous = screen.getByRole('button', { name: 'Previous members' });
+  const next = screen.getByRole('button', { name: 'Next members' });
+  expect(previous.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+  expect(next.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+  fireEvent.click(next);
+  expect(await screen.findByText('Members 51–52 of 52')).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Next members' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Previous members' }));
+  expect(await screen.findByText('Members 1–50 of 52')).toBeTruthy();
+});
+
+it('supports keyboard navigation and manual activation of labelled access tabs', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === `${base}/access`) return response(200, { role: 'owner' });
+    return response(200, []);
+  }));
+  render(<BuildingMembers buildingId={buildingId} accountId="self" onMembershipChanged={() => {}} />);
+  const members = await screen.findByRole('tab', { name: 'Members', selected: true });
+  const invitations = screen.getByRole('tab', { name: 'Invitations', selected: false });
+  expect(screen.getByRole('tablist', { name: 'Building access sections' })).toBeTruthy();
+  const membersPanel = screen.getByRole('tabpanel', { name: 'Members' });
+  expect(members.getAttribute('aria-controls')).toBe(membersPanel.id);
+  members.focus();
+  fireEvent.keyDown(members, { key: 'ArrowRight' });
+  expect(document.activeElement).toBe(invitations);
+  expect(screen.getByRole('tab', { name: 'Members', selected: true })).toBeTruthy();
+  fireEvent.click(invitations);
+  const invitationsPanel = await screen.findByRole('tabpanel', { name: 'Invitations' });
+  expect(invitations.getAttribute('aria-controls')).toBe(invitationsPanel.id);
+  expect(screen.queryByRole('tabpanel', { name: 'Members' })).toBeNull();
+});
+
+it('guards member drafts on section and page changes and restores editor focus', async () => {
+  const members = Array.from({ length: 51 }, (_, index) => ({
+    userAccountId: index === 0 ? memberId : `0195b7d0-96d1-7b11-9d8a-${String(index).padStart(12, '0')}`,
+    role: 'viewer'
+  }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === `${base}/access`) return response(200, { role: 'owner' });
+    if (url.startsWith(`${base}/members?`)) {
+      const offset = Number(new URL(url, 'http://localhost').searchParams.get('offset'));
+      return response(200, members.slice(offset, offset + 51), members.length);
+    }
+    return response(200, []);
+  }));
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  render(<BuildingMembers buildingId={buildingId} accountId="self" onMembershipChanged={() => {}} />);
+  const modify = await screen.findByRole('button', { name: `Modify member ${memberId}` });
+  fireEvent.click(modify);
+  const selector = screen.getByRole('combobox', { name: `Change role for ${memberId}` });
+  fireEvent.change(selector, { target: { value: 'editor' } });
+  fireEvent.click(screen.getByRole('tab', { name: 'Invitations' }));
+  expect(screen.getByRole('tab', { name: 'Members' }).getAttribute('aria-selected')).toBe('true');
+  fireEvent.click(screen.getByRole('button', { name: 'Next members' }));
+  expect(screen.getByText('Members 1–50 of 51')).toBeTruthy();
+  confirm.mockReturnValue(true);
+  fireEvent.click(screen.getByRole('tab', { name: 'Invitations' }));
+  expect(await screen.findByRole('textbox', { name: 'Email address' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
+  expect((screen.getByRole('combobox', { name: `Change role for ${memberId}` }) as HTMLSelectElement).value).toBe('editor');
+  fireEvent.click(screen.getByRole('button', { name: 'Close member editor' }));
+  expect(document.activeElement).toBe(modify);
+  expect(screen.queryByRole('combobox', { name: `Change role for ${memberId}` })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Next members' }));
+  expect(await screen.findByText('Members 51–51 of 51')).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Building access' }));
+});
+
+it('blocks section changes during an invitation mutation without interrupting it', async () => {
+  let finish!: (value: ReturnType<typeof response>) => void;
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === `${base}/access`) return response(200, { role: 'owner' });
+    if (url === `${base}/invitations` && init?.method === 'POST')
+      return new Promise<ReturnType<typeof response>>(resolve => { finish = resolve; });
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+  render(<BuildingMembers buildingId={buildingId} accountId="self" onMembershipChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Invitations' }));
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Email address' }), { target: { value: 'draft@example.test' } });
+  const send = screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement;
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  expect((screen.getByRole('button', { name: 'Leave building' }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
+  expect(alert).toHaveBeenCalledOnce();
+  expect(screen.getByRole('tab', { name: 'Invitations' }).getAttribute('aria-selected')).toBe('true');
+  await act(async () => { finish(response(202)); });
+  await screen.findByText(/invitation request/i);
+  expect(fetcher.mock.calls.filter(([url, init]) => url === `${base}/invitations` && init?.method === 'POST')).toHaveLength(1);
+});
+
+it('guards open confirmations and prevents overlapping invitation and leave actions', async () => {
+  const invitation = { id: memberId, buildingId, buildingName: 'North', email: 'person@example.test',
+    role: 'viewer', expiresAt: '2027-01-01T00:00:00Z' };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === `${base}/access`) return response(200, { role: 'owner' });
+    if (url.startsWith(`${base}/invitations?`)) return response(200, [invitation]);
+    return response(200, []);
+  }));
+  const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+  render(<BuildingMembers buildingId={buildingId} accountId="self" onMembershipChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Invitations' }));
+  const revoke = await screen.findByRole('button', { name: 'Revoke invitation for person@example.test' });
+  await waitFor(() => expect((revoke as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(revoke);
+  expect((screen.getByRole('button', { name: 'Leave building' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(navigate('/other')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  const leave = screen.getByRole('button', { name: 'Leave building' }) as HTMLButtonElement;
+  await waitFor(() => expect(leave.disabled).toBe(false));
+  fireEvent.click(leave);
+  const email = screen.getByRole('textbox', { name: 'Email address' }) as HTMLInputElement;
+  expect(email.disabled).toBe(true);
+  expect(email.value).toBe('');
+  expect((screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(navigate('/other')).toBe(false);
+  expect(alert).toHaveBeenCalledTimes(2);
+});
+
+it.each(['member', 'invitation', 'invitation role'])('warns before leaving with an unsaved %s draft and locks it until the leave finishes', async kind => {
+  let finish!: (value: ReturnType<typeof response>) => void;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === `${base}/access`) return response(200, { role: 'owner' });
+    if (url.startsWith(`${base}/members?`)) return response(200, [{ userAccountId: memberId, role: 'viewer' }]);
+    if (url === `${base}/membership` && init?.method === 'DELETE')
+      return new Promise<ReturnType<typeof response>>(resolve => { finish = resolve; });
+    return response(200, []);
+  }));
+  const discard = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  render(<BuildingMembers buildingId={buildingId} accountId="self" onMembershipChanged={() => {}} />);
+  const leave = await screen.findByRole('button', { name: 'Leave building' }) as HTMLButtonElement;
+  await waitFor(() => expect(leave.disabled).toBe(false));
+  let draft: HTMLInputElement | HTMLSelectElement;
+  if (kind === 'member') {
+    fireEvent.click(screen.getByRole('button', { name: `Modify member ${memberId}` }));
+    draft = screen.getByRole('combobox', { name: `Change role for ${memberId}` }) as HTMLSelectElement;
+    fireEvent.change(draft, { target: { value: 'editor' } });
+  } else {
+    fireEvent.click(screen.getByRole('tab', { name: 'Invitations' }));
+    draft = kind === 'invitation'
+      ? await screen.findByRole('textbox', { name: 'Email address' }) as HTMLInputElement
+      : await screen.findByRole('combobox', { name: 'Invitation role' }) as HTMLSelectElement;
+    await waitFor(() => expect(draft.disabled).toBe(false));
+    fireEvent.change(draft, { target: { value: kind === 'invitation' ? 'draft@example.test' : 'editor' } });
+  }
+  const value = draft.value;
+  fireEvent.click(leave);
+  expect(discard).toHaveBeenCalledWith('Leaving this building will discard your unsaved member and invitation changes. Continue?');
+  expect(screen.queryByRole('group', { name: 'Confirm' })).toBeNull();
+  discard.mockReturnValue(true);
+  fireEvent.click(leave);
+  expect(draft.disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(draft.disabled).toBe(false);
+  expect(draft.value).toBe(value);
+  fireEvent.click(leave);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  expect(draft.disabled).toBe(true);
+  await act(async () => { finish(response(409, { type: 'urn:devices:problem:last-building-owner' })); });
+  await screen.findByText('The building must retain at least one owner.');
+  expect(draft.disabled).toBe(false);
+  expect(draft.value).toBe(value);
+});
+
+it('blocks membership reconciliation during invitation confirmation and mutation', async () => {
+  const store = await PendingBuildingAttempts.forBuilding(buildingId, 'membership', 'self');
+  store.add();
+  const invitation = { id: memberId, buildingId, buildingName: 'North', email: 'person@example.test',
+    role: 'viewer', expiresAt: '2027-01-01T00:00:00Z' };
+  let finish!: (value: ReturnType<typeof response>) => void;
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === `${base}/access`) return response(200, { role: 'owner' });
+    if (url.startsWith(`${base}/invitations?`)) return response(200, [invitation]);
+    if (url === `${base}/invitations` && init?.method === 'POST')
+      return new Promise<ReturnType<typeof response>>(resolve => { finish = resolve; });
+    if (url.includes('/membership/attempts/')) return response(200, { status: 'fenced' });
+    return response(200, []);
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<BuildingMembers buildingId={buildingId} accountId="self" onMembershipChanged={() => {}} />);
+  const check = await screen.findByRole('button', { name: 'Check membership update' }) as HTMLButtonElement;
+  await waitFor(() => expect(check.disabled).toBe(false));
+  fireEvent.click(screen.getByRole('tab', { name: 'Invitations' }));
+  const revoke = await screen.findByRole('button', { name: 'Revoke invitation for person@example.test' });
+  await waitFor(() => expect((revoke as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(revoke);
+  await waitFor(() => expect(check.disabled).toBe(true));
+  fireEvent.click(check);
+  check.click();
+  expect(fetcher.mock.calls.some(([url]) => url.includes('/membership/attempts/'))).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(check.disabled).toBe(false));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Email address' }), { target: { value: 'new@example.test' } });
+  const send = screen.getByRole('button', { name: 'Send invitation' }) as HTMLButtonElement;
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  expect(check.disabled).toBe(true);
+  fireEvent.click(check);
+  check.click();
+  expect(fetcher.mock.calls.some(([url]) => url.includes('/membership/attempts/'))).toBe(false);
+  await act(async () => { finish(response(202)); });
+  await screen.findByText('Invitation requested.');
+  await waitFor(() => expect(check.disabled).toBe(false));
+  fireEvent.click(check);
+  await screen.findByText(/membership update was checked/i);
+  expect(fetcher.mock.calls.filter(([url]) => url.includes('/membership/attempts/'))).toHaveLength(1);
+});
+
+it.each([false, true])('handles focus after a pending membership mutation (user moved: %s)', async moved => {
+  let finish!: (value: ReturnType<typeof response>) => void;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === `${base}/access`) return response(200, { role: 'owner' });
+    if (url === `${base}/membership` && init?.method === 'DELETE')
+      return new Promise<ReturnType<typeof response>>(resolve => { finish = resolve; });
+    return response(200, []);
+  }));
+  render(<><button>Outside</button><BuildingMembers buildingId={buildingId} accountId="self" onMembershipChanged={() => {}} /></>);
+  const leave = await screen.findByRole('button', { name: 'Leave building' }) as HTMLButtonElement;
+  await waitFor(() => expect(leave.disabled).toBe(false));
+  fireEvent.click(leave);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  const outside = screen.getByRole('button', { name: 'Outside' });
+  if (moved) outside.focus();
+  await act(async () => { finish(response(409, { type: 'urn:devices:problem:last-building-owner' })); });
+  const result = await screen.findByText('The building must retain at least one owner.');
+  expect(document.activeElement).toBe(moved ? outside : result);
+});
+
+it('returns to an existing page when members disappear while paging', async () => {
+  const member = { userAccountId: memberId, role: 'viewer' };
+  let first = true;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === `${base}/access`) return response(200, { role: 'owner' });
+    if (url.startsWith(`${base}/members?`)) {
+      if (first) {
+        first = false;
+        return response(200, Array.from({ length: 51 }, (_, index) => ({
+          ...member, userAccountId: `0195b7d0-96d1-7b11-9d8a-${String(index).padStart(12, '0')}`
+        })), 51);
+      }
+      return url.includes('offset=50') ? response(200, [], 1) : response(200, [member], 1);
+    }
+    return response(200, []);
+  }));
+  render(<BuildingMembers buildingId={buildingId} accountId="self" onMembershipChanged={() => {}} />);
+  await screen.findByText('Members 1–50 of 51');
+  fireEvent.click(screen.getByRole('button', { name: 'Next members' }));
+  expect(await screen.findByText('Members 1–1 of 1')).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Previous members' }) as HTMLButtonElement).disabled).toBe(true);
 });
 
 it('uses authoritative roles, confirms changes, and reloads members', async () => {
@@ -37,6 +310,7 @@ it('uses authoritative roles, confirms changes, and reloads members', async () =
   });
   vi.stubGlobal('fetch', fetchMock);
   render(<BuildingMembers buildingId={buildingId} accountId="self" onMembershipChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: `Modify member ${memberId}` }));
   const selector = await screen.findByRole('combobox', { name: `Change role for ${memberId}` });
   await waitFor(() => expect((selector as HTMLSelectElement).disabled).toBe(false));
   fireEvent.change(selector, { target: { value: 'editor' } });
@@ -59,6 +333,7 @@ it('describes the selected member and building on focused confirmations', async 
     return response(500);
   }));
   render(<BuildingMembers buildingId={buildingId} accountId="self" onMembershipChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: `Modify member ${secondId}` }));
   const remove = await screen.findByRole('button', { name: `Remove member ${secondId}` });
   await waitFor(() => expect((remove as HTMLButtonElement).disabled).toBe(false));
   remove.focus();
@@ -69,6 +344,7 @@ it('describes the selected member and building on focused confirmations', async 
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
   expect(document.activeElement).toBe(remove);
 
+  fireEvent.click(screen.getByRole('button', { name: `Modify member ${memberId}` }));
   const selector = screen.getByRole('combobox', { name: `Change role for ${memberId}` });
   fireEvent.change(selector, { target: { value: 'editor' } });
   fireEvent.click(within(selector.closest('li') as HTMLElement).getByRole('button', { name: 'Change role' }));
@@ -76,10 +352,15 @@ it('describes the selected member and building on focused confirmations', async 
     name: 'Confirm', description: `Change member ${memberId} to Editor in building ${buildingId}?`
   }));
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Leave building' }));
+  fireEvent.change(selector, { target: { value: 'viewer' } });
+  const leave = screen.getByRole('button', { name: 'Leave building' });
+  leave.focus();
+  fireEvent.click(leave);
   expect(document.activeElement).toBe(screen.getByRole('button', {
     name: 'Confirm', description: `Leave building ${buildingId}?`
   }));
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(document.activeElement).toBe(leave);
 });
 
 it('does not expose owner controls to a viewer and reports the last-owner conflict', async () => {
@@ -325,6 +606,7 @@ it('retains a role draft after an attempt conflict and owner recheck', async () 
     return response(200, []);
   }));
   render(<BuildingMembers buildingId={buildingId} accountId="self" onMembershipChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: `Modify member ${memberId}` }));
   const selector = await screen.findByRole('combobox', { name: `Change role for ${memberId}` });
   await waitFor(() => expect((selector as HTMLSelectElement).disabled).toBe(false));
   fireEvent.change(selector, { target: { value: 'editor' } });
@@ -344,10 +626,14 @@ it('discards an owner draft when a denial races a deferred cross-tab refresh', a
     return response(200, []);
   }));
   render(<BuildingMembers buildingId={buildingId} accountId="self" onMembershipChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: `Modify member ${memberId}` }));
   const selector = await screen.findByRole('combobox', { name: `Change role for ${memberId}` });
   await waitFor(() => expect((selector as HTMLSelectElement).disabled).toBe(false));
-  fireEvent.change(await screen.findByLabelText('Email address'), { target: { value: 'draft@example.test' } });
   fireEvent.change(selector, { target: { value: 'editor' } });
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  fireEvent.click(screen.getByRole('tab', { name: 'Invitations' }));
+  fireEvent.change(await screen.findByLabelText('Email address'), { target: { value: 'draft@example.test' } });
+  fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
   fireEvent.click(screen.getByRole('button', { name: 'Change role' }));
   fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
   await waitFor(() => expect(finish).toBeTypeOf('function'));
@@ -356,11 +642,13 @@ it('discards an owner draft when a denial races a deferred cross-tab refresh', a
   window.localStorage.removeItem(key);
   fireEvent(window, new StorageEvent('storage', { key, oldValue }));
   await act(async () => { finish(response(403)); });
+  fireEvent.click(await screen.findByRole('button', { name: `Modify member ${memberId}` }));
   await waitFor(() => expect((screen.getByRole('combobox', { name: `Change role for ${memberId}` }) as HTMLSelectElement).value).toBe('viewer'));
+  fireEvent.click(screen.getByRole('tab', { name: 'Invitations' }));
   await waitFor(() => expect((screen.getByLabelText('Email address') as HTMLInputElement).value).toBe(''));
 });
 
-it('restores focus when a denied membership check races a deferred refresh', async () => {
+it.each([false, true])('handles focus when a denied membership check races a deferred refresh (user moved: %s)', async moved => {
   const store = await PendingBuildingAttempts.forBuilding(buildingId, 'membership', 'self');
   store.add();
   let finish!: (value: ReturnType<typeof response>) => void;
@@ -369,17 +657,23 @@ it('restores focus when a denied membership check races a deferred refresh', asy
     if (url.includes('/membership/attempts/')) return new Promise<ReturnType<typeof response>>(resolve => { finish = resolve; });
     return response(200, []);
   }));
-  render(<BuildingMembers buildingId={buildingId} accountId="self" onMembershipChanged={() => {}} />);
+  render(<><button>Outside</button><BuildingMembers buildingId={buildingId} accountId="self" onMembershipChanged={() => {}} /></>);
   const check = await screen.findByRole('button', { name: 'Check membership update' });
+  fireEvent.click(screen.getByRole('tab', { name: 'Invitations' }));
   fireEvent.click(check);
   await waitFor(() => expect(finish).toBeTypeOf('function'));
-  (await screen.findByLabelText('Email address')).focus();
+  const email = await screen.findByRole('textbox', { name: 'Email address' }) as HTMLInputElement;
+  await waitFor(() => expect(email.disabled).toBe(false));
+  email.focus();
+  expect(document.activeElement).toBe(email);
   const key = Object.keys(window.localStorage)[0];
   const oldValue = window.localStorage.getItem(key);
   window.localStorage.removeItem(key);
   fireEvent(window, new StorageEvent('storage', { key, oldValue }));
+  const outside = screen.getByRole('button', { name: 'Outside' });
+  if (moved) outside.focus();
   await act(async () => { finish(response(403)); });
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Building access' })));
+  await waitFor(() => expect(document.activeElement).toBe(moved ? outside : screen.getByRole('heading', { name: 'Building access' })));
 });
 
 it('reports a cross-owner attempt conflict without claiming reconciliation', async () => {

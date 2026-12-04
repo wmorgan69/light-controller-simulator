@@ -14,7 +14,9 @@ import { resolve } from 'node:path';
 import { Drawer, Menu, MenuItem, ThemeProvider, createTheme } from '@mui/material';
 
 vi.mock('../../../src/shell/ui/frontend/building-map-cesium.js', () => ({
-  createBuildingMap: () => ({ setBuildings() {}, getView() {}, resize() {}, destroy() {} })
+  createBuildingMap: () => ({
+    setBuildings() {}, setLocationPicker() {}, setLocationPreview() {}, getView() {}, resize() {}, destroy() {}
+  })
 }));
 
 interface UserFixture {
@@ -108,7 +110,10 @@ function signOutFromMenu() {
   fireEvent.click(screen.getByRole('menuitem', { name: text.signOut }));
 }
 
-beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
+beforeEach(() => {
+  vi.stubGlobal('crypto', webcrypto);
+  window.localStorage.setItem('devices.map-choice.v1', JSON.stringify({ kind: 'list' }));
+});
 
 afterEach(() => {
   cleanup();
@@ -156,7 +161,7 @@ it('shows both sites for an authorized building without global site permissions'
   render(<AccountBoundary>{account => <Dashboard account={account} />}</AccountBoundary>);
   expect((await screen.findByRole('button', { name: text.accountMenu })).textContent).toContain('Taylor');
   fireEvent.click(screen.getByRole('button', { name: text.accountMenu }));
-  await waitFor(() => expect(screen.getByRole('menuitem', { name: 'People and access' }).getAttribute('href'))
+  await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Users & access' }).getAttribute('href'))
     .toBe(`/people?buildingId=${buildingId}`));
   fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
   expect((await screen.findByRole('link', { name: 'Building Control' })).getAttribute('href'))
@@ -332,35 +337,113 @@ it('restores focus after a same-account recheck only when focus stayed on the sh
   vi.stubGlobal('fetch', fetcher);
   render(<AccountBoundary>{() => <label>Draft<input /></label>}</AccountBoundary>);
   const draft = input(await screen.findByLabelText('Draft'));
+  const homeFocus = vi.spyOn(screen.getByRole('link', { name: text.title }), 'focus');
+  const draftFocus = vi.spyOn(draft, 'focus');
   draft.focus();
   fireEvent.focus(window);
   expect(document.activeElement).toBe(screen.getByRole('link', { name: text.title }));
   await act(async () => { resolve(response(200, profile)); });
   expect(document.activeElement).toBe(draft);
+  expect(homeFocus).toHaveBeenCalledWith({ preventScroll: true });
+  expect(draftFocus).toHaveBeenLastCalledWith({ preventScroll: true });
 });
 
-it('waits for retained content to become visible before restoring focus', async () => {
+it.each(['focus', 'visibilitychange'])('restores page and panel scroll after a same-account %s recheck', async event => {
   let resolve!: (response: FetchResponseFixture) => void;
-  let setHidden!: (hidden: boolean) => void;
   const fetcher = fetchMock(async () => response(200, profile));
   fetcher.mockResolvedValueOnce(response(200, profile))
     .mockImplementationOnce(() => new Promise<FetchResponseFixture>(done => { resolve = done; }));
   vi.stubGlobal('fetch', fetcher);
+  vi.stubGlobal('scrollX', 12);
+  vi.stubGlobal('scrollY', 850);
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((options?: ScrollToOptions | number, y?: number) => {
+    vi.stubGlobal('scrollX', typeof options === 'number' ? options : options?.left ?? 0);
+    vi.stubGlobal('scrollY', typeof options === 'number' ? y ?? 0 : options?.top ?? 0);
+  });
+  render(<AccountBoundary>{() => <div data-testid="panel"><label>Draft<input /></label></div>}</AccountBoundary>);
+  const draft = input(await screen.findByLabelText('Draft'));
+  const panel = screen.getByTestId('panel');
+  panel.scrollTop = 320; panel.scrollLeft = 24;
+  if (event === 'focus') fireEvent.focus(window);
+  else {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    fireEvent(document, new Event('visibilitychange'));
+  }
+  expect(required(draft.closest<HTMLElement>('[data-protected-content]')).hidden).toBe(true);
+  vi.stubGlobal('scrollX', 0); vi.stubGlobal('scrollY', 0);
+  panel.scrollTop = 0; panel.scrollLeft = 0;
+  fireEvent.focus(window);
+  await act(async () => { resolve(response(200, profile)); });
+  expect(scroll).toHaveBeenCalledWith({ left: 12, top: 850, behavior: 'instant' });
+  expect(window.scrollY).toBe(850);
+  expect(panel.scrollTop).toBe(320);
+  expect(panel.scrollLeft).toBe(24);
+});
+
+it.each(['account change', 'permission loss', 'other permission change', 'signed out', 'failed check', 'navigation', 'user scroll'])('does not restore stale scroll after %s during an account recheck', async reason => {
+  let resolve!: (response: FetchResponseFixture) => void;
+  const fetcher = fetchMock(async () => response(200, profile));
+  fetcher.mockResolvedValueOnce(response(200, profile))
+    .mockImplementationOnce(() => new Promise<FetchResponseFixture>(done => { resolve = done; }));
+  vi.stubGlobal('fetch', fetcher);
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  render(<AccountBoundary permission="simulator:read">{() => <label>Draft<input /></label>}</AccountBoundary>);
+  await screen.findByLabelText('Draft');
+  vi.stubGlobal('scrollY', 850);
+  fireEvent.focus(window);
+  vi.stubGlobal('scrollY', 0);
+  if (reason === 'navigation') window.history.replaceState({}, '', '/people');
+  else if (reason === 'user scroll') fireEvent.wheel(window, { deltaY: 100 });
+  const result = reason === 'account change' ? { ...profile, userId: 'other-user' }
+    : reason === 'permission loss' ? { ...profile, permissions: [] }
+      : reason === 'other permission change' ? { ...profile, permissions: ['simulator:read'] } : profile;
+  await act(async () => { resolve(response(reason === 'signed out' ? 401 : reason === 'failed check' ? 503 : 200, result)); });
+  expect(scroll).not.toHaveBeenCalled();
+});
+
+it.each([null, 'Tab', 'Enter', 'PageDown'])('restores delayed content unless keyboard navigation takes over (%s)', async key => {
+  let resolve!: (response: FetchResponseFixture) => void;
+  let setHidden!: (hidden: boolean) => void;
+  let nestedHidden = false;
+  const fetcher = fetchMock(async () => response(200, profile));
+  fetcher.mockResolvedValueOnce(response(200, profile))
+    .mockImplementationOnce(() => new Promise<FetchResponseFixture>(done => { resolve = done; }));
+  vi.stubGlobal('fetch', fetcher);
+  vi.spyOn(window, 'scrollTo').mockImplementation((options?: ScrollToOptions | number) => {
+    if (!nestedHidden && typeof options === 'object') vi.stubGlobal('scrollY', options.top ?? 0);
+  });
   function Content() {
     const [hidden, update] = React.useState(false);
     setHidden = update;
-    return <div hidden={hidden}><label>Draft<input /></label></div>;
+    nestedHidden = hidden;
+    return <><label>Keep<input type="checkbox" /></label>
+      <div hidden={hidden}><div data-testid="panel"><label>Draft<input /></label></div></div></>;
   }
   render(<AccountBoundary>{() => <Content />}</AccountBoundary>);
   const draft = input(await screen.findByLabelText('Draft'));
+  const panel = screen.getByTestId('panel');
   draft.focus();
+  vi.stubGlobal('scrollY', 850);
+  panel.scrollTop = 320;
   fireEvent.focus(window);
   act(() => { setHidden(true); });
+  vi.stubGlobal('scrollY', 0);
+  panel.scrollTop = 0;
   await act(async () => { resolve(response(200, profile)); });
   const home = screen.getByRole('link', { name: text.title });
   expect(document.activeElement).toBe(home);
+  expect(window.scrollY).toBe(0);
+  expect(panel.scrollTop).toBe(0);
+  const checkbox = screen.getByRole('checkbox', { name: 'Keep' });
+  if (key) {
+    fireEvent.keyDown(key === 'PageDown' ? checkbox : home, { key });
+    checkbox.focus();
+    vi.stubGlobal('scrollY', 120);
+  }
   act(() => { setHidden(false); });
-  await waitFor(() => expect(document.activeElement).toBe(draft));
+  await waitFor(() => expect(document.activeElement).toBe(key ? checkbox : draft));
+  expect(window.scrollY).toBe(key ? 120 : 850);
+  expect(panel.scrollTop).toBe(key ? 0 : 320);
 });
 
 it('does not restore delayed focus after the user moves away and back', async () => {
@@ -576,6 +659,24 @@ it('keeps shell startup and no-script fallbacks synchronized with localization',
   expect(html).toContain(text.javascriptRequired);
 });
 
+it('uses nested heading levels when user management is embedded', async () => {
+  vi.stubGlobal('fetch', fetchMock(async () => response(200, page([]))));
+  render(<Users embedded />);
+  await screen.findByText('No users found.');
+  expect(screen.getByRole('heading', { level: 2, name: text.usersTitle })).toBeTruthy();
+  expect(screen.getByRole('heading', { level: 3, name: 'Invite to application' })).toBeTruthy();
+  expect(screen.getByRole('heading', { level: 3, name: text.peopleUsers })).toBeTruthy();
+});
+
+it.each([
+  { embedded: false, level: 3 },
+  { embedded: true, level: 4 }
+])('nests populated user names under the list heading (embedded: $embedded)', async ({ embedded, level }) => {
+  vi.stubGlobal('fetch', fetchMock(async () => response(200, page([user]))));
+  render(<Users embedded={embedded} />);
+  expect(await screen.findByRole('heading', { name: 'A User', level })).toBeTruthy();
+});
+
 it('invites by name and email with CSRF and reloads authoritative users', async () => {
   const fetcher = fetchMock(async (url, options) => {
     if (url.endsWith('/invitations')) return response(201, {});
@@ -585,7 +686,8 @@ it('invites by name and email with CSRF and reloads authoritative users', async 
   render(<Users />);
   await screen.findByText('No users found.');
   expect(screen.getByRole('heading', { name: 'Invite to application' })).toBeTruthy();
-  expect(screen.getByText(/This does not grant access to any building/)).toBeTruthy();
+  expect(screen.getByText(/Access to other buildings is granted by their owners separately/)).toBeTruthy();
+  expect((screen.getByRole('checkbox', { name: 'Can create buildings' }) as HTMLInputElement).checked).toBe(true);
   fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'A User' } });
   fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'user@example.test' } });
   fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
@@ -593,7 +695,48 @@ it('invites by name and email with CSRF and reloads authoritative users', async 
   await screen.findByText('user@example.test');
   const [, options] = requiredCall(fetcher.mock.calls.find(([url]) => url.endsWith('/invitations')));
   expect(csrfToken(options ?? {})).toBe('1');
-  expect(JSON.parse(requestBody(options ?? {}))).toEqual({ name: 'A User', email: 'user@example.test' });
+  expect(JSON.parse(requestBody(options ?? {}))).toEqual({
+    name: 'A User', email: 'user@example.test', canCreateBuildings: true
+  });
+});
+
+it('returns to the first users page and reloads after an invitation', async () => {
+  let invited = false;
+  const firstPage = Array.from({ length: 50 }, (_, index) =>
+    ({ ...user, userId: String(index), name: `Person ${index}` }));
+  vi.stubGlobal('fetch', fetchMock(async url => {
+    if (url.endsWith('/invitations')) { invited = true; return response(201, {}); }
+    if (url.includes('offset=50')) return response(200, { users: [user], offset: 50, limit: 50, total: 51 });
+    return response(200, { users: invited ? [{ ...user, userId: 'new', name: 'New Person' }, ...firstPage.slice(0, 49)] :
+      firstPage, offset: 0, limit: 50, total: invited ? 52 : 51 });
+  }));
+  render(<Users />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Next' }));
+  await screen.findByText('Users 51–51 of 51');
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New Person' } });
+  fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'new@example.test' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+  expect(await screen.findByText('New Person')).toBeTruthy();
+  expect(screen.getByText('Users 1–50 of 52')).toBeTruthy();
+});
+
+it('allows an application invite to omit building-creation permission', async () => {
+  const fetcher = fetchMock(async (url, options) => {
+    if (url.endsWith('/invitations')) return response(201, {});
+    return response(200, page([]));
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<Users />);
+  await screen.findByText('No users found.');
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'A User' } });
+  fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'user@example.test' } });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Can create buildings' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
+  await screen.findByText('Invitation requested. The user will receive a password-set email.');
+  const [, options] = requiredCall(fetcher.mock.calls.find(([url]) => url.endsWith('/invitations')));
+  expect(JSON.parse(requestBody(options ?? {}))).toEqual({
+    name: 'A User', email: 'user@example.test', canCreateBuildings: false
+  });
 });
 
 it('preserves invitation input and offers retry after provider failure', async () => {
@@ -605,6 +748,66 @@ it('preserves invitation input and offers retry after provider failure', async (
   fireEvent.click(screen.getByRole('button', { name: 'Send invitation' }));
   await screen.findByText('The invitation could not be completed. Retry the same email to resume it.');
   expect(inputByLabelText('Email').value).toBe('user@example.test');
+});
+
+it('resends a pending application invitation without changing account permissions', async () => {
+  const fetcher = fetchMock(async (_url, options) => options?.method === 'POST'
+    ? response(202) : response(200, page([{ ...user, status: 'invited' },
+      { ...user, userId: 'active-user', name: 'Active User', status: 'active' }])));
+  vi.stubGlobal('fetch', fetcher);
+  render(<Users />);
+  const resend = await screen.findByRole('button', { name: 'Resend invitation to A User' });
+  expect(screen.queryByRole('button', { name: 'Resend invitation to Active User' })).toBeNull();
+  resend.focus();
+  fireEvent.click(resend);
+  const outcome = await screen.findByText('Invitation email requested again. Delivery is not guaranteed.');
+  expect(document.activeElement).toBe(outcome);
+  const [url, options] = requiredCall(fetcher.mock.calls.find(([, init]) => init?.method === 'POST'));
+  expect(url).toBe('/api/accounts/users/user-2/resend-invitation');
+  expect(csrfToken(options ?? {})).toBe('1');
+  expect(options?.body).toBeUndefined();
+});
+
+it.each([
+  [429, 'urn:devices:problem:invitation-resend-rate-limited', 'Please wait at least 60 seconds between invitation emails.'],
+  [409, 'urn:devices:problem:incomplete-invitation', 'The invitation is incomplete. Retry the original invitation with the same email.'],
+  [409, 'urn:devices:problem:invitation-not-pending', 'This account is no longer invited. Refresh users to see its current status.'],
+  [404, '', 'This account is no longer invited. Refresh users to see its current status.'],
+  [502, '', 'The invitation email could not be confirmed. Wait at least 60 seconds before retrying.']
+])('explains invitation resend errors without claiming success (%s)', async (status, type, message) => {
+  vi.stubGlobal('fetch', fetchMock(async (_url, options) => options?.method === 'POST'
+    ? response(status, { type }) : response(200, page([{ ...user, status: 'invited' }]))));
+  render(<Users />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Resend invitation to A User' }));
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(screen.queryByText('Invitation email requested again. Delivery is not guaranteed.')).toBeNull();
+});
+
+it('blocks repeat resend while the request is pending and focuses the result', async () => {
+  let finish!: (value: FetchResponseFixture) => void;
+  const fetcher = fetchMock(async (_url, options) => options?.method === 'POST'
+    ? new Promise<FetchResponseFixture>(resolve => { finish = resolve; })
+    : response(200, page([{ ...user, status: 'invited' }])));
+  vi.stubGlobal('fetch', fetcher);
+  render(<Users />);
+  const resend = await screen.findByRole('button', { name: 'Resend invitation to A User' });
+  fireEvent.click(resend);
+  expect((resend as HTMLButtonElement).disabled).toBe(true);
+  expect(document.activeElement?.textContent).toBe(text.updatingAccount);
+  await act(async () => { finish(response(202)); });
+  expect(document.activeElement?.textContent).toBe('Invitation email requested again. Delivery is not guaranteed.');
+  expect(fetcher.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1);
+});
+
+it('offers MFA recovery when resending is forbidden without replaying the request', async () => {
+  const fetcher = fetchMock(async (_url, options) => options?.method === 'POST'
+    ? response(403) : response(200, page([{ ...user, status: 'invited' }])));
+  vi.stubGlobal('fetch', fetcher);
+  render(<Users />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Resend invitation to A User' }));
+  const stepUp = await screen.findByRole('link', { name: text.stepUp });
+  expect(document.activeElement).toBe(stepUp);
+  expect(fetcher.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1);
 });
 
 it('confirms disable and reloads after the server accepts revocation', async () => {
@@ -896,7 +1099,11 @@ it('pages using the bounded Accounts API offset', async () => {
     : response(200, { users: Array.from({ length: 50 }, (_, index) => ({ ...user, userId: String(index), name: `Person ${index}` })), offset: 0, limit: 50, total: 51 }));
   vi.stubGlobal('fetch', fetcher);
   render(<Users />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Next' }));
+  const previous = await screen.findByRole('button', { name: 'Previous' });
+  const next = screen.getByRole('button', { name: 'Next' });
+  expect(previous.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+  expect(next.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
+  fireEvent.click(next);
   await screen.findByText('Users 51–51 of 51');
   expect(fetcher.mock.calls.some(([url]) => url.includes('offset=50&limit=50'))).toBe(true);
 });
@@ -1098,6 +1305,13 @@ it('aborts the selected-building request when its boundary unmounts', () => {
   expect(options?.signal?.aborted).toBe(true);
 });
 
+it.each([true, false])('renders selected-building recovery without a nested main when embedded=%s', embedded => {
+  window.history.replaceState({}, '', '/instrumentation/');
+  const view = render(<BuildingSiteBoundary currentSite="instrumentation" embedded={embedded}>{() => <p>Site</p>}</BuildingSiteBoundary>);
+  expect(screen.getByRole('alert').textContent).toContain(text.buildingSelectionRequired);
+  expect(view.container.querySelectorAll('main')).toHaveLength(embedded ? 0 : 1);
+});
+
 it('shows the selected building heading and links to the other site', async () => {
   const buildingId = '0195b7d0-96d1-7b11-9d8a-7744b0d1c516';
   window.history.replaceState({}, '', `/?buildingId=${buildingId}`);
@@ -1110,6 +1324,20 @@ it('shows the selected building heading and links to the other site', async () =
   expect(screen.queryByRole('link', { name: text.openInstrumentation })).toBeNull();
   expect(screen.queryByRole('link', { name: text.backToBuildings })).toBeNull();
   expect(screen.getByText('Site content')).toBeTruthy();
+});
+
+it('provides the shell action slot only while the selected building is available', async () => {
+  const buildingId = '0195b7d0-96d1-7b11-9d8a-7744b0d1c516';
+  window.history.replaceState({}, '', `/?buildingId=${buildingId}`);
+  vi.stubGlobal('fetch', vi.fn(async () => response(200, { id: buildingId, name: 'North Campus' })));
+  const onHeaderSlot = vi.fn();
+  render(<BuildingSiteBoundary currentSite="instrumentation" onHeaderSlot={onHeaderSlot}>{() => <p>Site</p>}</BuildingSiteBoundary>);
+  await screen.findByRole('heading', { name: 'North Campus' });
+  const slot = screen.getByRole('link', { name: text.openControl }).nextElementSibling;
+  expect(onHeaderSlot).toHaveBeenLastCalledWith(slot);
+  act(() => window.dispatchEvent(new CustomEvent('devices:building-unavailable', { detail: buildingId })));
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(onHeaderSlot.mock.lastCall?.[0]).toBeNull();
 });
 
 it('hides the previous building while the selection changes and keeps the applications link current', async () => {

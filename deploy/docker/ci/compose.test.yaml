@@ -28,6 +28,7 @@ services:
       Auth0__ManagementAudience: http://test-oidc:8080/api/v2/
       Auth0__DatabaseConnection: Username-Password-Authentication
       Auth0__AdminRoleId: rol-ci-admin
+      Auth0__BuildingCreatorRoleId: rol-ci-building-creator
       Auth0__SessionRevocationClientId: ci-revoker
       Auth0__SessionRevocationClientSecret: ci-revoker-secret
     depends_on:

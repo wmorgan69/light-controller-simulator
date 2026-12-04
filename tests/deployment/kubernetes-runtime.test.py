@@ -420,6 +420,7 @@ def create_case(root: Path) -> tuple[Path, Path, dict[str, str]]:
         "Auth0__ManagementAudience=https://tenant.example.invalid/api/v2/",
         "Auth0__DatabaseConnection=Username-Password-Authentication",
         "Auth0__AdminRoleId=rol_test",
+        "Auth0__BuildingCreatorRoleId=rol_creator_test",
         "Auth0__SessionRevocationClientId=test-revocation",
         "Auth0__InstrumentationClientId=test-instrumentation",
         "Auth0__BuildingInvitationClientId=test-invitation",

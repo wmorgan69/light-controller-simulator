@@ -98,6 +98,14 @@ it('keeps viewer reads available without an MFA prompt when editor access is una
   expect(fetcher.mock.calls.every(([url]) => !url.includes('/building-editor'))).toBe(true);
 });
 
+it.each([true, false])('renders the control workspace landmark appropriately when embedded=%s', embedded => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 503 })));
+  const view = render(<App embedded={embedded} showLegacyAccountNavigation={false} />);
+  expect(view.container.querySelectorAll('main')).toHaveLength(embedded ? 0 : 1);
+  if (embedded) expect(screen.getByRole('region', { name: 'Building Control' })).toBeTruthy();
+});
+
 it('opens a requested editor directly with a read-only load and no automatic reconciliation', async () => {
   window.history.replaceState({ example: true }, '', `/building-control/?buildingId=${buildingId}&editDesign=1&other=keep#section`);
   window.localStorage.clear();
@@ -141,6 +149,9 @@ it('opens a requested editor directly with a read-only load and no automatic rec
   expect(fetcher.mock.calls.some(([url, options]) =>
     url.endsWith('/building-editor/reconcile') && options?.method === 'POST')).toBe(false);
   expect(screen.queryByRole('button', { name: 'Floors & scenarios' })).toBeNull();
+  expect(document.querySelector('.transport-chip')).toBeNull();
+  expect(screen.queryByText('Choose a floor; select it again to reset the camera.')).toBeNull();
+  expect(screen.queryByText(/Building status details/)).toBeNull();
   fireEvent.change(inputByRole('spinbutton', 'Building width (m)'), { target: { value: '22' } });
   const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
   const exit = screen.getByRole('button', { name: 'Exit editor' });
@@ -155,6 +166,9 @@ it('opens a requested editor directly with a read-only load and no automatic rec
     expect(screen.getByRole('main').querySelector('.canvas-panel')).not.toBeNull();
     expect(screen.getByRole('img', { name: /Interactive 3D view of the building/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Floors & scenarios' })).toBeTruthy();
+    expect(screen.getByText('MQTT connected')).toBeTruthy();
+    expect(screen.getByText('Choose a floor; select it again to reset the camera.')).toBeTruthy();
+    expect(screen.getByText(/Building status details/)).toBeTruthy();
     expect(document.activeElement).toBe(siteHeading);
   });
   expect(window.location.search).toBe(`?buildingId=${buildingId}&other=keep`);
@@ -193,6 +207,9 @@ it('tracks editor entry and exit through same-path SPA navigation and popstate',
   await screen.findByRole('button', { name: 'Save and activate' });
   expect(screen.queryByRole('main')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Floors & scenarios' })).toBeNull();
+  expect(document.querySelector('.transport-chip')).toBeNull();
+  expect(document.querySelector('.header-details')).toBeNull();
+  expect(screen.queryByText(/Building status details/)).toBeNull();
   expect(window.location.search).toBe(`?buildingId=${buildingId}&editDesign=1`);
 
   expect(navigate(`/building-control/?buildingId=${buildingId}&editDesign=1&step=first`)).toBe(true);

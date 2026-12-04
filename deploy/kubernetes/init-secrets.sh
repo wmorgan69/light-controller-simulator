@@ -139,6 +139,7 @@ setting_map = {
     "AUTH0_MANAGEMENT_AUDIENCE": "Auth0__ManagementAudience",
     "AUTH0_DATABASE_CONNECTION": "Auth0__DatabaseConnection",
     "AUTH0_ADMIN_ROLE_ID": "Auth0__AdminRoleId",
+    "AUTH0_BUILDING_CREATOR_ROLE_ID": "Auth0__BuildingCreatorRoleId",
     "AUTH0_REVOCATION_CLIENT_ID": "Auth0__SessionRevocationClientId",
     "AUTH0_INSTRUMENTATION_CLIENT_ID": "Auth0__InstrumentationClientId",
     "AUTH0_BUILDING_INVITATION_CLIENT_ID": "Auth0__BuildingInvitationClientId",
@@ -150,7 +151,7 @@ secret_keys = (
     "AUTH0_INSTRUMENTATION_CLIENT_SECRET",
     "AUTH0_BUILDING_INVITATION_CLIENT_SECRET",
 )
-allowed = set(setting_map) | set(secret_keys) | {"BUILDING_LIMIT", "Map__TileUrl"}
+allowed = set(setting_map) | set(secret_keys) | {"BUILDING_LIMIT", "Map__TileUrl", "MAPTILER_API_KEY"}
 values = {}
 
 def fail(message):
@@ -242,6 +243,7 @@ try:
         ("Auth0__ManagementAudience", management_audience),
         ("Auth0__DatabaseConnection", values["AUTH0_DATABASE_CONNECTION"]),
         ("Auth0__AdminRoleId", values["AUTH0_ADMIN_ROLE_ID"]),
+        ("Auth0__BuildingCreatorRoleId", values["AUTH0_BUILDING_CREATOR_ROLE_ID"]),
         ("Auth0__SessionRevocationClientId", values["AUTH0_REVOCATION_CLIENT_ID"]),
         ("Auth0__InstrumentationClientId", values["AUTH0_INSTRUMENTATION_CLIENT_ID"]),
         ("Auth0__BuildingInvitationClientId", values["AUTH0_BUILDING_INVITATION_CLIENT_ID"]),
@@ -249,6 +251,8 @@ try:
         ("Telemetry__MaxBuildings", limit),
         ("Map__TileUrl", tile_url),
     ]
+    if values.get("MAPTILER_API_KEY"):
+        settings.append(("MAPTILER_API_KEY", values["MAPTILER_API_KEY"]))
     with open(settings_path, "w", encoding="utf-8", newline="\n") as file:
         for key, value in settings:
             file.write(f"{key}={value}\n")

@@ -4,6 +4,7 @@
 
 - [Scope and units](#scope-and-units)
 - [Implementation](#implementation)
+- [Current high-fidelity references](#current-high-fidelity-references)
 - [Color and meaning](#color-and-meaning)
 - [Typography](#typography)
 - [Layout and responsive dimensions](#layout-and-responsive-dimensions)
@@ -14,13 +15,25 @@
 
 ## Scope and units
 
-This is a reference for the current instrumentation UI, not a new token system or a specification of the illustrative mobile drawing. The authoritative values are in [base.css](../../../src/instrumentation/ui/frontend/base.css); telemetry and state semantics are described in the [instrumentation guide](../../technical/building-instrumentation.md#dashboard-information-hierarchy).
+This is a reference for the current instrumentation UI, not a new token system. The authoritative values are in [base.css](../../../src/instrumentation/ui/frontend/base.css) and [styles.css](../../../src/instrumentation/ui/frontend/styles.css); telemetry and state semantics are described in the [instrumentation guide](../../technical/building-instrumentation.md#dashboard-information-hierarchy).
 
 Dimensions below are CSS values. `rem` depends on the browser's root font size; for example, `1rem` is 16px only when the root font size is 16px. Percentages depend on the containing element.
 
 ## Implementation
 
 The dashboard is a React application written in strict TypeScript and uses Material UI for its theme and Paper surfaces. The [entry point](../../../src/instrumentation/ui/frontend/main.tsx) mounts [Dashboard.tsx](../../../src/instrumentation/ui/frontend/Dashboard.tsx). The current layout and responsive styles are split between the [base stylesheet](../../../src/instrumentation/ui/frontend/base.css) and [dashboard stylesheet](../../../src/instrumentation/ui/frontend/styles.css); the Vite bundle includes both. These CSS values describe the current screen rather than a new MUI design-token system.
+
+## Current high-fidelity references
+
+![Current desktop Instrumentation dashboard with four summaries, paused traffic analytics, building HTTP response time and poll reliability, controller rhythm lanes, lighting activity and recent events.](current-desktop.png)
+
+![Current narrow-mobile Instrumentation dashboard with two-column summaries, vertically stacked traffic analytics, locally scrolling charts, controller cards and recent events.](current-mobile.png)
+
+These are full-page browser captures of the current Instrumentation source at `1440 x 1000` and `390 x 844` viewports, taken on 3 December 2026. A freshly built Instrumentation bundle was served in the capture browser over isolated real API, PostgreSQL and MQTT services; no telemetry responses were mocked. Both captures show the same paused traffic window and a fictional test account: four online controllers, one current sensor fault, six lights on and one occupied room. Pause freezes the traffic panel, not the rest of the dashboard. The response times describe this local fixture, not production performance; a current fault does not guarantee a fault marker appears in the available event history.
+
+The [earlier mobile illustration](history/hidef-mobile-23-11-2026.svg) and [earlier desktop screenshot](history/hidef-web-22-11-2026.png) are historical, not current visual guidance. The [traffic monitor concept](traffic-monitor-hidef.png) remains an illustrative design direction, distinct from these implementation captures.
+
+Table filters follow the detail disclosures and affect only the uncollapsed observations table or its empty state, not the rhythm map.
 
 ## Color and meaning
 
@@ -63,13 +76,15 @@ Body text uses `"DM Sans", "Segoe UI", sans-serif`; headings use `Manrope, "Sego
 | At or below `760px` | Two summary columns; dashboard and controllers stack; events lose sticky positioning. |
 | At or below `420px` | Parent brand text is hidden; activity heading stacks; room information takes a full row so names and fixture markers can wrap. |
 
-The page has no fixed minimum width; its layout accommodates a `320px` viewport even when a vertical scrollbar reduces the available content width. The top bar is `66px` high, or `58px` at or below `760px`. The desktop dashboard gap is `1.25rem`; the mobile single-column gap is `1.1rem`.
+The page has no fixed minimum width; its layout accommodates a `320px` viewport even when a vertical scrollbar reduces the available content width. The standalone top bar is `66px` high; at or below `760px` it has automatic height and a `58px` minimum. Shared shell and building headers are separate and may wrap. The desktop dashboard gap is `1.25rem`; the mobile single-column gap is `1.1rem`.
+
+The full-width traffic panel precedes the activity/controller and recent-events grid. Its two metric cards stack into one column at or below `420px`. Its response-chart and reliability columns use `minmax(0, 3fr) minmax(15rem, 1fr)` above `760px`, then stack. The response graph has a `45rem` minimum width and the rhythm map a `47rem` minimum width inside their own labelled scroll regions; neither should widen the page.
 
 ## Layout diagram
 
-![Dimensioned instrumentation layouts: desktop uses four summary columns and a 330px events column, tablet uses a 290px events column, and mobile stacks the dashboard below a two-column summary.](layout-dimensions.svg)
+![Current dimensioned Instrumentation layouts with full-width traffic analytics before the lower dashboard grid, four desktop or two mobile summary columns, and chart-local horizontal scrolling.](layout-dimensions.svg)
 
-The diagram is schematic, not to scale. Dimensions are CSS values, not fixed screenshot measurements.
+The diagram and current [desktop](wireframe-web.svg) and [mobile](wireframe-mobile.svg) wireframes are schematic, not to scale. Dimensions are CSS values, not fixed screenshot measurements. Earlier [dimension diagram](history/layout-dimensions-23-11-2026.svg), [desktop wireframe](history/wireframe-web-23-11-2026.svg) and [mobile wireframe](history/wireframe-mobile-23-11-2026.svg) are preserved as history; they omit the current traffic panel.
 
 ## Components and spacing
 
@@ -86,12 +101,26 @@ The diagram is schematic, not to scale. Dimensions are CSS values, not fixed scr
 | Room row | Minimum height `38px` |
 | Fixture marker | `13px × 5px`, `3px` radius, `3px` gap |
 | Events list | Maximum height `740px`, or `400px` at or below `760px`; scrolls vertically |
+| Traffic tables | Minimum width `40rem` inside a labelled horizontal scroll region, preserving readable columns on narrow screens |
 
 ## Interaction and accessibility
 
+### Traffic monitor design reference
+
+![Illustrative traffic monitor with a building-level HTTP response-time chart, poll reliability summary, paired controller heartbeat and MQTT-message rhythm lanes, fault markers and observation details.](traffic-monitor-hidef.png)
+
+This high-fidelity concept uses illustrative data and is not a screenshot of the running interface. The live response-time chart measures one building-level snapshot request, not latency per controller. Example values and controller states in the concept are not authoritative.
+
+### Behavior
+
+- In single view, the building header presents Open Building Control as an underlined navigation link; it is hidden in split view.
 - Healthy, faulted, offline, and unknown controller states use labels as well as color. Empty-state panels have their own dashed border and text.
 - Before data arrives, the connection status says "Waiting for telemetry". A successful refresh with no controllers shows "Waiting for simulator telemetry" and a controller waiting message. If the instrumentation API cannot be loaded, the connection status displays "Instrumentation API unavailable" with a red dot, and the summary, activity, controllers, and events show textual unavailable messages.
 - Browser refresh batches time out after five seconds, including response-body reads, without overlapping polls. API errors and timeouts clear live values and announce automatic retries. If neither MQTT nor HTTP fallback is available, the connection status is unavailable rather than green/reporting; a notice identifies all cached values as last observed and controller pills use neutral last-observed labels.
+- The traffic monitor is a full-width panel beneath the summary cards. Two compact summary cards show observed poll reliability and median response time. Its 60-second analytics pair a building-level HTTP snapshot response-time graph with a circular poll-success summary and a rhythm map; response time is not measured separately per controller. The rhythm map displays observed HTTP polls as dots in a single building-level lane, and heartbeat and other-message dots in labelled paired controller lanes. The concept's regularly spaced dots are illustrative, not fabricated to fill quiet lanes. Guide lines do not imply continuous activity or status; statuses come from independently refreshed snapshots. Heartbeats indicate simulator publication, not an individual device ping. The 60-second window is not the polling interval. The median uses available response-time samples only; incomplete history is identified and an unknown rate is not shown as zero. Detailed chart explanations are available through a keyboard-accessible disclosure, while expandable tables provide individual response-time samples and one- and five-second counts. Missing traffic coverage is shaded, not shown as zero. The chart scrolls as snapshots arrive, and reduced-motion preferences disable transitions. Pause freezes the traffic, fault-history and controller-status views while the rest of the dashboard continues updating.
+- Failure icons indicate distinct fault IDs first seen in available controller-event history, not HTTP failures or necessarily new faults. Light-bulb icons mark observed changes from vacant to occupied between consecutive available room snapshots; first observations without a known prior state are not marked. Missing history can hide presence changes, and potentially truncated controller IDs are excluded from the comparison. Nearby observations of the same kind share an icon at the earliest time, with individual details in its label and the tables. Fault counts remain separate from HTTP errors. The panel shows the event-history request time using the browser clock and warns that the history may lag traffic. If event history is unavailable, the panel identifies that state instead of claiming no faults or presence changes.
+- Traffic is application telemetry, not a network packet capture. The panel distinguishes waiting, unavailable, live, and paused states and never invents byte rates. Filters and pause are keyboard-operable; transport status is labelled in text. The transport indicators stack on narrow screens while the table scrolls within its own labelled region.
+- On narrow screens the response-time graph and rhythm map scroll within their labelled regions with a horizontal-scroll hint; there is no page-level horizontal overflow. Traffic state changes are announced politely.
 - The dashboard separately shows HTTP polling availability and the configured, sanitized simulator origin when reported. Missing or null origins are labelled not reported, and an API failure marks the source and polling state unavailable. MQTT and HTTP polling can both contribute.
 - Fixture fault counts and strip IDs appear as visible text and in each fixture summary's accessible name, independently of controller fault records. The lighting legend uses `1rem` labels in `#536176` against white (contrast approximately 6.3:1).
 - Off-state lighting segments and legend dots use `#64748b`, distinguishing them from the pale track and white background; counts and labels also identify each state.
@@ -106,9 +135,13 @@ These are intrinsic asset canvas sizes, not viewport requirements or CSS breakpo
 
 | Reference | Width × height |
 |---|---|
-| [Desktop wireframe](wireframe-web.svg) | `1200 × 800` SVG units |
-| [Mobile wireframe](wireframe-mobile.svg) | `390 × 1450` SVG units |
-| [Desktop high fidelity](hidef-web.png) | `1380 × 1458` pixels |
-| [Mobile high fidelity](hidef-mobile.svg) | `390 × 1680` SVG units |
+| [Current desktop capture](current-desktop.png) | `1440 × 4021` pixels |
+| [Current mobile capture](current-mobile.png) | `390 × 6848` pixels |
+| [Desktop wireframe](wireframe-web.svg) | `1200 × 1440` SVG units |
+| [Mobile wireframe](wireframe-mobile.svg) | `390 × 2160` SVG units |
+| [Layout dimensions](layout-dimensions.svg) | `1200 × 1540` SVG units |
+| [Historical desktop screenshot](history/hidef-web-22-11-2026.png) | `1380 × 1458` pixels |
+| [Traffic monitor design reference](traffic-monitor-hidef.png) | `1024 × 1536` pixels |
+| [Historical mobile illustration](history/hidef-mobile-23-11-2026.svg) | `390 × 1680` SVG units |
 
-The mobile image is an illustrative, full-page rendering and may simplify content or differ visually from the running UI.
+The current captures are full-page images, so their pixel heights exceed their viewport heights. Historical illustrations and the traffic concept may simplify content or differ from the running UI.

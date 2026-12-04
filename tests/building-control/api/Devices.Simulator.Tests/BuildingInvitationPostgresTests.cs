@@ -5,6 +5,96 @@ using Npgsql;
 [Collection(ControlDatabaseCollection.Name)]
 public sealed class BuildingInvitationPostgresTests
 {
+    [Fact]
+    public void OwnerInvitationPagesCountOnlyPendingUnexpiredInvitationsInTheOwnedBuilding()
+    {
+        var (store, building, owner) = Setup();
+        foreach (var email in new[] { "first", "second", "third", "revoked", "expired", "accepted", "declined" })
+            Create(store, building, owner, $"{email}@example.com");
+        var invitations = store.ListForOwner(building, owner, 0, 100);
+        var revoked = Assert.Single(invitations, invitation => invitation.Email == "revoked@example.com");
+        Assert.Equal(BuildingInvitationChangeStatus.Changed, store.Revoke(building, revoked.Id, owner, Audit(owner)));
+        var expired = Assert.Single(invitations, invitation => invitation.Email == "expired@example.com");
+        using (var connection = new NpgsqlConnection(ControlTestDatabase.InitializationConnectionString))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                UPDATE control.building_invitation
+                SET expires_at = clock_timestamp() - interval '1 day' WHERE id = @id
+                """;
+            command.Parameters.AddWithValue("id", expired.Id);
+            command.ExecuteNonQuery();
+        }
+        foreach (var accept in new[] { true, false })
+        {
+            var email = accept ? "accepted@example.com" : "declined@example.com";
+            var invitation = Assert.Single(invitations, item => item.Email == email);
+            var invitee = Guid.NewGuid();
+            Assert.Equal(BuildingInvitationChangeStatus.Changed,
+                store.Respond(invitation.Id, invitee, email, true, accept, Audit(invitee)));
+        }
+        var otherOwner = Guid.NewGuid();
+        var otherBuilding = new BuildingCatalogStore(ControlTestDatabase.ConnectionString, 3)
+            .Create("Other invitations", null, null, otherOwner, Audit(otherOwner)).Creation!.Building.Id;
+        Create(store, otherBuilding, otherOwner, "other@example.com");
+
+        var all = store.ListForOwner(building, owner, 0, 100);
+        Assert.Equal(3, all.Count);
+        Assert.All(all, invitation => Assert.Contains(invitation.Email,
+            new[] { "first@example.com", "second@example.com", "third@example.com" }));
+        var first = store.ListForOwnerWithTotalCount(building, owner, 0, 2);
+        var last = store.ListForOwnerWithTotalCount(building, owner, 2, 2);
+        Assert.Equal(3L, first.TotalCount);
+        Assert.Equal(all.Take(2), first.Items);
+        Assert.Equal(3L, last.TotalCount);
+        Assert.Equal(all.Skip(2), last.Items);
+        var pastEnd = store.ListForOwnerWithTotalCount(building, owner, 3, 2);
+        Assert.Equal(3L, pastEnd.TotalCount);
+        Assert.Empty(pastEnd.Items);
+
+        foreach (var (requestedBuilding, requestedOwner) in new[]
+                 { (building, otherOwner), (otherBuilding, owner), (building, Guid.NewGuid()) })
+        {
+            var denied = store.ListForOwnerWithTotalCount(requestedBuilding, requestedOwner, 0, 100);
+            Assert.Equal(0L, denied.TotalCount);
+            Assert.Empty(denied.Items);
+        }
+    }
+
+    [Fact]
+    public void OwnerInvitationCountPagesReturnZeroForEmptyListsAndNonOwnerMembers()
+    {
+        var (store, building, owner) = Setup();
+        foreach (var offset in new[] { 0, 100 })
+        {
+            var empty = store.ListForOwnerWithTotalCount(building, owner, offset, 2);
+            Assert.Equal(0L, empty.TotalCount);
+            Assert.Empty(empty.Items);
+        }
+        Create(store, building, owner, "pending@example.com");
+        var member = Guid.NewGuid();
+        Assert.Equal(BuildingMembershipChangeStatus.Changed,
+            new BuildingMembershipStore(ControlTestDatabase.ConnectionString)
+                .SetRole(building, member, BuildingRole.Editor, Audit(owner)));
+        var denied = store.ListForOwnerWithTotalCount(building, member, 0, 100);
+        Assert.Equal(0L, denied.TotalCount);
+        Assert.Empty(denied.Items);
+    }
+
+    [Theory]
+    [InlineData(-1, 50)]
+    [InlineData(0, 0)]
+    [InlineData(0, 101)]
+    public void OwnerInvitationCountPagesPreserveBoundedPaginationValidation(int offset, int limit)
+    {
+        var store = new BuildingInvitationStore("unused");
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            store.ListForOwnerWithTotalCount(Guid.NewGuid(), Guid.NewGuid(), offset, limit));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            store.ListForOwner(Guid.NewGuid(), Guid.NewGuid(), offset, limit));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

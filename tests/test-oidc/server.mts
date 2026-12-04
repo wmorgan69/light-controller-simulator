@@ -43,7 +43,7 @@ const users = new Map<string, TestUser>([['auth0|ci-admin', {
   app_metadata: {},
   identities: [{ connection: 'Username-Password-Authentication' }]
 }]]);
-const roleUsers = new Set<string>();
+const roleUsers = new Map<string, Set<string>>();
 const adminPermissions = ['accounts:admin', 'buildings:create'];
 const codes = new Map<string, AuthorizationCode>();
 const refreshTokens = new Map<string, boolean>();
@@ -232,8 +232,14 @@ const server = createServer(async (request, response) => {
       scope: 'openid profile email offline_access'
     });
   }
+  if (request.method === 'GET' &&
+      url.pathname === '/api/v2/roles/rol-ci-building-creator/permissions')
+    return json(response, 200, [{
+      resource_server_identifier: 'https://devices-api.test',
+      permission_name: 'buildings:create'
+    }]);
   if (request.method === 'GET' && url.pathname === '/api/v2/roles/rol-ci-admin/users')
-    return json(response, 200, [...roleUsers].map(userId => ({ user_id: userId })));
+    return json(response, 200, [...(roleUsers.get('rol-ci-admin') ?? [])].map(user_id => ({ user_id })));
   if (request.method === 'GET' && url.pathname.startsWith('/api/v2/users-by-email')) {
     const email = url.searchParams.get('email')?.toLowerCase();
     return json(response, 200, [...users.values()].filter(user => user.email.toLowerCase() === email));
@@ -277,7 +283,14 @@ const server = createServer(async (request, response) => {
   if (request.method === 'POST' && url.pathname.startsWith('/api/v2/users/') && url.pathname.endsWith('/roles')) {
     const userId = decodeURIComponent(url.pathname.slice('/api/v2/users/'.length, -'/roles'.length));
     if (!users.has(userId)) return json(response, 404, { error: 'not_found' });
-    roleUsers.add(userId);
+    const assignment: { roles: string[] } = JSON.parse(await body(request));
+    if (!Array.isArray(assignment.roles) || assignment.roles.length === 0)
+      return json(response, 400, { error: 'invalid_roles' });
+    for (const roleId of assignment.roles) {
+      const members = roleUsers.get(roleId) ?? new Set<string>();
+      members.add(userId);
+      roleUsers.set(roleId, members);
+    }
     response.writeHead(204);
     return response.end();
   }

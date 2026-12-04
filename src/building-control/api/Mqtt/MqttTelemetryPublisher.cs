@@ -16,6 +16,7 @@ public sealed class MqttTelemetryPublisher : IHostedService
     private readonly Guid legacyBuildingId;
     private readonly MqttCredentials? credentials;
     private readonly BuildingTelemetryRepublisher buildingRepublisher = new();
+    private readonly HeartbeatScheduler heartbeatScheduler = new();
     private IMqttClient? client;
     private Channel<(Guid BuildingId, ControllerState State)>? outbound;
     private CancellationTokenSource? publisherCts;
@@ -151,6 +152,12 @@ public sealed class MqttTelemetryPublisher : IHostedService
                             await PublishRetainedAsync(update.BuildingId, update.State);
                         }
                     }
+                    await heartbeatScheduler.PublishDueAsync(DateTimeOffset.UtcNow, async () =>
+                    {
+                        foreach (var runtime in RuntimeTargets())
+                            foreach (var controller in runtime.Simulator.GetControllers())
+                                await PublishTelemetryAsync(runtime.BuildingId, controller, heartbeat: true);
+                    });
                     if (DateTime.UtcNow.Ticks >= Interlocked.Read(ref nextCleanupTicks))
                     {
                         Interlocked.Exchange(ref nextCleanupTicks, DateTime.UtcNow.AddSeconds(5).Ticks);
@@ -250,6 +257,10 @@ public sealed class MqttTelemetryPublisher : IHostedService
 
     private async Task<bool> PublishRetainedAsync(Guid buildingId, ControllerState state,
         bool requireCurrent = true, bool requireAcknowledgement = false)
+        => await PublishTelemetryAsync(buildingId, state, heartbeat: false, requireCurrent, requireAcknowledgement);
+
+    private async Task<bool> PublishTelemetryAsync(Guid buildingId, ControllerState state, bool heartbeat,
+        bool requireCurrent = true, bool requireAcknowledgement = false)
     {
         var mqttClient = client;
         if (mqttClient is null || !mqttClient.IsConnected) return false;
@@ -257,19 +268,7 @@ public sealed class MqttTelemetryPublisher : IHostedService
         if (requireCurrent && simulator.GetController(state.Id)?.Revision != state.Revision) return false;
         try
         {
-            var telemetry = new DeviceTelemetry(Guid.NewGuid().ToString("N"), state.Id,
-                state.Faults.Count == 0 ? "state.changed" : "fault.changed", DateTimeOffset.UtcNow, state);
-            var json = JsonSerializer.Serialize(telemetry, new JsonSerializerOptions(JsonSerializerDefaults.Web)
-            {
-                Converters = { new JsonStringEnumConverter() }
-            });
-            var builder = new MqttApplicationMessageBuilder()
-                .WithTopic($"buildings/{buildingId:D}/controllers/{state.Id}/telemetry")
-                .WithPayload(Encoding.UTF8.GetBytes(json))
-                .WithRetainFlag();
-            if (requireAcknowledgement)
-                builder.WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce);
-            var message = builder.Build();
+            var message = CreateTelemetryMessage(buildingId, state, heartbeat, requireAcknowledgement);
             var result = await mqttClient.PublishAsync(message);
             if (!result.IsSuccess) return false;
             lock (statusGate)
@@ -277,6 +276,7 @@ public sealed class MqttTelemetryPublisher : IHostedService
                 mqttConnected = true;
                 lastMqttConnectedAt = DateTimeOffset.UtcNow;
             }
+
             return true;
         }
         catch (Exception exception)
@@ -285,6 +285,25 @@ public sealed class MqttTelemetryPublisher : IHostedService
             logger.LogDebug(exception, "MQTT publish failed; will retry on reconnect");
             return false;
         }
+    }
+
+    private static MqttApplicationMessage CreateTelemetryMessage(Guid buildingId, ControllerState state,
+        bool heartbeat, bool requireAcknowledgement)
+    {
+        var telemetry = new DeviceTelemetry(Guid.NewGuid().ToString("N"), state.Id,
+            heartbeat ? "heartbeat" : state.Faults.Count == 0 ? "state.changed" : "fault.changed",
+            DateTimeOffset.UtcNow, state);
+        var json = JsonSerializer.Serialize(telemetry, new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            Converters = { new JsonStringEnumConverter() }
+        });
+        var builder = new MqttApplicationMessageBuilder()
+            .WithTopic($"buildings/{buildingId:D}/controllers/{state.Id}/telemetry")
+            .WithPayload(Encoding.UTF8.GetBytes(json));
+        if (!heartbeat) builder.WithRetainFlag();
+        if (requireAcknowledgement)
+            builder.WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce);
+        return builder.Build();
     }
 
     private async Task ProcessCleanupAsync(CancellationToken cancellationToken)

@@ -45,8 +45,8 @@ devices/
 
 ## Building model
 
-- The initial design has four floors, with one logical controller assigned to each floor. The local editor can save 1–10 floors.
-- Floor 1 has Open Workspace, Reception Office and Support Office; Floor 2 has Boardroom and Meeting Office; Floor 3 has Collaboration Space, Project Office and Focus Office; Floor 4 has The Forum.
+- New buildings have one empty floor with a controller; the local editor can save 1–10 floors.
+- In the optional four-floor template, Floor 1 has Open Workspace, Reception Office and Support Office; Floor 2 has Boardroom and Meeting Office; Floor 3 has Collaboration Space, Project Office and Focus Office; Floor 4 has The Forum.
 - Main rooms have 6 strips on Floors 1 and 3, 8 on Floor 2, and 12 on Floor 4, arranged in two rows; each office has one strip.
 - Each room has one presence sensor.
 - The simulator UI defaults to Floor 3 and its Collaboration Space in the baseline design.

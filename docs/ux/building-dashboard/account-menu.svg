@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="360" height="236" viewBox="0 0 360 236" role="img" aria-labelledby="title desc">
-  <title id="title">Account menu with central people and access management</title>
-  <desc id="desc">Illustrative expanded account menu showing a fictional account, People and access, and Sign out. Global user administration and building ownership remain separately authorized inside the management area.</desc>
+  <title id="title">Account menu with central users and access management</title>
+  <desc id="desc">Illustrative expanded account menu showing a fictional account, Users &amp; access, and Sign out. Global user administration and building ownership remain separately authorized inside the management area.</desc>
   <defs><filter id="shadow" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#273b50" flood-opacity=".12"/></filter></defs>
   <rect width="360" height="236" rx="12" fill="#f3f6fa"/>
   <g font-family="Segoe UI, sans-serif">
@@ -12,7 +12,7 @@
     <path d="M52 82h256" stroke="#e3eaf1"/>
     <circle cx="65" cy="111" r="6" fill="none" stroke="#40586f" stroke-width="1.7"/>
     <path d="M55 126c1-6 5-9 10-9s9 3 10 9" fill="none" stroke="#40586f" stroke-width="1.7" stroke-linecap="round"/>
-    <text x="92" y="121" fill="#17243a" font-size="15" font-weight="600">People and access</text>
+    <text x="92" y="121" fill="#17243a" font-size="15" font-weight="600">Users &amp; access</text>
     <path d="M52 145h256" stroke="#e3eaf1"/>
     <path d="M61 165h-5v12h5m5-12h5v12h-5m-6-6h13m-4-4 4 4-4 4" fill="none" stroke="#40586f" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
     <text x="92" y="176" fill="#17243a" font-size="15" font-weight="600">Sign out</text>

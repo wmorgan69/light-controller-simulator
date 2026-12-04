@@ -1,11 +1,17 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import DomainOutlinedIcon from '@mui/icons-material/DomainOutlined';
 import LightbulbOutlinedIcon from '@mui/icons-material/LightbulbOutlined';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import SaveOutlinedIcon from '@mui/icons-material/SaveOutlined';
+import AddLocationAltOutlinedIcon from '@mui/icons-material/AddLocationAltOutlined';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
+import MapOutlinedIcon from '@mui/icons-material/MapOutlined';
+import ViewListOutlinedIcon from '@mui/icons-material/ViewListOutlined';
+import CloseIcon from '@mui/icons-material/Close';
+import PrivacyTipOutlinedIcon from '@mui/icons-material/PrivacyTipOutlined';
+import RefreshIcon from '@mui/icons-material/Refresh';
 import type { Account } from '../../../shared/frontend/account.js';
 import { boundedRequest, useAccountActive } from '../../../shared/frontend/account.js';
 import { MfaVerification, useMfaPopup } from '../../../shared/frontend/mfa-popup.js';
@@ -13,11 +19,12 @@ import {
   clearBuildingSelection, isBuildingId, setBuildingSelection, subscribeToBuildingSelectionChanges, withBuildingSelection
 } from '../../../shared/frontend/building-selection.js';
 import { text } from '../../../shared/frontend/localization.en.js';
-import { hasPendingNavigation, useNavigationGuard } from '../../../shared/frontend/navigation.js';
+import { hasPendingNavigation, navigate, useNavigationGuard } from '../../../shared/frontend/navigation.js';
 import { BuildingInvitations } from './building-invitations.js';
 import { PendingSelfLeaves } from './pending-self-leaves.js';
-import { BuildingMap, hasMapLocation } from './building-map.js';
-import type { MapBuilding } from './building-map.js';
+import { BuildingMap, hasMapLocation, parseTileConfig } from './building-map.js';
+import type { MapBuilding, MapLocation, TileConfig } from './building-map.js';
+import { useBuildingStatuses } from './building-status.js';
 import { dashboardText as dashboard } from './dashboard-text.en.js';
 import { isRole, roleLabels } from './building-roles.js';
 import {
@@ -31,6 +38,25 @@ type DetailsDraft = { name: string; latitude: string; longitude: string };
 type EditEligibility = 'checking' | 'allowed' | 'access' | 'failed';
 type LocationValidation = { ok: true; location: Location } |
   { ok: false; message: string };
+
+const mapChoiceKey = 'devices.map-choice.v1';
+type MapChoice = { kind: 'list' } | { kind: 'map'; origin: string };
+
+function readMapChoice(): { choice: MapChoice | null; failed: boolean } {
+  try {
+    const raw = window.localStorage.getItem(mapChoiceKey);
+    if (!raw) return { choice: null, failed: false };
+    const value: unknown = JSON.parse(raw);
+    if (value && typeof value === 'object' && 'kind' in value) {
+      if (value.kind === 'list') return { choice: { kind: 'list' }, failed: false };
+      if (value.kind === 'map' && 'origin' in value && typeof value.origin === 'string')
+        return { choice: { kind: 'map', origin: value.origin }, failed: false };
+    }
+    return { choice: null, failed: false };
+  } catch {
+    return { choice: null, failed: true };
+  }
+}
 
 function isBuilding(value: unknown): value is Building {
   if (!value || typeof value !== 'object') return false;
@@ -107,6 +133,117 @@ async function authorizePendingDetails(
 
 export function Dashboard({ account }: { account: Account }): React.JSX.Element {
   const accountActive = useAccountActive();
+  const [storedChoice] = useState(readMapChoice);
+  const [mapChoice, setMapChoice] = useState<MapChoice | null>(storedChoice.choice);
+  const [mapChoiceStorageFailed, setMapChoiceStorageFailed] = useState(storedChoice.failed);
+  const [mapConfig, setMapConfig] = useState<{ kind: 'loading' | 'error' } | { kind: 'ready'; value: TileConfig }>({ kind: 'loading' });
+  const [mapConfigAttempt, setMapConfigAttempt] = useState(0);
+  const [mapPrivacyOpen, setMapPrivacyOpen] = useState(false);
+  const [mapRequestsMayBeQueued, setMapRequestsMayBeQueued] = useState(false);
+  const privacyHeadingRef = useRef<HTMLHeadingElement>(null);
+  const choiceHeadingRef = useRef<HTMLHeadingElement>(null);
+  const choiceLoadingRef = useRef<HTMLParagraphElement>(null);
+  const privacyTriggerRef = useRef<HTMLElement | null>(null);
+  const dashboardTitleRef = useRef<HTMLHeadingElement>(null);
+  const focusDashboard = useRef(false);
+  const showMapChoice = mapChoice === null || mapChoice.kind === 'map' &&
+    (mapConfig.kind !== 'ready' || mapChoice.origin !== mapConfig.value.origin);
+  const validatingMapChoice = mapChoice?.kind === 'map' && mapConfig.kind === 'loading';
+  const mapEnabled = !showMapChoice && mapChoice?.kind === 'map';
+  useEffect(() => {
+    const controller = new AbortController();
+    let current = true;
+    setMapConfig({ kind: 'loading' });
+    void boundedRequest('/map/config', { cache: 'no-store', credentials: 'same-origin', signal: controller.signal },
+      async response => {
+        if (!response.ok) throw new Error('Map configuration request failed');
+        return parseTileConfig(await response.json() as unknown);
+      }).then(value => {
+      if (current) setMapConfig({ kind: 'ready', value });
+    }).catch(() => {
+      if (current) setMapConfig({ kind: 'error' });
+    });
+    return () => { current = false; controller.abort(); };
+  }, [mapConfigAttempt]);
+  useEffect(() => {
+    if (mapPrivacyOpen) privacyHeadingRef.current?.focus();
+  }, [mapPrivacyOpen]);
+  useEffect(() => {
+    if (validatingMapChoice) {
+      focusDashboard.current = true;
+      choiceLoadingRef.current?.focus();
+    } else if (showMapChoice) choiceHeadingRef.current?.focus();
+  }, [showMapChoice, validatingMapChoice]);
+  useEffect(() => {
+    if (!showMapChoice && focusDashboard.current) {
+      focusDashboard.current = false;
+      dashboardTitleRef.current?.focus();
+    }
+  }, [showMapChoice]);
+  useEffect(() => {
+    const synchronizeRevocation = (event: StorageEvent): void => {
+      if (event.key !== mapChoiceKey && event.key !== null) return;
+      if (mapChoice?.kind !== 'map') return;
+      try { if (event.storageArea !== window.localStorage) return; }
+      catch {
+        setMapChoiceStorageFailed(true);
+        setMapChoice({ kind: 'list' });
+        if (mapEnabled) setMapRequestsMayBeQueued(true);
+        return;
+      }
+      const saved = readMapChoice();
+      if (saved.failed) setMapChoiceStorageFailed(true);
+      if (saved.choice?.kind === 'map' && saved.choice.origin === mapChoice.origin) return;
+      if (mapEnabled) setMapRequestsMayBeQueued(true);
+      setMapChoice({ kind: 'list' });
+    };
+    window.addEventListener('storage', synchronizeRevocation);
+    return () => window.removeEventListener('storage', synchronizeRevocation);
+  }, [mapChoice, mapEnabled]);
+  const chooseMap = (kind: 'map' | 'list'): void => {
+    let next: MapChoice;
+    if (kind === 'list') next = { kind: 'list' };
+    else {
+      if (mapConfig.kind !== 'ready') return;
+      next = { kind: 'map', origin: mapConfig.value.origin };
+    }
+    if (kind === 'list') {
+      if (mapEnabled) setMapRequestsMayBeQueued(true);
+      try { window.localStorage.removeItem(mapChoiceKey); } catch { /* The write below may still succeed. */ }
+    } else setMapRequestsMayBeQueued(false);
+    let savedSuccessfully = false;
+    try {
+      const saved = JSON.stringify(next);
+      window.localStorage.setItem(mapChoiceKey, saved);
+      if (window.localStorage.getItem(mapChoiceKey) !== saved) throw new Error('Map choice not saved');
+      setMapChoiceStorageFailed(false);
+      savedSuccessfully = true;
+    } catch {
+      setMapChoiceStorageFailed(true);
+    }
+    if (showMapChoice) focusDashboard.current = true;
+    setMapChoice(next);
+    if (mapPrivacyOpen) {
+      setMapPrivacyOpen(false);
+      requestAnimationFrame(restoreMapPrivacyFocus);
+    } else if (!showMapChoice && mapChoiceStorageFailed && savedSuccessfully)
+      requestAnimationFrame(() => dashboardTitleRef.current?.focus());
+  };
+  const openMapPrivacy = (trigger: HTMLElement): void => {
+    privacyTriggerRef.current = trigger;
+    setMapPrivacyOpen(true);
+  };
+  const restoreMapPrivacyFocus = (): void => {
+    const usable = (element: HTMLElement): boolean => !element.closest('[hidden], [inert]');
+    const trigger = privacyTriggerRef.current?.isConnected && usable(privacyTriggerRef.current)
+      ? privacyTriggerRef.current : Array.from(dashboardRootRef.current
+        ?.querySelectorAll<HTMLElement>('[data-map-privacy-trigger]') ?? []).find(usable);
+    (trigger ?? dashboardTitleRef.current)?.focus();
+  };
+  const closeMapPrivacy = (): void => {
+    setMapPrivacyOpen(false);
+    requestAnimationFrame(restoreMapPrivacyFocus);
+  };
   const [buildings, setBuildings] = useState<Building[] | null>(null);
   const buildingsRef = useRef<Building[] | null>(null);
   const selectionInitialized = useRef(false);
@@ -116,6 +253,10 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
   const dashboardRootRef = useRef<HTMLElement>(null);
   const [buildingError, setBuildingError] = useState(false);
   const [buildingsVerified, setBuildingsVerified] = useState(false);
+  const buildingIds = useMemo(() => buildings?.map(building => building.id) ?? [], [buildings]);
+  const buildingStatuses = useBuildingStatuses(
+    buildingIds, accountActive && buildingsVerified && !buildingError
+  );
   const [selectionUnavailable, setSelectionUnavailable] = useState(false);
   const [selectionMessage, setSelectionMessage] = useState('');
   const [newBuildingName, setNewBuildingName] = useState('');
@@ -124,6 +265,7 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
   const [createFormOpen, setCreateFormOpen] = useState(false);
   const [createError, setCreateError] = useState('');
   const [createMessage, setCreateMessage] = useState('');
+  const [createdEditorBuildingId, setCreatedEditorBuildingId] = useState<string | null>(null);
   const [detailsMessage, setDetailsMessage] = useState('');
   const [createValidationError, setCreateValidationError] = useState('');
   const [creationUncertain, setCreationUncertain] = useState(false);
@@ -132,10 +274,15 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
   creatingRef.current = creating;
   const createButtonRef = useRef<HTMLButtonElement>(null);
   const createNameRef = useRef<HTMLInputElement>(null);
+  const locationPickButtonRef = useRef<HTMLButtonElement>(null);
+  const editLatitudeRef = useRef<HTMLInputElement>(null);
+  const focusLatitudeAfterPickerExit = useRef(false);
   const restoreCreateFocus = useRef(false);
   const [retry, setRetry] = useState(0);
-  const [createdBuildingSelection, setCreatedBuildingSelection] = useState<string | null>(null);
+  const [createdBuildingSelection, setCreatedBuildingSelection] = useState<{ id: string; accountId: string } | null>(null);
   const [editingBuildingId, setEditingBuildingId] = useState<string | null>(null);
+  const [mapReady, setMapReady] = useState(false);
+  const [locationPicking, setLocationPicking] = useState(false);
   const mfa = useMfaPopup(`${account.userId}:${selectedId}`, accountActive);
   const editingBuildingIdRef = useRef<string | null>(null);
   editingBuildingIdRef.current = editingBuildingId;
@@ -185,6 +332,17 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
   const detailsScope = useRef<{ accountId: string; active: boolean; controller: AbortController } | null>(null);
   const currentIdentity = useRef({ accountId: account.userId, active: accountActive });
   currentIdentity.current = { accountId: account.userId, active: accountActive };
+  const editLocationPreview = useMemo((): MapLocation | null => {
+    if (editingBuildingId !== selectedId || !editBaseline ||
+        editLatitude === editBaseline.latitude && editLongitude === editBaseline.longitude) return null;
+    const location = validateLocation(editLatitude, editLongitude);
+    return location.ok && location.location.latitude !== null && location.location.longitude !== null
+      ? { latitude: location.location.latitude, longitude: location.location.longitude }
+      : null;
+  }, [editBaseline, editLatitude, editLongitude, editingBuildingId, selectedId]);
+  const mapLocationPicking = locationPicking && moreOpen && editingBuildingId === selectedId &&
+    (editEligibility === 'allowed' || editEligibility === 'checking') &&
+    accountActive && buildingsVerified && !buildingError && !savingDetails && !checkingDetails;
   const [uncertainDetails, setUncertainDetails] = useState<Map<string, {
     kind: 'uncertain' | 'conflict'; revision: string;
   }>>(() => new Map());
@@ -219,6 +377,43 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
       status.focus();
     }
   }, []);
+
+  const handleMapReadyChange = useCallback((ready: boolean, loading = false): void => {
+    setMapReady(ready);
+    if (!ready && !loading) setLocationPicking(false);
+  }, []);
+
+  const handleMapLocationPick = useCallback((location: MapLocation): void => {
+    if (savingDetails || checkingDetails) return;
+    focusLatitudeAfterPickerExit.current = true;
+    setEditLatitude(String(Number(location.latitude.toFixed(6))));
+    setEditLongitude(String(Number(location.longitude.toFixed(6))));
+    setEditValidationMessage('');
+    setEditError(current => current === 'validation' ? '' : current);
+    setLocationPicking(false);
+  }, [checkingDetails, savingDetails]);
+
+  const cancelLocationPick = useCallback((): void => {
+    setLocationPicking(false);
+    locationPickButtonRef.current?.focus();
+  }, []);
+
+  const enterManualCoordinateEntry = useCallback((): void => {
+    focusLatitudeAfterPickerExit.current = true;
+    setLocationPicking(false);
+  }, []);
+
+  useEffect(() => {
+    if (!moreOpen || editingBuildingId === null || editingBuildingId !== selectedId)
+      setLocationPicking(false);
+  }, [editingBuildingId, moreOpen, selectedId]);
+
+  useEffect(() => {
+    if (!locationPicking && focusLatitudeAfterPickerExit.current) {
+      focusLatitudeAfterPickerExit.current = false;
+      editLatitudeRef.current?.focus();
+    }
+  }, [editLatitude, locationPicking]);
 
   const authorizeDisplayedDetails = useCallback(async (
     store: PendingBuildingDetailsStore, items: readonly Building[], current: () => boolean
@@ -529,14 +724,14 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
 
   useLayoutEffect(() => {
     if (creating || createdBuildingSelection === null) return;
-    const buildingId = createdBuildingSelection;
+    const { id: buildingId, accountId } = createdBuildingSelection;
     setCreatedBuildingSelection(null);
-    const transition = setBuildingSelection(buildingId);
-    if (transition === false) return;
-    setSelectionUnavailable(false);
-    setSelectedId(buildingId);
-    setMoreOpen(false);
-  }, [createdBuildingSelection, creating]);
+    if (!accountActive || !currentIdentity.current.active || currentIdentity.current.accountId !== accountId) return;
+    if (!navigate(withBuildingSelection('/building-control/?editDesign=1&returnTo=dashboard', buildingId))) {
+      setCreateMessage(dashboard.addBuildingCreatedNavigationBlocked);
+      setCreatedEditorBuildingId(buildingId);
+    }
+  }, [accountActive, createdBuildingSelection, creating]);
 
   const closeCreateForm = (): void => {
     restoreCreateFocus.current = true;
@@ -552,6 +747,7 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
       window.alert(text.navigationPending);
       return;
     }
+    setLocationPicking(false);
     setMoreOpen(false);
     moreButtonRef.current?.focus();
   };
@@ -573,6 +769,7 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
     setCreating(true);
     setCreateError('');
     setCreateMessage('');
+    setCreatedEditorBuildingId(null);
     setCreateValidationError('');
     try {
       const { response, body } = await boundedRequest('/api/building-control/buildings', {
@@ -629,7 +826,7 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
         }
       }
       setRetry(value => value + 1);
-      setCreatedBuildingSelection(created.id);
+      setCreatedBuildingSelection({ id: created.id, accountId: createScope.accountId });
       setNewBuildingName('');
       setNewLatitude('');
       setNewLongitude('');
@@ -656,6 +853,7 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
     setEditName(baseline.name);
     setEditLatitude(baseline.latitude);
     setEditLongitude(baseline.longitude);
+    setLocationPicking(false);
     setEditRevision(building.detailsRevision);
     setEditError('');
     setEditValidationMessage('');
@@ -667,6 +865,7 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
 
   const saveDetails = async (event: FormEvent<HTMLFormElement>, building: Building): Promise<void> => {
     event.preventDefault();
+    setLocationPicking(false);
     const scope = detailsScope.current;
     const store = pendingStore.current;
     const current = (): boolean => !!scope?.active && currentIdentity.current.active &&
@@ -809,6 +1008,7 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
       (editingBuildingIdRef.current === null && selectedIdRef.current === building.id);
     if (checkingDetails || savingDetails || !current() || !store || !scope ||
         (!pending && !detailsStorageError)) return;
+    setLocationPicking(false);
     setCheckingDetails(true);
     setRecoveringDetailsMfa(false);
     setDetailsMfaPrompt(false);
@@ -989,7 +1189,7 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
         <a className="building-action-icon" href={controlHref}><DomainOutlinedIcon aria-hidden="true" focusable="false" />{text.control}</a>
         <a className="building-action-icon" href={withBuildingSelection('/instrumentation/', building.id)}><LightbulbOutlinedIcon aria-hidden="true" focusable="false" />{text.instrumentation}</a>
         {canEdit && <a className="building-design-link building-action-icon"
-          href={withBuildingSelection('/building-control/?editDesign=1', building.id)}><EditOutlinedIcon aria-hidden="true" focusable="false" />{dashboard.editDesign}</a>}
+          href={withBuildingSelection('/building-control/?editDesign=1&returnTo=dashboard', building.id)}><EditOutlinedIcon aria-hidden="true" focusable="false" />{dashboard.editDesign}</a>}
       </div>
       {!editing && pending && <div role="alert">
         <p>{pending.kind === 'conflict' ? dashboard.detailsConflictOutsideForm : dashboard.detailsPendingOutsideForm}</p>
@@ -1057,7 +1257,13 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
         <fieldset className="building-location-fields" aria-describedby="edit-location-hint">
           <legend>{dashboard.addBuildingCoordinates}</legend>
           <p id="edit-location-hint">{dashboard.locationHint}</p>
-          <label>{dashboard.latitude}<input type="number" min="-90" max="90" step="any" value={editLatitude}
+          <button ref={locationPickButtonRef} className="building-location-pick-button" type="button"
+            aria-pressed={mapLocationPicking} disabled={savingDetails || checkingDetails || !mapReady}
+            onClick={() => setLocationPicking(true)}>
+            <AddLocationAltOutlinedIcon aria-hidden="true" focusable="false" />{dashboard.chooseOnMap}
+          </button>
+          {!mapReady && <p>{dashboard.mapPickUnavailable}</p>}
+          <label>{dashboard.latitude}<input ref={editLatitudeRef} type="number" min="-90" max="90" step="any" value={editLatitude}
             aria-describedby={editError === 'validation' && editValidationMessage !== dashboard.nameRequired ? 'edit-location-hint edit-validation-error' : 'edit-location-hint'}
             disabled={savingDetails || checkingDetails} onChange={event => setEditLatitude(event.target.value)} /></label>
           <label>{dashboard.longitude}<input type="number" min="-180" max="180" step="any" value={editLongitude}
@@ -1097,11 +1303,50 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
     </>;
   };
 
+  const privacyDisclosure = <>
+    <p>{dashboard.mapChoiceSharing} {mapConfig.kind === 'ready' &&
+      <>{dashboard.providerHost} {mapConfig.value.provider === 'maptiler' && <>{dashboard.mapTiler} </>}
+        <code>{mapConfig.value.hostname}</code>.</>}</p>
+    <details>
+      <summary>{dashboard.mapPrivacyDetails}</summary>
+      <p>{dashboard.mapChoiceDetails}</p>
+      {mapConfig.kind === 'ready' && (mapConfig.value.provider === 'maptiler'
+        ? <><p>{dashboard.mapTilerPrivacyDetails}</p>
+          <p><a href="https://www.maptiler.com/privacy-policy/" target="_blank" rel="noopener noreferrer">
+            {dashboard.mapTilerPrivacy}</a></p></>
+        : mapConfig.value.hostname === 'tile.openstreetmap.org'
+        ? <p><a href="https://osmfoundation.org/wiki/Privacy_Policy" target="_blank" rel="noopener noreferrer">{dashboard.osmPrivacy}</a></p>
+        : <p>{dashboard.reviewProviderPrivacy} <a href={mapConfig.value.origin} target="_blank" rel="noopener noreferrer">{dashboard.providerWebsite}</a></p>)}
+    </details>
+    {mapConfig.kind === 'loading' && <p role="status">{dashboard.mapChoiceConfigLoading}</p>}
+    {mapConfig.kind === 'error' && <div role="alert"><p>{dashboard.mapChoiceConfigFailed}</p>
+      <button type="button" className="building-action-icon" onClick={() => setMapConfigAttempt(value => value + 1)}>
+        <RefreshIcon aria-hidden="true" focusable="false" />{dashboard.retryMapSettings}</button></div>}
+  </>;
+  if (validatingMapChoice) return <main className="shell-main">
+    <p ref={choiceLoadingRef} role="status" tabIndex={-1}>{dashboard.mapChoiceConfigLoading}</p>
+  </main>;
+  if (showMapChoice) return <main className="shell-main">
+    <section className="map-choice" aria-labelledby="map-choice-title">
+      <h1 id="map-choice-title" ref={choiceHeadingRef} tabIndex={-1}>{dashboard.mapChoiceTitle}</h1>
+      <p>{dashboard.mapChoiceIntro}</p>
+      <div className="map-choice-provider"><strong>{dashboard.mapBeforeLoad}</strong>{privacyDisclosure}</div>
+        {mapChoiceStorageFailed && <p role="alert">{dashboard.mapChoiceStorageReadFailed}</p>}
+      <div className="map-choice-actions">
+        <button type="button" disabled={mapConfig.kind !== 'ready'} onClick={() => chooseMap('map')}>
+          <MapOutlinedIcon aria-hidden="true" focusable="false" />{dashboard.mapChoiceLoad}</button>
+        <button type="button" onClick={() => chooseMap('list')}>
+          <ViewListOutlinedIcon aria-hidden="true" focusable="false" />{dashboard.mapChoiceList}</button>
+      </div>
+      {!mapChoiceStorageFailed && <p>{dashboard.mapChoiceRemember}</p>}
+    </section>
+  </main>;
+
   return <main ref={dashboardRootRef} className="shell-main dashboard-page">
     <header className="dashboard-intro">
       <div>
         <p className="dashboard-eyebrow">{dashboard.workspaceEyebrow}</p>
-        <h1>{dashboard.pageTitle}</h1>
+        <h1 ref={dashboardTitleRef} tabIndex={-1}>{dashboard.pageTitle}</h1>
         <p>{dashboard.intro}</p>
       </div>
       {canCreate && <button ref={createButtonRef} className="dashboard-add-button" type="button"
@@ -1111,6 +1356,27 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
         <span aria-hidden="true">+</span>{text.addBuilding}
       </button>}
     </header>
+    {mapPrivacyOpen && <section id="map-privacy-panel" className="map-choice" aria-labelledby="map-privacy-title" onKeyDown={event => {
+      if (event.key === 'Escape') closeMapPrivacy();
+    }}>
+      <h2 id="map-privacy-title" ref={privacyHeadingRef} tabIndex={-1}>{dashboard.mapPrivacyButton}</h2>
+      <p>{mapEnabled ? dashboard.mapChoiceOn : dashboard.mapChoiceOff}</p>
+      {privacyDisclosure}
+      {(mapEnabled || mapRequestsMayBeQueued) && <p>{dashboard.mapQueuedRequests}</p>}
+      <div className="map-choice-actions">
+        <button type="button" disabled={!mapEnabled && mapConfig.kind !== 'ready'}
+          onClick={() => chooseMap(mapEnabled ? 'list' : 'map')}>
+          {mapEnabled ? <ViewListOutlinedIcon aria-hidden="true" focusable="false" /> : <MapOutlinedIcon aria-hidden="true" focusable="false" />}
+          {mapEnabled ? dashboard.mapChoiceTurnOff : dashboard.mapChoiceLoad}</button>
+        <button type="button" onClick={closeMapPrivacy}><CloseIcon aria-hidden="true" focusable="false" />{dashboard.cancel}</button>
+      </div>
+    </section>}
+    {mapChoiceStorageFailed && <div role="alert"><p>{dashboard.mapChoiceStorageFailed}</p>
+      <button type="button" className="building-action-icon" onClick={() => chooseMap(mapEnabled ? 'map' : 'list')}>
+        <SaveOutlinedIcon aria-hidden="true" focusable="false" />{dashboard.mapChoiceSaveAgain}</button></div>}
+    {!mapPrivacyOpen && mapConfig.kind === 'error' && <div role="alert"><p>{dashboard.mapChoiceConfigFailed}</p>
+      <button type="button" className="building-action-icon" onClick={() => setMapConfigAttempt(value => value + 1)}>
+        <RefreshIcon aria-hidden="true" focusable="false" />{dashboard.retryMapSettings}</button></div>}
     <div className="dashboard-invitations">
       <BuildingInvitations emailVerified={account.emailVerified}
         onAccepted={() => setRetry(value => value + 1)} />
@@ -1158,7 +1424,9 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
         ? text.buildingCreationCheckList : createError}
       {creationUncertain && !buildingError && <button type="button" onClick={() => setRetry(value => value + 1)}>{text.retry}</button>}
     </p>}
-    {createMessage && <p role="status">{createMessage}</p>}
+    {createMessage && <p role="status">{createMessage}{createdEditorBuildingId && <> {' '}
+      <a href={withBuildingSelection('/building-control/?editDesign=1&returnTo=dashboard', createdEditorBuildingId)}>{dashboard.editDesign}</a>
+    </>}</p>}
     {!buildingsVerified && !buildingError && <p role="status">{text.buildingsLoading}</p>}
     {buildingError && <p role="alert">{text.buildingsUnavailable}
       <button type="button" onClick={() => setRetry(value => value + 1)}>{text.retry}</button>
@@ -1170,10 +1438,25 @@ export function Dashboard({ account }: { account: Account }): React.JSX.Element 
     <div hidden={!accountActive || !buildingsVerified || buildingError}
       inert={!accountActive || !buildingsVerified || buildingError}>
     {buildings && buildings.length > 0 && <BuildingMap buildings={buildings} selectedId={selectedId}
+      statusByBuilding={buildingStatuses}
+      config={mapConfig.kind === 'ready' ? mapConfig.value : null} mapEnabled={mapEnabled}
+      mapRequestsMayBeQueued={mapRequestsMayBeQueued}
+      mapPrivacyOpen={mapPrivacyOpen}
+      onMapPrivacy={openMapPrivacy}
       onSelectionChange={selectBuilding} renderBuildingActions={renderActions}
       pendingBuildingIds={new Set(uncertainDetails.keys())}
-      active={accountActive && buildingsVerified && !buildingError} />}
+      active={accountActive && buildingsVerified && !buildingError}
+      onMapReadyChange={handleMapReadyChange} locationPicking={mapLocationPicking}
+      locationPreview={editLocationPreview} onLocationPick={mapLocationPicking ? handleMapLocationPick : undefined}
+      onManualCoordinateEntry={enterManualCoordinateEntry}
+      onCancelLocationPick={cancelLocationPick} />}
     </div>
+    {(!accountActive || !buildingsVerified || buildingError || !buildings?.length) &&
+      <button type="button" data-map-privacy-trigger className="building-action-icon" aria-expanded={mapPrivacyOpen}
+        aria-controls={mapPrivacyOpen ? 'map-privacy-panel' : undefined}
+        onClick={event => openMapPrivacy(event.currentTarget)}>
+        <PrivacyTipOutlinedIcon aria-hidden="true" focusable="false" />{dashboard.mapPrivacyButton}
+      </button>}
     <PendingSelfLeaves key={account.userId} accountId={account.userId} buildings={buildingsVerified ? buildings ?? [] : []}
       onChecked={() => setRetry(value => value + 1)} />
   </main>;

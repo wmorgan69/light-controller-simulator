@@ -1,4 +1,5 @@
 using Npgsql;
+using System.Text.Json;
 
 [CollectionDefinition(ControlDatabaseCollection.Name, DisableParallelization = true)]
 public sealed class ControlDatabaseCollection
@@ -53,11 +54,28 @@ internal static class ControlTestDatabase
         ResetEmpty();
         var catalog = new BuildingCatalogStore(ConnectionString, 10);
         var user = Guid.NewGuid();
-        catalog.Create("Building", null, null, user,
+        var building = catalog.Create("Building", null, null, user,
             new(DateTimeOffset.UtcNow, user, "test-fixture", "building.created",
-                "building", null, "success", Guid.NewGuid().ToString("N")));
+                "building", null, "success", Guid.NewGuid().ToString("N"))).Creation!.Building;
+        SeedTemplate(building.Id);
         Execute("DELETE FROM control.audit_event");
         _ = new BuildingDesignStore(ConnectionString);
+    }
+
+    public static void SeedTemplate(Guid buildingId)
+    {
+        using var connection = new NpgsqlConnection(InitializationConnectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE control.building_design SET design = @design::jsonb
+            WHERE id = (SELECT saved_design_id FROM control.building WHERE id = @building)
+            """;
+        command.Parameters.AddWithValue("design", JsonSerializer.Serialize(
+            BuildingDesignSeed.Create(), new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        command.Parameters.AddWithValue("building", buildingId);
+        if (command.ExecuteNonQuery() != 1)
+            throw new InvalidOperationException("The test building design was not found.");
     }
 
     public static void ResetEmpty()

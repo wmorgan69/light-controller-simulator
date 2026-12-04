@@ -110,9 +110,10 @@ Accounts routes below are API-local and retain the same `/api/accounts/*` path t
 |---|---|
 | `POST /api/accounts/sync` | Authenticated identity; synchronizes an eligible linked account. Returns `403` for ineligible identity, `409` for profile conflict and `502` for provider failure. |
 | `GET /api/accounts/me` | Authenticated, active local account; returns profile, status and effective token permissions. |
-| `GET /api/accounts/users` | `accounts:admin` and its MFA policy; bounded offset/limit account listing. |
+| `GET /api/accounts/users` | `accounts:admin` and its MFA policy; bounded offset/limit account listing. Offset defaults to zero, limit defaults to 50 and is clamped to 1–100; the response includes `users`, `offset`, `limit` and the total matching account count. The shell displays 50 users per page. |
 | `GET /api/accounts/users/{userId}` | Same administrator policy; returns one account or `404`. |
-| `POST /api/accounts/users/invitations` | Same administrator policy; creates or resumes an invitation, returning `201`, or reports conflict/provider failure. |
+| `POST /api/accounts/users/invitations` | Same administrator policy; creates or resumes an invitation and optionally grants the `buildings:create` permission through the configured Building Creator role, returning `201`, or reports conflict/provider failure. |
+| `POST /api/accounts/users/{userId}/resend-invitation` | Same administrator policy; requests another email for a complete pending invitation and returns `202`, `404`, `409`, `429` or `502`. |
 | `POST /api/accounts/users/{userId}/disable` | Same administrator policy; records disable and queues revocation, returning `202`. An incomplete invitation returns `409`. |
 | `POST /api/accounts/users/{userId}/enable` | Same administrator policy; returns `204` on success. Pending revocation returns `503` and keeps the account disabled. |
 | `POST /internal/accounts/invitations` | Machine token with `accounts:invite`; idempotent email-based account provisioning for Building Control. No public gateway proxy route. |
@@ -152,7 +153,33 @@ Keep the account-ID Action before the MFA Action and the MFA Action last in the 
 
 ## Invitations and disabling accounts
 
-Administrator invitations create or resume a local `invited` account, ensure its Auth0 identity and metadata, and request a password-change email through the configured Auth0 database connection. They do not return a password or pretend a generated URL was delivered. Retrying the same email resumes incomplete provisioning; a provider failure may leave partial progress and is reported explicitly.
+Administrator invitations create or resume a local `invited` account, ensure its Auth0 identity and metadata, optionally assign the configured Building Creator Auth0 role when `canCreateBuildings` is true, and request a password-change email through the configured Auth0 database connection. Before assignment, Accounts verifies that the role has exactly one permission, `buildings:create` on `Security:Audience`; a mismatch fails closed. Provider transport failures and timeouts are reported through the invitation's provider-error response. The role grants only `buildings:create`; the creator becomes owner of buildings they create. This does not grant access to existing buildings, which remains a separate building-owner invitation. The option defaults to false for API callers that omit it. The invite form enables it by default and lets an administrator turn it off. Invitations do not return a password or pretend a generated URL was delivered. Retrying the same email resumes incomplete provisioning; role assignment is repeated safely before email completion, and provider failures are reported explicitly.
+
+Resend requires status `invited`, a linked identity for the configured issuer and the initial email-sent marker. A missing user returns `404`; a non-pending account returns `409` with type `urn:devices:problem:invitation-not-pending`, and incomplete setup returns `409` with type `urn:devices:problem:incomplete-invitation`. For incomplete setup, retry the original invitation form with the same email rather than using resend. Resend does not create identities or change permissions. A per-user, database-backed 60-second cooldown includes the initial email-sent time and every reserved resend attempt, including failed or uncertain provider requests; throttling returns `429` with type `urn:devices:problem:invitation-resend-rate-limited`. `502` means the provider request failed or delivery is uncertain. `202` means the provider accepted an email request, not that it was delivered. The per-user lock serializes resends with activation and disabling, and a durable audit event records actor, action and target before the provider call without recording email or provider payload. Browser requests through the gateway require its usual CSRF header.
+
+```mermaid
+sequenceDiagram
+    participant A as Administrator
+    participant S as Shell invite form
+    participant C as Accounts API
+    participant I as Auth0
+    A->>S: Invite with Can create buildings choice
+    S->>C: POST invitation (canCreateBuildings)
+    C->>I: Ensure invited identity and account metadata
+    opt canCreateBuildings is true
+        C->>I: Read Building Creator role permissions
+        C->>C: Require only buildings:create on Security:Audience
+        C->>I: Assign Building Creator role
+    end
+    C->>I: Request password-change email
+    opt Resend a complete pending invitation
+        A->>C: POST resend-invitation
+        C->>C: Lock user and reserve cooldown in audit
+        C->>I: Request password-change email
+        C-->>A: 202 request accepted, delivery not guaranteed
+    end
+    Note over A,I: Existing-building access remains a separate building-owner invitation
+```
 
 Building Control uses a separate `accounts:invite` M2M client for internal provisioning. Account provisioning does not itself grant building access: Building Control maintains and accepts its own building invitations. Existing complete, active or disabled accounts are not modified by internal provisioning.
 
@@ -189,7 +216,7 @@ Key configuration groups:
 |---|---|
 | Shared JWT validation | `Security:Authority`, `Security:Audience`; HTTPS metadata is required outside Testing. |
 | Accounts persistence | `ConnectionStrings:Accounts`, `ConnectionStrings:AccountsMigrations`. |
-| Accounts provider administration | `Auth0:Domain`, `Auth0:ClientId`, `Auth0:ManagementClientId`, `Auth0:ManagementClientSecret`, `Auth0:ManagementAudience`, `Auth0:DatabaseConnection`, `Auth0:AdminRoleId`. |
+| Accounts provider administration | `Auth0:Domain`, `Auth0:ClientId`, `Auth0:ManagementClientId`, `Auth0:ManagementClientSecret`, `Auth0:ManagementAudience`, `Auth0:DatabaseConnection`, `Auth0:AdminRoleId`, `Auth0:BuildingCreatorRoleId`. |
 | Revocation worker | `Auth0:SessionRevocationClientId`, `Auth0:SessionRevocationClientSecret`, `Gateway:InternalBaseUrl`. |
 | Gateway OIDC and storage | `Auth0:Domain`, `Auth0:ClientId`, `Auth0:ClientSecret`, `ConnectionStrings:Gateway`, `ConnectionStrings:GatewayMigrations`, `DataProtection:KeysPath`, `Accounts:BaseUrl`. |
 | Gateway hosting/proxy | `DevelopmentProxy:IngressSecret`, `Sites:BuildingControl`, `Sites:Instrumentation`, `ReverseProxy`. |

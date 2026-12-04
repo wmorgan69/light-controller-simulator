@@ -46,6 +46,8 @@ public sealed record CreateAccountInvitationRequest
 
     [Required, MinLength(1), MaxLength(200)]
     public required string Name { get; init; }
+
+    public bool CanCreateBuildings { get; init; }
 }
 
 /// <summary>Building invitation provisioning request.</summary>
