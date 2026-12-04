@@ -1339,19 +1339,85 @@ describe('building editor', () => {
     expect(document.activeElement).toBe(within(query(document, '[data-form="properties"]')).getByRole('spinbutton', { name: 'Room width (m)' }));
   });
 
-  it('focuses room dimensions when the resize handle is tapped without dragging', async () => {
+  it('focuses room dimensions without scrolling when the resize handle is tapped without dragging', async () => {
     vi.stubGlobal('PointerEvent', TestPointerEvent);
     await openEditor(fetchMock(async () => response(state())));
     fireEvent.submit(required(document.querySelector<HTMLFormElement>('[data-form="new-room"]')));
     fireEvent.click(await screen.findByRole('button', { name: 'Room: New room' }));
     const plan = required(document.querySelector<SVGSVGElement>('svg.editor-plan'));
     configurePlan(plan);
+    const width = within(query(document, '[data-form="properties"]')).getByRole('spinbutton', { name: 'Room width (m)' });
+    const focus = vi.spyOn(width, 'focus');
     const handle = within(screen.getByRole('group', { name: 'Floor plan' })).getByRole('button', { name: 'Resize New room' });
     fireEvent.pointerDown(handle, { pointerId: 1, button: 0, clientX: 2, clientY: 2 });
     fireEvent.pointerUp(plan, { pointerId: 1, clientX: 2, clientY: 2 });
     fireEvent.click(handle);
-    expect(document.activeElement).toBe(within(query(document, '[data-form="properties"]')).getByRole('spinbutton', { name: 'Room width (m)' }));
+    expect(document.activeElement).toBe(width);
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
     expect(query(plan, '.editor-room').getAttribute('width')).toBe('2');
+  });
+
+  it('reveals room dimensions when assistive technology activates the resize grip', async () => {
+    await openEditor(fetchMock(async () => response(state())));
+    fireEvent.submit(required(document.querySelector<HTMLFormElement>('[data-form="new-room"]')));
+    fireEvent.click(await screen.findByRole('button', { name: 'Room: New room' }));
+    const width = within(query(document, '[data-form="properties"]')).getByRole('spinbutton', { name: 'Room width (m)' });
+    const focus = vi.spyOn(width, 'focus');
+    fireEvent.click(screen.getByRole('button', { name: 'Resize New room' }), { detail: 0 });
+    expect(document.activeElement).toBe(width);
+    expect(focus).toHaveBeenCalledWith({ preventScroll: false });
+  });
+
+  it.each([1, 4.5, 30])('keeps the resize target accessible for a %sm room on a large building across viewport and zoom changes', async roomWidth => {
+    let viewportWidth = 310;
+    let resized: (() => void) | undefined;
+    vi.spyOn(SVGSVGElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(() => new DOMRect(0, 0, viewportWidth, viewportWidth));
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resized = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const large = structuredClone(design);
+    large.width = 100; large.depth = 100;
+    large.floors[0].rooms = [{
+      id: 'room-1', name: 'Workspace', x: 0.5, z: 0.5, width: roomWidth, depth: 60,
+      sensor: { id: 'sensor-1', x: 0.5 + roomWidth / 2, z: 30, controllerId: 'controller-1' }, doors: [], lights: []
+    }];
+    await openEditor(fetchMock(async () => response(state(large))));
+    fireEvent.click(screen.getByRole('button', { name: 'Room: Workspace' }));
+    const plan = query(document, '.editor-plan');
+    const targetWidth = () => {
+      const hit = query(plan, '.editor-resize-hit');
+      const transform = required(hit.parentElement).getAttribute('transform') ?? '';
+      const scale = Number(transform.match(/^scale\(([^)]+)\)$/)?.[1]);
+      return Number(hit.getAttribute('width')) * scale * viewportWidth /
+        Number(plan.getAttribute('viewBox')?.split(' ')[2]);
+    };
+    expect(targetWidth()).toBeCloseTo(44);
+    const coversGrip = () => {
+      const hit = query(plan, '.editor-resize-hit');
+      const glyph = query(plan, '.editor-resize-grip');
+      const transform = required(glyph.parentElement).getAttribute('transform') ?? '';
+      const offset = Number(transform.match(/^translate\(([^ ]+)/)?.[1]);
+      const size = Number(transform.match(/scale\(([^)]+)\)/)?.[1]) * 18;
+      expect(offset - size - 2).toBeGreaterThanOrEqual(Number(hit.getAttribute('x')));
+      expect(offset + 2).toBeLessThanOrEqual(Number(hit.getAttribute('x')) + 44);
+      return size;
+    };
+    const size = coversGrip();
+    if (roomWidth >= 4.5) expect(size).toBeGreaterThanOrEqual(8);
+    await act(async () => { viewportWidth = 620; resized?.(); });
+    expect(targetWidth()).toBeCloseTo(44);
+    for (let index = 0; index < 4; index++) {
+      fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+      expect(targetWidth()).toBeCloseTo(44);
+      coversGrip();
+    }
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Resize Workspace' }), { key: 'Enter' });
+    expect(document.activeElement).toBe(within(query(document, '[data-form="properties"]'))
+      .getByRole('spinbutton', { name: 'Room width (m)' }));
+    expect(query(plan, '.editor-room').getAttribute('width')).toBe(String(roomWidth));
   });
 
   it('clears selection to expose items underneath a room resize target without discarding pending values', async () => {

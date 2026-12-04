@@ -120,7 +120,9 @@ public sealed class InstrumentationApiAuthorizationTests
             Assert.DoesNotContain(oversizedControllerId, loggedControllerId, StringComparison.Ordinal);
             Assert.Equal("telemetry.received", trafficRecord.GetProperty("activity").GetString());
             Assert.Equal("received", trafficRecord.GetProperty("outcome").GetString());
-            Assert.Equal(6, trafficRecord.EnumerateObject().Count());
+            Assert.Equal(7, trafficRecord.EnumerateObject().Count());
+            Assert.Equal(System.Text.Json.JsonValueKind.Null,
+                trafficRecord.GetProperty("responseTimeMs").ValueKind);
             Assert.NotEqual(System.Text.Json.JsonValueKind.Null,
                 trafficRecord.GetProperty("timestamp").ValueKind);
             var recordTimestamp = trafficRecord.GetProperty("timestamp").GetDateTimeOffset();

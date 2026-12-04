@@ -1,5 +1,5 @@
 import {
-  Cartesian2, Cartesian3, Cartographic, ImageryLayer, Math as CesiumMath,
+  BillboardGraphics, Cartesian2, Cartesian3, Cartographic, ConstantPositionProperty, ImageryLayer, Math as CesiumMath,
   Rectangle, ScreenSpaceEventHandler, ScreenSpaceEventType, SceneMode, UrlTemplateImageryProvider, VerticalOrigin, Viewer
 } from 'cesium';
 import type { Camera, Entity } from 'cesium';
@@ -14,9 +14,13 @@ const locationPin = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
 
 const markerResolution = 3;
 
-function buildingMarker(floorCount: number | undefined, selected: boolean): { image: string; height: number } {
-  const floors = typeof floorCount === 'number' && Number.isSafeInteger(floorCount) &&
+function validFloorCount(floorCount: number | undefined): number {
+  return typeof floorCount === 'number' && Number.isSafeInteger(floorCount) &&
     floorCount >= 1 && floorCount <= 10 ? floorCount : 0;
+}
+
+function buildingMarker(floorCount: number | undefined, selected: boolean): { image: string; height: number } {
+  const floors = validFloorCount(floorCount);
   const bodyHeight = floors ? floors * 12 : 30;
   const height = Math.max(44, 31 + bodyHeight);
   const base = 16 + bodyHeight;
@@ -102,10 +106,12 @@ export function createBuildingMap(
   });
   viewer.useBrowserRecommendedResolution = false;
   viewer.scene.renderError.addEventListener(() => onError());
-  viewer.scene.globe.maximumScreenSpaceError = 0.5;
+  viewer.scene.globe.maximumScreenSpaceError = 2;
   viewer.scene.screenSpaceCameraController.enableRotate = false;
   viewer.scene.screenSpaceCameraController.enableTilt = false;
-  const markerById = new Map<string, { entity: Entity; name: string }>();
+  const markerById = new Map<string, {
+    entity: Entity; name: string; latitude: number; longitude: number; markerKey: string;
+  }>();
   const tooltip = document.createElement('div');
   tooltip.className = 'building-map-tooltip';
   tooltip.hidden = true;
@@ -218,18 +224,48 @@ export function createBuildingMap(
   return {
     setBuildings(buildings, selectedId, authorizedBuildings) {
       hideTooltip();
-      for (const { entity } of markerById.values()) viewer.entities.remove(entity);
-      markerById.clear();
       const located = buildings.filter(building =>
         typeof building.latitude === 'number' && Number.isFinite(building.latitude) &&
         building.latitude >= -90 && building.latitude <= 90 &&
         typeof building.longitude === 'number' && Number.isFinite(building.longitude) &&
         building.longitude >= -180 && building.longitude <= 180);
+      const locatedIds = new Set(located.map(building => building.id));
+      for (const [id, marker] of markerById) {
+        if (locatedIds.has(id)) continue;
+        viewer.entities.remove(marker.entity);
+        markerById.delete(id);
+      }
       for (const building of located) {
-        const marker = buildingMarker(building.floorCount, building.id === selectedId);
+        const latitude = building.latitude!;
+        const longitude = building.longitude!;
+        const selected = building.id === selectedId;
+        const markerKey = JSON.stringify([validFloorCount(building.floorCount), selected]);
+        const existing = markerById.get(building.id);
+        if (existing) {
+          if (existing.latitude !== latitude || existing.longitude !== longitude) {
+            existing.entity.position = new ConstantPositionProperty(Cartesian3.fromDegrees(longitude, latitude));
+            existing.latitude = latitude;
+            existing.longitude = longitude;
+          }
+          if (existing.markerKey !== markerKey) {
+            const marker = buildingMarker(building.floorCount, selected);
+            existing.entity.billboard = new BillboardGraphics({
+              image: marker.image,
+              // Cesium rasterizes SVGs at billboard dimensions before applying scale.
+              width: 64 * markerResolution,
+              height: marker.height * markerResolution,
+              scale: 1 / markerResolution,
+              verticalOrigin: VerticalOrigin.BOTTOM
+            });
+            existing.markerKey = markerKey;
+          }
+          existing.name = building.name;
+          continue;
+        }
+        const marker = buildingMarker(building.floorCount, selected);
         const entity = viewer.entities.add({
           id: building.id,
-          position: Cartesian3.fromDegrees(building.longitude!, building.latitude!),
+          position: Cartesian3.fromDegrees(longitude, latitude),
           billboard: {
             image: marker.image,
             // Cesium rasterizes SVGs at billboard dimensions before applying scale.
@@ -239,7 +275,7 @@ export function createBuildingMap(
             verticalOrigin: VerticalOrigin.BOTTOM
           }
         });
-        markerById.set(building.id, { entity, name: building.name });
+        markerById.set(building.id, { entity, name: building.name, latitude, longitude, markerKey });
       }
       const selected = located.find(building => building.id === selectedId);
       const selectedLocation = selected ? JSON.stringify([selected.id, selected.latitude, selected.longitude]) : null;

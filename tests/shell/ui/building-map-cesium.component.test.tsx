@@ -24,12 +24,18 @@ const mapEvents = vi.hoisted(() => ({
 }));
 
 vi.mock('cesium', () => ({
+  BillboardGraphics: class {
+    constructor(options: object) { Object.assign(this, options); }
+  },
   Cartesian2: class {},
   Cartesian3: class {
     static fromDegrees = vi.fn((longitude: number, latitude: number, height?: number) => ({ longitude, latitude, height }));
     static fromRadians = camera.fromRadians;
   },
   Cartographic: { fromCartesian: camera.fromCartesian },
+  ConstantPositionProperty: class {
+    constructor(readonly value: object) {}
+  },
   Math: { toDegrees: camera.toDegrees },
   Color: { fromCssColorString: vi.fn() },
   ImageryLayer: class {},
@@ -194,6 +200,57 @@ it('centers a located selection initially and when selection or coordinates chan
   expect(camera.setView).toHaveBeenCalledTimes(2);
   map.setBuildings([{ ...first, latitude: 1 }, second], first.id, [{ ...first, latitude: 1 }, second]);
   expect(camera.setView).toHaveBeenLastCalledWith({ destination: { longitude: 0, latitude: 1, height: 450 } });
+  map.destroy();
+});
+
+it('updates existing markers without replacing unchanged Cesium entities', () => {
+  const map = createBuildingMap(document.createElement('div'), 'https://tiles.example/{z}/{x}/{y}', vi.fn(), vi.fn());
+  const buildings = [first, second];
+  map.setBuildings(buildings, null, buildings);
+  const firstEntity = camera.markers.mock.results[0]!.value;
+  const secondEntity = camera.markers.mock.results[1]!.value;
+  const originalImage = firstEntity.billboard.image;
+
+  map.setBuildings(buildings.map(building => ({ ...building })), null, buildings);
+  expect(camera.markers).toHaveBeenCalledTimes(2);
+  expect(camera.removeEntity).not.toHaveBeenCalled();
+
+  const moved = { ...first, latitude: 1, floorCount: 4 };
+  map.setBuildings([moved, second], null, [moved, second]);
+  expect(camera.markers).toHaveBeenCalledTimes(2);
+  expect(camera.removeEntity).not.toHaveBeenCalled();
+  expect(firstEntity).toMatchObject({ position: { value: { longitude: 0, latitude: 1 } } });
+  expect(firstEntity.billboard.image).not.toBe(originalImage);
+  expect(camera.markers.mock.results[1]!.value).toBe(secondEntity);
+
+  map.setLocationPreview({ latitude: 3, longitude: 4 });
+  const previewEntity = camera.markers.mock.results[2]!.value;
+  const withoutLocation = { ...second, latitude: null, longitude: null };
+  map.setBuildings([moved, withoutLocation], null, [moved, withoutLocation]);
+  expect(camera.removeEntity).toHaveBeenCalledTimes(1);
+  expect(camera.removeEntity).toHaveBeenCalledWith(secondEntity);
+  expect(camera.removeEntity).not.toHaveBeenCalledWith(previewEntity);
+
+  map.setBuildings([moved, second], null, [moved, second]);
+  expect(camera.markers).toHaveBeenCalledTimes(4);
+  expect(camera.markers.mock.results[3]!.value.id).toBe(second.id);
+  map.destroy();
+});
+
+it('refreshes a reused marker name shown in its tooltip', () => {
+  const container = document.createElement('div');
+  const map = createBuildingMap(container, 'https://tiles.example/{z}/{x}/{y}', vi.fn(), vi.fn());
+  map.setBuildings([first], null, [first]);
+  const tooltip = container.querySelector('.building-map-tooltip') as HTMLElement;
+
+  mapEvents.move?.({ endPosition: { x: 10, y: 20 } } as never);
+  expect(tooltip.textContent).toBe(first.name);
+
+  const renamed = { ...first, name: 'Updated building name' };
+  map.setBuildings([renamed], null, [renamed]);
+  mapEvents.move?.({ endPosition: { x: 10, y: 20 } } as never);
+  expect(tooltip.textContent).toBe(renamed.name);
+  expect(camera.markers).toHaveBeenCalledOnce();
   map.destroy();
 });
 

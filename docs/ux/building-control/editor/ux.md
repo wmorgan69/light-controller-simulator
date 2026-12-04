@@ -105,7 +105,7 @@ The current editor uses a three-column layout at wider widths and stacks its reg
 
 ## Editing experience
 
-The [desktop and mobile concepts](ui.md#proposed-high-fidelity-designs) explore a compact icon toolbar and a larger plan workspace. The named icon toolbar and dragging existing items are implemented; creation tools retain click-to-place. Dragging new items from a palette is not in the agreed scope. Selection and precise positioning remain available through the item list and labelled forms without a pointer, as do undo, validation, conflict recovery and saving.
+The [historical desktop and mobile concepts](ui.md#historical-high-fidelity-designs) explored a compact icon toolbar and a larger plan workspace. The named icon toolbar and dragging existing items are implemented; creation tools retain click-to-place. Dragging new items from a palette is not in the agreed scope. Selection and precise positioning remain available through the item list and labelled forms without a pointer, as do undo, validation, conflict recovery and saving.
 
 A drag shows a grid-snapped preview; Escape cancels it. Room fixtures move with their room, and a completed move or resize is one history entry. Resizing keeps the top-left fixed, clamps dimensions to at least 1 m and the building bounds, and leaves fixture positions unchanged. A resize that would strand a sensor or light outside the room or a door off its boundary is rejected with a message, matching the properties form. Pending form changes require confirmation before a move or resize replaces them. Other invalid drops, such as room overlaps, remain editable and report a validation issue before save.
 

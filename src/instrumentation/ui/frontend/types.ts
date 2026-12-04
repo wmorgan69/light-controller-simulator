@@ -56,6 +56,7 @@ export interface TrafficEventDto {
   controllerId: string | null;
   activity: string;
   outcome: 'received' | 'success' | 'error';
+  responseTimeMs?: number | null;
 }
 
 export interface TelemetrySnapshot {

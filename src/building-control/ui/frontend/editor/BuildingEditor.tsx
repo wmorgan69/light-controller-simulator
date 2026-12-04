@@ -226,6 +226,45 @@ function isEditorTool(value: unknown): value is EditorTool {
     value === 'move' || value === 'walkway' || value === 'stair';
 }
 
+function RoomResizeGrip({ width, depth, viewWidth, viewDepth }: {
+  width: number; depth: number; viewWidth: number; viewDepth: number;
+}) {
+  const ref = useRef<SVGGElement | null>(null);
+  const [pixelsPerUnit, setPixelsPerUnit] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const svg = ref.current?.ownerSVGElement;
+    if (!svg) return;
+    const measure = () => {
+      const matrix = typeof svg.getScreenCTM === 'function' ? svg.getScreenCTM() : null;
+      const bounds = svg.getBoundingClientRect();
+      const scale = matrix ? Math.hypot(matrix.a, matrix.b) :
+        Math.min(bounds.width / viewWidth, bounds.height / viewDepth);
+      if (scale > 0 && Number.isFinite(scale)) setPixelsPerUnit(scale);
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(measure);
+      observer.observe(svg);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [viewWidth, viewDepth]);
+  const padding = pixelsPerUnit === null ? 0 :
+    Math.min(3, Math.min(width, depth) * pixelsPerUnit * .1) + pixelsPerUnit * .1;
+  const size = pixelsPerUnit === null ? 0 :
+    Math.max(0, Math.min(18, Math.min(width, depth) * pixelsPerUnit - padding * 2));
+  return <g ref={ref}>
+    {pixelsPerUnit !== null && <g transform={`scale(${1 / pixelsPerUnit})`}>
+      <rect className="editor-resize-hit" x={-padding - size / 2 - 22} y={-padding - size / 2 - 22} width="44" height="44" />
+      {size > 0 && <g transform={`translate(${-padding} ${-padding}) scale(${size / 18})`}>
+        <path className={`editor-resize-grip${size < 12 ? ' editor-resize-grip--compact' : ''}`}
+          d="M -18 0 L 0 -18 M -12 0 L 0 -12 M -6 0 L 0 -6" />
+      </g>}
+    </g>}
+  </g>;
+}
+
 export default function BuildingEditor({
   mutationAccess, onActivated = () => {}, onClosed = () => {}, editorRouteRequested
 }: EditorProps) {
@@ -285,7 +324,7 @@ export default function BuildingEditor({
   const [dragPreview, setDragPreview] = useState<PlanDrag | null>(null);
   const [forms, setForms] = useState<EditorForms>({});
   const [baseline, setBaseline] = useState<EditorForms>({});
-  const [focusField, setFocusField] = useState<{ form: EditorFormName; field?: string } | null>(null);
+  const [focusField, setFocusField] = useState<{ form: EditorFormName; field?: string; preventScroll?: boolean } | null>(null);
   const setHeading = useCallback((element: HTMLHeadingElement | null) => {
     headingRef.current = element;
     if (element && focusOnEditorMount.current) {
@@ -508,7 +547,7 @@ export default function BuildingEditor({
     const target = focusField.field
       ? rootRef.current?.querySelector<HTMLInputElement>(`form[data-form="${focusField.form}"] [name="${focusField.field}"]`)
       : null;
-    if (target && !target.disabled) target.focus();
+    if (target && !target.disabled) target.focus({ preventScroll: focusField.preventScroll === true });
     else errorRef.current?.focus();
     setFocusField(null);
   }, [focusField, floorIndex, selection, allowed, accountActive]);
@@ -979,7 +1018,7 @@ export default function BuildingEditor({
       window.setTimeout(() => { suppressPlanClick.current = false; }, 0);
     }
     if (!drag.moved) {
-      if (drag.operation === 'resize') focusRoomDimensions();
+      if (drag.operation === 'resize') focusRoomDimensions(true);
       else if (tool === 'select' && drag.design === session?.design && drag.floorIndex === floorIndex)
         navigate(floorIndex, drag.selection);
       return;
@@ -1002,8 +1041,8 @@ export default function BuildingEditor({
       if (validation) setError(t(drag.operation === 'resize' ? 'editorResizeInvalid' : 'editorDragInvalid', { error: validation }));
     }
   };
-  const focusRoomDimensions = (): void => {
-    setFocusField({ form: 'properties', field: 'width' });
+  const focusRoomDimensions = (preventScroll = false): void => {
+    setFocusField({ form: 'properties', field: 'width', preventScroll });
   };
   const planClick = (event: React.MouseEvent<SVGSVGElement>): void => {
     if (busyRef.current || blocked || !mutationAccess.editorAllowed || tool === 'select' || !design) return;
@@ -1271,15 +1310,13 @@ export default function BuildingEditor({
                 <g className="editor-room-resize" role="button" tabIndex={0}
                   aria-label={t('editorResizeRoom', { room: found.room.name })}
                   onPointerDown={event => startPlanDrag(event, selection, 'resize')}
-                  onClick={event => { event.stopPropagation(); focusRoomDimensions(); }}
+                  onClick={event => { event.stopPropagation(); focusRoomDimensions(event.detail > 0); }}
                   onKeyDown={event => {
                     if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); focusRoomDimensions(); }
                   }}
                   transform={`translate(${found.room.x + found.room.width} ${found.room.z + found.room.depth})`}>
                   <title>{t('editorResizeHelp')}</title>
-                  <rect className="editor-resize-hit" x="-.15" y="-.15" width=".3" height=".3" />
-                  <rect className="editor-resize-marker" x="-.15" y="-.15" width=".3" height=".3" />
-                  <path className="editor-resize-grip" d="M -.2 .1 L .1 -.2 M -.05 .1 L .1 -.05" />
+                  <RoomResizeGrip width={found.room.width} depth={found.room.depth} viewWidth={viewWidth} viewDepth={viewDepth} />
                 </g>}
               {dragPreview && <g className="editor-drag-preview" aria-hidden="true">
                 {dragItem && 'width' in dragItem && 'depth' in dragItem

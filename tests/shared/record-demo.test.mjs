@@ -1,8 +1,224 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { activateRoomControl, captureBuildingLightingDemo, recordingApiPath, recordingCamera, rotateFullTurn, selectBaselineRoom, selectFloor2OfficeA, showDashboardUpdate, showFloorLayouts, showOccupancyScenario, showScenarioChapter, showSiteAddress } from '../../docs/assets/record-demo.mjs';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { activateRoomControl, captureBuildingLightingDemo, recordingApiPath, recordingCamera, rotateFullTurn, selectBaselineRoom, selectFloor2OfficeA, showDashboardUpdate, showFloorLayouts, showOccupancyScenario, showScenarioChapter, showSiteAddress } from '../../docs/assets/videos/record-demo.mjs';
 import { fieldOfViewForAspect, selectedFloorCamera } from '../../src/building-control/ui/frontend/scene/floor-view.ts';
+import { capture, createBuilding, frame, placeLights, recordingOutputDirectory, recordingViewport } from '../../docs/assets/videos/recording.mjs';
+import { main, sanitizeDiagnostic } from '../../docs/assets/videos/record-videos.mjs';
+import { showSensorFault } from '../../docs/assets/videos/signin-create-building.mjs';
+
+test('creation recording verifies the sensor fault before showing instrumentation details', async () => {
+  for (const faultAppears of [true, false]) {
+    const steps = [];
+    const dom = new JSDOM(`
+      <div class="summary-card">Occupied rooms <span class="summary-value">1</span></div>
+      <div class="summary-card">Lights on <span class="summary-value">6</span></div>
+      <div class="summary-card">Active faults <span class="summary-value">0</span></div>
+    `);
+    const locator = name => ({
+      waitFor: async () => { steps.push(name); },
+      boundingBox: async () => ({ x: 100, y: 100, width: 100, height: 100 }),
+      first: () => locator(name),
+      filter: () => locator(name),
+      locator: child => locator(child)
+    });
+    const room = {
+      ...locator('room'),
+      getByRole: (_role, { name }) => ({
+        click: async () => {
+          assert.equal(name, 'Sensor fault');
+          steps.push('fault clicked');
+          dom.window.document.querySelectorAll('.summary-value')[0].textContent = '0';
+          if (faultAppears) dom.window.document.querySelectorAll('.summary-value')[2].textContent = '1';
+        }
+      })
+    };
+    const page = {
+      locator,
+      getByRole: (_role, { name }) => locator(name),
+      evaluate: async (_fn, offset) => offset === undefined ? { width: 1600, height: 1200 } : undefined,
+      waitForFunction: async (fn, argument) => {
+        const previous = globalThis.document;
+        globalThis.document = dom.window.document;
+        try {
+          if (!fn(argument)) throw new Error(`Metric ${argument.label} did not converge`);
+        } finally {
+          globalThis.document = previous;
+        }
+      }
+    };
+    const controls = { chapter: async title => steps.push(title), hold: async () => {} };
+    if (!faultAppears) {
+      await assert.rejects(showSensorFault(page, room, controls), /Metric Active faults did not converge/);
+      assert.ok(!steps.includes('.events-panel'));
+    } else {
+      await showSensorFault(page, room, controls);
+      const expected = ['fault clicked', '.traffic-analytics-card', '.traffic-timeline-scroll', '.fault-callout', '.controller-card', '.events-panel'];
+      assert.deepEqual(steps.filter(step => expected.includes(step)), expected);
+    }
+    dom.window.close();
+  }
+});
+
+test('recording CLI rejects repository output before launching a browser and accepts external session storage', async () => {
+  const inside = fileURLToPath(new URL('../../docs/assets/videos/', import.meta.url));
+  await assert.rejects(main(['--output', inside, '--suffix', 'test']), /outside the repository/);
+  await assert.rejects(capture({}, { videoPath: join(inside, 'partial.webm') }, async () => {}), /outside the repository/);
+  const directory = await mkdtemp(join(tmpdir(), 'recording-output-test-'));
+  try {
+    assert.ok(await recordingOutputDirectory(directory));
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
+
+test('recording rejects an external directory link that resolves inside the repository', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'recording-junction-test-'));
+  try {
+    const linked = join(directory, 'videos');
+    await symlink(fileURLToPath(new URL('../../docs/assets/videos/', import.meta.url)), linked,
+      process.platform === 'win32' ? 'junction' : 'dir');
+    await assert.rejects(recordingOutputDirectory(linked), /outside the repository/);
+    await assert.rejects(capture({}, { videoPath: join(linked, 'partial.webm') }, async () => {}), /outside the repository/);
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
+
+test('recording rejects repository-targeting and dangling video-file symlinks before page work', async context => {
+  const directory = await mkdtemp(join(tmpdir(), 'recording-symlink-test-'));
+  try {
+    const linked = join(directory, 'linked.webm');
+    try {
+      await symlink(fileURLToPath(new URL('../../docs/assets/videos/signin-create-building.webm', import.meta.url)), linked, 'file');
+    } catch (error) {
+      if (error.code !== 'EPERM' && error.code !== 'ENOTSUP') throw error;
+      context.skip('Operating system does not permit file symbolic links.');
+      return;
+    }
+    await assert.rejects(capture({}, { videoPath: linked }, async () => {}), /outside the repository/);
+    const dangling = join(directory, 'dangling.webm');
+    await symlink(join(directory, 'missing.webm'), dangling, 'file');
+    await assert.rejects(capture({}, { videoPath: dangling }, async () => {}), { code: 'ENOENT' });
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
+
+test('recording diagnostics omit OIDC queries and fragments while preserving actionable paths', () => {
+  const diagnostic = 'Navigation to "https://issuer.example/callback?code=private-code&state=private-state#token" failed\nat http://localhost:5099/?buildingId=demo';
+  const sanitized = sanitizeDiagnostic(diagnostic);
+  assert.equal(sanitized, 'Navigation to "https://issuer.example/callback" failed\nat http://localhost:5099/');
+  assert.doesNotMatch(sanitized, /private-code|private-state|#token/);
+});
+
+test('created building cleanup IDs can be persisted before editor navigation fails', async () => {
+  await assert.rejects(createBuilding({}, 'http://localhost:5099', 'Studio test'), /onBuildingCreated/);
+  const directory = await mkdtemp(join(tmpdir(), 'recording-manifest-test-'));
+  const id = '0195b7d0-96d1-7b11-9d8a-7744b0d1c516';
+  const page = {
+    goto: async () => {},
+    waitForResponse: async () => ({ ok: () => true, json: async () => ({ id }) }),
+    getByRole: role => ({
+      click: async () => {}, fill: async () => {},
+      waitFor: async () => { assert.equal(role, 'heading'); throw new Error('Editor failed'); }
+    })
+  };
+  try {
+    const manifest = join(directory, 'created-buildings.json');
+    await assert.rejects(createBuilding(page, 'http://localhost:5099', 'Studio test', undefined,
+      async building => writeFile(manifest, JSON.stringify([building]))), /Editor failed/);
+    assert.deepEqual(JSON.parse(await readFile(manifest, 'utf8')), [{ id, name: 'Studio test' }]);
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
+
+test('recording framing centers all targets and refuses oversized or horizontally clipped targets', async () => {
+  let scroll = 0;
+  const page = { evaluate: async (fn, offset) => {
+    if (offset === undefined) return { width: 1600, height: 1200 };
+    scroll += offset;
+  } };
+  const target = box => ({ waitFor: async () => {}, boundingBox: async () => ({ ...box, y: box.y - scroll }) });
+  const plan = target({ x: 300, y: 900, width: 800, height: 500 });
+  const properties = target({ x: 1150, y: 1000, width: 400, height: 500 });
+  await frame(page, plan, properties);
+  assert.equal(scroll, 600);
+  await assert.rejects(frame(page, target({ x: 0, y: 0, width: 400, height: 1200 })), /do not fit/);
+  await assert.rejects(frame(page, target({ x: 1500, y: 900, width: 200, height: 100 })), /clipped/);
+});
+
+test('recording places each light in the selected room without reselecting the tool', async () => {
+  const steps = [];
+  const plan = {
+    waitFor: async () => {},
+    boundingBox: async () => ({ x: 0, y: 0, width: 800, height: 600 }),
+    evaluate: async (_fn, position) => ({ x: position.x * 2, y: position.z * 2 }),
+    click: async ({ position }) => steps.push(position)
+  };
+  const page = {
+    evaluate: async (_fn, offset) => offset === undefined ? { width: 1600, height: 1200 } : undefined,
+    locator: () => plan,
+    getByRole: (role, options) => ({
+      click: async () => steps.push(options.name),
+      getByRole: (_childRole, childOptions) => ({ click: async () => steps.push(childOptions.name) })
+    })
+  };
+  await placeLights(page, 'Warehouse', [{ x: 2, z: 2 }, { x: 5, z: 6 }]);
+  assert.deepEqual(steps, ['Room: Warehouse', 'Add light', { x: 4, y: 4 }, { x: 10, y: 12 }]);
+});
+
+test('recording viewport compensates for browser zoom and rejects an uncorrectable viewport', async () => {
+  let viewport;
+  const page = {
+    setViewportSize: async value => { viewport = value; },
+    evaluate: async () => ({ width: viewport.width * 2, height: viewport.height * 2 })
+  };
+  await recordingViewport(page);
+  assert.deepEqual(viewport, { width: 800, height: 600 });
+  page.evaluate = async () => ({ width: 2000, height: 2000 });
+  await assert.rejects(recordingViewport(page), /Could not establish/);
+});
+
+test('recording always finalizes a partial video when a scenario assertion fails', async () => {
+  const steps = [];
+  const page = {
+    setViewportSize: async () => {},
+    waitForFunction: async () => {},
+    evaluate: async fn => fn.toString().includes('visibilityState') ? 'visible' : { width: 1600, height: 1200 },
+    screenshot: async () => {
+      const png = Buffer.alloc(24);
+      png.writeUInt32BE(1000, 16);
+      png.writeUInt32BE(750, 20);
+      return png;
+    },
+    screencast: {
+      start: async options => {
+        assert.deepEqual(options.size, { width: 1000, height: 750 });
+        steps.push('start');
+      },
+      showActions: async () => steps.push('actions'),
+      stop: async () => steps.push('stop')
+    }
+  };
+  const directory = await mkdtemp(join(tmpdir(), 'recording-partial-test-'));
+  try {
+    await assert.rejects(capture(page, { videoPath: join(directory, 'partial.webm') }, async () => {
+      throw new Error('Scenario failed');
+    }), /Scenario failed/);
+    assert.deepEqual(steps, ['start', 'actions', 'stop']);
+    steps.length = 0;
+    await capture(page, { videoPath: join(directory, 'without-actions.webm'), showActions: false }, async () => {});
+    assert.deepEqual(steps, ['start', 'stop']);
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
 
 const siteUrls = {
   simulatorUrl: 'http://localhost:5082/building-control/?buildingId=0195b7d0-96d1-7b11-9d8a-7744b0d1c516',
@@ -243,26 +459,30 @@ test('rejects missing or mismatched recording targets before visiting either sit
   }), /same building on the same origin/);
 });
 
-test('a full rotation drags horizontally by the canvas height', async () => {
-  const moves = [];
-  let time = 0;
-  let dragStart;
-  let dragEnd;
-  let pressed = false;
-  const page = {
-    mouse: {
-      move: async (x, y) => { moves.push({ x, y, pressed }); time += 80; },
-      down: async () => { pressed = true; dragStart = time; },
-      up: async () => { dragEnd = time; pressed = false; }
-    },
-    waitForTimeout: async duration => { time += duration; }
-  };
-  await rotateFullTurn(page, { x: 100, y: 50, width: 900, height: 560 }, { now: () => time });
-  assert.equal(moves.at(-1).x - moves[0].x, 560);
-  assert.ok(moves.slice(1).every(move => move.y === moves[0].y && move.pressed));
-  assert.ok(moves.length >= 20 && dragEnd - dragStart >= 4000 && dragEnd - dragStart <= 4200,
-    'rotation should remain smooth and take about four seconds even when mouse movement is slow');
-  assert.equal(pressed, false);
+test('a full rotation drags horizontally by the canvas height for the requested duration', async () => {
+  for (const duration of [4000, 5000]) {
+    const moves = [];
+    let time = 0;
+    let dragStart;
+    let dragEnd;
+    let pressed = false;
+    const page = {
+      mouse: {
+        move: async (x, y) => { moves.push({ x, y, pressed }); time += 80; },
+        down: async () => { pressed = true; dragStart = time; },
+        up: async () => { dragEnd = time; pressed = false; }
+      },
+      waitForTimeout: async delay => { time += delay; }
+    };
+    const clock = { now: () => time };
+    if (duration === 4000) await rotateFullTurn(page, { x: 100, y: 50, width: 900, height: 560 }, clock);
+    else await rotateFullTurn(page, { x: 100, y: 50, width: 900, height: 560 }, clock, duration);
+    assert.equal(moves.at(-1).x - moves[0].x, 560);
+    assert.ok(moves.slice(1).every(move => move.y === moves[0].y && move.pressed));
+    assert.ok(moves.length >= 20 && dragEnd - dragStart >= duration && dragEnd - dragStart <= duration + 200,
+      'rotation should remain smooth and take the requested duration even when mouse movement is slow');
+    assert.equal(pressed, false);
+  }
 });
 
 test('recording address strip shows the current URL without duplicating it', async () => {

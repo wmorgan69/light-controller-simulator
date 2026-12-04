@@ -27,13 +27,13 @@ Select any screenshot to open the full-size image. Captures use different viewpo
 
 The earlier viewer concentrated on a four-floor 3D building, floor selection, scenarios and live status within a dark workspace.
 
-[![Historical Building Control screenshot with dark navigation, a floor list and a four-floor 3D scene.](building-control/main/hidef-web.png)](building-control/main/hidef-web.png)
+[![Historical Building Control screenshot with dark navigation, a floor list and a four-floor 3D scene.](building-control/main/history/hidef-web-25-11-2026.png)](building-control/main/history/hidef-web-25-11-2026.png)
 
 ### Design concepts
 
-- The [desktop wireframe](building-control/main/wireframe-web.svg) and [earlier dark modernization concept](building-control/main/hidef-web.svg) explore hierarchy and navigation; they are not current screenshots.
+- The [desktop wireframe](building-control/main/wireframe-web.svg) and [earlier dark modernization concept](building-control/main/history/hidef-web-24-11-2026.svg) explore hierarchy and navigation; they are not current screenshots.
 - The [light workspace concept](building-control/main/workspace-desktop.svg) and [mobile counterpart](building-control/main/workspace-mobile.svg) explore shared light navigation around a dark scene. That broad direction is implemented, but the illustrations are not pixel-exact specifications.
-- The [editor wireframes](building-control/editor/wireframe-web.svg) and [editor high-fidelity concepts](building-control/editor/hidef-web.svg) preserve earlier layout proposals. They remain design references; the implemented editor includes room resizing and is shown in the current capture below.
+- The [archived editor wireframes](building-control/editor/history/wireframe-web-23-11-2026.svg) and [high-fidelity concepts](building-control/editor/history/hidef-web-24-11-2026.svg) show earlier layouts and a dark theme, not the current light editor. The current implementation includes room resizing and is described in the [editor UI guide](building-control/editor/ui.md).
 
 The [Building Control design guide](building-control/main/design-language.md#proposed-shared-workspace) explains the selected direction and its interaction constraints.
 
@@ -43,7 +43,7 @@ Shared account and building navigation now surrounds the viewer. Light controls 
 
 [![Current Building Control screenshot with shared building navigation and light controls surrounding the dark 3D scene.](../assets/screenshots/building-control.png)](../assets/screenshots/building-control.png)
 
-The [current split-view capture](../assets/screenshots/split-view.png) shows both sites side by side. The [current editor-resize capture](../assets/screenshots/building-editor-resize.png) shows a selected room's bottom-right resize handle. These are implementation captures; the earlier dark-theme concepts and editor high-fidelity drawings below remain illustrative, not screenshots of the final interface.
+The [current split-view capture](../assets/screenshots/split-view.png) shows both sites side by side. The [current editor desktop](building-control/editor/current-desktop.png) and [mobile](building-control/editor/current-mobile.png) captures show the implemented light editor at 1440px and 390px widths. The earlier [room-resize screenshot](building-control/editor/history/resize-capture-03-12-2026.png) predates the inset grip and removed viewer header, so it remains historical evidence rather than current guidance. The dark-theme editor drawings below are superseded concepts, not screenshots of the current interface.
 
 See the [current viewer interactions](../technical/building-control.md#user-interactions) and [editor workflow](building-control/editor/ux.md) for behavior beyond this snapshot.
 
@@ -53,19 +53,27 @@ See the [current viewer interactions](../technical/building-control.md#user-inte
 
 The earlier Lighting overview already grouped controller health, faults, lighting activity, occupancy and recent events into a readable monitoring dashboard. This information hierarchy was a foundation to retain, not a new feature of the shared shell.
 
-[![Historical Lighting overview screenshot with four summary cards, controller cards and recent events.](instrumentation/hidef-web.png)](instrumentation/hidef-web.png)
+[![Historical Lighting overview screenshot with four summary cards, controller cards and recent events.](instrumentation/history/hidef-web-22-11-2026.png)](instrumentation/history/hidef-web-22-11-2026.png)
 
 ### Design concepts
 
-The [desktop wireframe](instrumentation/wireframe-web.svg) and [illustrative mobile layout](instrumentation/hidef-mobile.svg) explore that hierarchy at different sizes. The mobile illustration is a design reference, not a browser capture.
+The [earlier desktop wireframe](instrumentation/history/wireframe-web-23-11-2026.svg), [mobile wireframe](instrumentation/history/wireframe-mobile-23-11-2026.svg), [dimension diagram](instrumentation/history/layout-dimensions-23-11-2026.svg) and [mobile high-fidelity illustration](instrumentation/history/hidef-mobile-23-11-2026.svg) explore the earlier hierarchy without the current traffic panel. They are historical references, not current browser captures.
+
+[![Illustrative traffic-monitor concept with HTTP response-time analytics, a poll-success ring, controller rhythm lanes and observation details.](instrumentation/traffic-monitor-hidef.png)](instrumentation/traffic-monitor-hidef.png)
+
+This traffic-monitor high-fidelity concept introduces the visual direction for the analytics and rhythm map. Its sample percentages, response times, counts and regularly spaced dots are illustrative, not measured telemetry or acceptance evidence. The implementation uses one building-level HTTP lane rather than treating HTTP polls as per-controller measurements; current browser captures below are authoritative for the implemented layout.
 
 ### Current implementation
 
-Instrumentation now sits within the shared account and selected-building context. Its core monitoring information remains, while navigation connects it with the building dashboard and controls. The traffic monitor adds a rolling 60-second view of MQTT messages and HTTP snapshot polls, labelled axes and transport/fault/history legend, filters, pause/resume and expandable interval counts.
+Instrumentation now sits within the shared account and selected-building context. Its core monitoring information remains, while navigation connects it with the building dashboard and controls. The traffic monitor adds a rolling 60-second view of MQTT messages and HTTP snapshot polls, labelled axes and transport/fault/history legend, observation-table filters, pause/resume and expandable interval counts.
 
-[![Current Lighting Instrumentation screenshot with shared navigation, controller health, traffic monitor, lighting activity and recent events.](../assets/screenshots/lighting-instrumentation.png)](../assets/screenshots/lighting-instrumentation.png)
+[![Current desktop Lighting Instrumentation capture with summary cards, paused traffic analytics and rhythm lanes above lighting activity, controller health and recent events.](instrumentation/current-desktop.png)](instrumentation/current-desktop.png)
 
-The separate [traffic capture](../assets/screenshots/traffic-monitor.png) shows application observations, not device pings or packet capture. History is bounded and fault markers come from a separate event snapshot; they do not prove fault onset or clearance. The [traffic specification](../plans/instrumentation-traffic-monitor-spec.md) and [instrumentation technical guide](../technical/building-instrumentation.md#dashboard-information-hierarchy) describe current data, stale/offline states and dashboard behavior; those states cannot all be established by a still image.
+[![Current mobile Lighting Instrumentation capture with stacked traffic analytics, locally scrolling charts and stacked controller and event sections.](instrumentation/current-mobile.png)](instrumentation/current-mobile.png)
+
+These 3 December 2026 captures use the current Instrumentation source with real isolated services and a fictional account, at 1440px desktop and 390px mobile widths. The traffic panel is paused at the same observed window in both images; the rest of the dashboard continues refreshing. The current [desktop](instrumentation/wireframe-web.svg) and [mobile](instrumentation/wireframe-mobile.svg) wireframes and [dimension diagram](instrumentation/layout-dimensions.svg) describe this hierarchy schematically.
+
+The traffic monitor shows application observations, not device pings or packet capture. Its history is bounded, and fault markers come from a separate event snapshot; they do not prove fault onset or clearance. The [traffic specification](../plans/instrumentation-traffic-monitor-spec.md) and [instrumentation technical guide](../technical/building-instrumentation.md#dashboard-information-hierarchy) describe current data, stale/offline states and dashboard behavior; those states cannot all be established by a still image.
 
 ## A shared building workspace
 

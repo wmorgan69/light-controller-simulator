@@ -18,10 +18,12 @@ function mqtt(id: string, time: number, controllerId: string | null, activity = 
   };
 }
 
-function http(id: string, time: number, outcome: 'success' | 'error' | 'received'): TrafficEventDto {
+function http(id: string, time: number, outcome: 'success' | 'error' | 'received',
+  responseTimeMs: number | null = 200): TrafficEventDto {
   return {
     id, timestamp: new Date(time).toISOString(), source: 'http', controllerId: null,
-    activity: outcome === 'error' ? 'snapshot.failed' : 'snapshot.polled', outcome
+    activity: outcome === 'error' ? 'snapshot.failed' : 'snapshot.polled', outcome,
+    responseTimeMs: outcome === 'received' ? null : responseTimeMs
   };
 }
 
@@ -87,6 +89,63 @@ it('uses a right-closed traffic window and keeps the five-second counts accessib
   expect(within(intervalRows[12]).getAllByRole('cell').map(cell => cell.textContent)).toEqual(['0', '1', '0', '0', '0', '0']);
 });
 
+it('graphs measured building snapshot response times and computes reliability from completed HTTP polls', async () => {
+  const { container } = renderMonitor([
+    http('success-one', at - 4000, 'success', 120),
+    http('failure', at - 3000, 'error', 480),
+    http('success-two', at - 2000, 'success', 240),
+    mqtt('message', at - 1000, 'controller-1')
+  ]);
+  await act(async () => {});
+
+  expect(screen.getAllByText('66.7%')).toHaveLength(2);
+  expect(within(container.querySelector('.traffic-metrics') as HTMLElement).getByText('240 ms')).toBeTruthy();
+  expect(container.querySelectorAll('.traffic-metric')).toHaveLength(2);
+  expect(container.querySelector('.traffic-reliability-ring circle.traffic-reliability-success')?.getAttribute('stroke-dasharray'))
+    .toBe('66.66666666666666 100');
+  expect(screen.getAllByText('3 response-time samples')).toHaveLength(2);
+  expect(container.querySelectorAll('.traffic-response-point')).toHaveLength(3);
+  expect(container.querySelector('rect.traffic-response-point.is-error')).toBeTruthy();
+  expect(container.querySelectorAll('circle.traffic-response-point:not(.is-error)')).toHaveLength(2);
+  expect(screen.getByText('One building-level HTTP snapshot response per poll; this is not a per-controller measurement.')).toBeTruthy();
+  expect(screen.getByRole('img', { name: /66.7% success rate: 2 successful and 1 failed HTTP polls/ })).toBeTruthy();
+  fireEvent.click(screen.getByText('View response-time measurements'));
+  const measurements = screen.getByRole('region', { name: 'View response-time measurements' });
+  expect(within(measurements).getAllByRole('row')).toHaveLength(4);
+  expect(within(measurements).getByText('480 ms')).toBeTruthy();
+});
+
+it('keeps unavailable response time and partial reliability history explicit', async () => {
+  const { container } = renderMonitor([
+    http('without-response', at - 3000, 'success', null),
+    http('other', at - 2000, 'received')
+  ], { coverageStart: at - 30000 });
+  await act(async () => {});
+
+  expect(screen.getByText('Unavailable')).toBeTruthy();
+  expect(screen.getByText('No response-time measurements are available in this 60-second window.')).toBeTruthy();
+  expect(screen.getAllByText(/Partial history since/)).toHaveLength(2);
+  expect(container.querySelectorAll('.traffic-response-point')).toHaveLength(0);
+  expect(within(container.querySelector('.traffic-metrics') as HTMLElement).getByText('100.0%')).toBeTruthy();
+});
+
+it('does not present a success rate when there are no completed poll outcomes', async () => {
+  const { container } = renderMonitor([http('other', at - 2000, 'received')]);
+  await act(async () => {});
+
+  expect(within(container.querySelector('.traffic-metrics') as HTMLElement).getByText('—')).toBeTruthy();
+  expect(screen.getByText('No completed poll outcomes in the available history.')).toBeTruthy();
+});
+
+it('keeps degraded controller status visible on the rhythm map', async () => {
+  const { container } = renderMonitor([], { controllers: [controller('controller-1', 'Faulted')] });
+  await act(async () => {});
+
+  const row = container.querySelector('.traffic-timeline-row:not(.traffic-building-row)') as HTMLElement;
+  expect(within(row).getByText('controller-1')).toBeTruthy();
+  expect(within(row).getByText('Faulted')).toBeTruthy();
+});
+
 it('separates MQTT heartbeats from other telemetry in accessible markers, labels and counts', async () => {
   const { container } = renderMonitor([
     mqtt('excluded-heartbeat', at - 60000, 'controller-1', 'telemetry.heartbeat'),
@@ -98,14 +157,18 @@ it('separates MQTT heartbeats from other telemetry in accessible markers, labels
 
   const heartbeat = screen.getByRole('img', { name: /Controller ID: controller-1 .* Heartbeat received/ });
   const otherMessage = screen.getByRole('img', { name: /Controller ID: controller-1 .* Other telemetry message received/ });
+  const timelineRow = heartbeat.closest('.traffic-timeline-row') as HTMLElement;
+  expect(within(timelineRow).getByText('controller-1')).toBeTruthy();
+  expect(within(timelineRow).queryByText('Controller ID: controller-1')).toBeNull();
+  expect(within(timelineRow).queryByText('Healthy')).toBeNull();
   expect(heartbeat.classList.contains('traffic-event-heartbeat')).toBe(true);
   expect(otherMessage.classList.contains('traffic-event-heartbeat')).toBe(false);
   expect(heartbeat.closest('[aria-hidden="true"]')).toBeNull();
   expect((heartbeat as HTMLElement).style.left).toBe((otherMessage as HTMLElement).style.left);
   expect(container.querySelectorAll('.traffic-event-heartbeat')).toHaveLength(1);
   expect(screen.getByText('MQTT: 1 heartbeat, 2 other messages · HTTP: 0 succeeded, 0 failed, 0 other outcomes.')).toBeTruthy();
-  expect(within(container.querySelector('.traffic-legend') as HTMLElement).getByText('MQTT heartbeats')).toBeTruthy();
-  expect(within(container.querySelector('.traffic-legend') as HTMLElement).getByText('Other MQTT messages')).toBeTruthy();
+  expect(within(container.querySelector('.traffic-telemetry-legend') as HTMLElement).getByText('MQTT heartbeats')).toBeTruthy();
+  expect(within(container.querySelector('.traffic-telemetry-legend') as HTMLElement).getByText('Other MQTT messages')).toBeTruthy();
 
   fireEvent.click(screen.getByText('Controller status and MQTT counts'));
   const statusTable = screen.getByRole('region', { name: 'Controller status and MQTT counts' });
@@ -135,13 +198,14 @@ it('aligns both MQTT marker types with their controller guide while keeping coin
 
   const heartbeat = container.querySelector<HTMLElement>('.traffic-event-heartbeat')!;
   const message = container.querySelector<HTMLElement>('.traffic-event-dot:not(.traffic-event-heartbeat)')!;
-  const guide = heartbeat.parentElement!.querySelector<HTMLElement>('.traffic-timeline-guide')!;
-  expect(getComputedStyle(heartbeat).top).toBe(getComputedStyle(guide).top);
-  expect(getComputedStyle(message).top).toBe(getComputedStyle(guide).top);
-  expect(getComputedStyle(heartbeat).color).toBe(getComputedStyle(guide).color);
-  expect(getComputedStyle(message).color).toBe(getComputedStyle(guide).color);
-  expect(Number.parseFloat(getComputedStyle(heartbeat).width)).toBeGreaterThan(Number.parseFloat(getComputedStyle(message).width));
-  expect(Number(getComputedStyle(message).zIndex)).toBeGreaterThan(Number(getComputedStyle(heartbeat).zIndex));
+  const heartbeatGuide = heartbeat.parentElement!.querySelector<HTMLElement>('.traffic-timeline-guide-heartbeats')!;
+  const messageGuide = message.parentElement!.querySelector<HTMLElement>('.traffic-timeline-guide-messages')!;
+  expect(getComputedStyle(heartbeat).top).toBe(getComputedStyle(heartbeatGuide).top);
+  expect(getComputedStyle(message).top).toBe(getComputedStyle(messageGuide).top);
+  expect(getComputedStyle(heartbeat).color).toBe(getComputedStyle(heartbeatGuide).color);
+  expect(getComputedStyle(message).color).toBe(getComputedStyle(messageGuide).color);
+  expect(heartbeat.closest('.traffic-timeline-row')?.textContent).toContain('Heartbeat');
+  expect(message.closest('.traffic-timeline-row')?.textContent).toContain('Other MQTT');
 });
 
 it('keeps MQTT marker colors aligned with the transport legend across differently colored controller rows', async () => {
@@ -153,13 +217,13 @@ it('keeps MQTT marker colors aligned with the transport legend across differentl
   render(<style>{readFileSync(join(process.cwd(), 'src', 'instrumentation', 'ui', 'frontend', 'styles.css'), 'utf8')}</style>);
   await act(async () => {});
 
-  const legend = container.querySelector<HTMLElement>('.traffic-legend-mqtt')!;
-  const mqttColor = getComputedStyle(legend).backgroundColor;
+  const messageColor = getComputedStyle(container.querySelector<HTMLElement>('.traffic-legend-mqtt')!).backgroundColor;
+  const heartbeatColor = getComputedStyle(container.querySelector<HTMLElement>('.traffic-legend-heartbeat')!).backgroundColor;
   const rows = [...container.querySelectorAll<HTMLElement>('.traffic-timeline-row')]
     .filter(row => row.querySelector('.traffic-event-dot'));
-  expect(new Set(rows.map(row => getComputedStyle(row).color)).size).toBeGreaterThan(1);
   for (const marker of container.querySelectorAll<HTMLElement>('.traffic-event-dot')) {
-    expect(getComputedStyle(marker).color).toBe(mqttColor);
+    expect(getComputedStyle(marker).backgroundColor).toBe(
+      marker.classList.contains('traffic-event-heartbeat') ? heartbeatColor : messageColor);
   }
   expect(container.querySelectorAll('.traffic-event-heartbeat')).toHaveLength(4);
 });
@@ -199,15 +263,13 @@ it('shows every HTTP success and failure within a second without treating an emp
   ]);
   await act(async () => {});
 
-  const lastBin = container.querySelector(`.traffic-http-bin[data-interval-start="${at - 1000}"]`)!;
-  expect(lastBin.querySelector('.traffic-http-success')).toBeTruthy();
-  expect(lastBin.querySelector('.traffic-http-error')).toBeNull();
-  const multiOutcomeBin = container.querySelector(`.traffic-http-bin[data-interval-start="${at - 2000}"]`)!;
-  expect(multiOutcomeBin.querySelector('.traffic-http-success')).toBeTruthy();
-  expect(multiOutcomeBin.querySelector('.traffic-http-error')).toBeTruthy();
-  expect(container.querySelector(`.traffic-http-bin[data-interval-start="${at - 3000}"] .traffic-http-other`)).toBeTruthy();
+  const pollMarkers = container.querySelectorAll<HTMLElement>('.traffic-http-dot');
+  expect(pollMarkers).toHaveLength(5);
+  expect(container.querySelectorAll('.traffic-http-dot.is-success')).toHaveLength(2);
+  expect(container.querySelectorAll('.traffic-http-dot.is-error')).toHaveLength(2);
+  expect(container.querySelectorAll('.traffic-http-dot.is-other')).toHaveLength(1);
+  expect(screen.getAllByRole('img', { name: /Building snapshot.*poll failed/ })).toHaveLength(2);
   expect(screen.getAllByText('Other HTTP outcomes').length).toBeGreaterThan(0);
-  expect(container.querySelector(`.traffic-http-bin[data-interval-start="${at - 60000}"]`)).toBeNull();
   fireEvent.click(screen.getByText('HTTP poll outcomes by one-second interval'));
   const rows = within(screen.getByRole('region', { name: 'HTTP poll outcomes by one-second interval' })).getAllByRole('row');
   expect(rows).toHaveLength(61);
@@ -216,21 +278,20 @@ it('shows every HTTP success and failure within a second without treating an emp
   expect(within(rows[60]).getAllByRole('cell').map(cell => cell.textContent)).toEqual(['1', '0', '0']);
 });
 
-it('renders adjacent successful HTTP intervals without artificial gaps', async () => {
+it('draws individual observed HTTP polls as dots in a single building-level lane', async () => {
   const { container } = renderMonitor([
     http('first', at - 1500, 'success'), http('second', at - 500, 'success')
   ]);
-  render(<style>{readFileSync(join(process.cwd(), 'src', 'instrumentation', 'ui', 'frontend', 'styles.css'), 'utf8')}</style>);
   await act(async () => {});
 
-  const bins = [...container.querySelectorAll<HTMLElement>('.traffic-http-bin')].filter(bin =>
-    bin.querySelector('.traffic-http-success'));
-  expect(bins).toHaveLength(1);
-  expect(Number.parseFloat(bins[0].style.width)).toBeCloseTo(2000 / 60000 * 100);
-  expect(getComputedStyle(bins[0]).padding).toBe('0px');
+  const dots = [...container.querySelectorAll<HTMLElement>('.traffic-http-dot')];
+  expect(dots).toHaveLength(2);
+  expect(dots[0].closest('.traffic-timeline-row')?.textContent).toContain('Building snapshot');
+  expect(new Set(dots.map(dot => dot.style.left)).size).toBe(2);
+  expect(container.querySelectorAll('.traffic-http-bin')).toHaveLength(0);
 });
 
-it('keeps empty intervals and different HTTP outcomes visually distinct', async () => {
+it('keeps HTTP outcomes visually distinct without creating markers in empty intervals', async () => {
   const { container } = renderMonitor([
     http('first', at - 4500, 'success'), http('adjacent', at - 3500, 'success'),
     http('mixed-success', at - 1500, 'success'), http('mixed-error', at - 1500, 'error'),
@@ -238,13 +299,9 @@ it('keeps empty intervals and different HTTP outcomes visually distinct', async 
   ]);
   await act(async () => {});
 
-  const runs = [...container.querySelectorAll<HTMLElement>('.traffic-http-bin')];
-  expect(runs.map(run => run.dataset.intervalStart)).toEqual([
-    String(at - 5000), String(at - 2000), String(at - 1000)
-  ]);
-  expect(Number.parseFloat(runs[0].style.width)).toBeCloseTo(2000 / 60000 * 100);
-  expect(runs[1].querySelector('.traffic-http-error')).toBeTruthy();
-  expect(runs[2].querySelector('.traffic-http-error')).toBeNull();
+  expect(container.querySelectorAll('.traffic-http-dot.is-success')).toHaveLength(4);
+  expect(container.querySelectorAll('.traffic-http-dot.is-error')).toHaveLength(1);
+  expect(container.querySelectorAll('.traffic-http-dot')).toHaveLength(5);
 });
 
 it('marks only observed transitions to occupied using a light-bulb icon', async () => {
@@ -329,7 +386,7 @@ it.each([false, true])('does not infer presence from conflicting equal-revision 
   expect(screen.queryByRole('img', { name: /Presence detected in Office/ })).toBeNull();
 });
 
-it('keeps absolute HTTP bins mounted as the rolling window advances and freezes them when paused', async () => {
+it('keeps HTTP dots mounted as the rolling window advances and freezes them when paused', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(at));
   let observedAt = at + 250;
@@ -344,15 +401,13 @@ it('keeps absolute HTTP bins mounted as the rolling window advances and freezes 
     faultRequestedAt={at} controllers={[]} controllerRequestedAt={at} controllerStatusStale={false} />);
   await act(async () => {});
 
-  const firstStart = Math.floor((observedAt - 60000) / 1000) * 1000;
-  const stableStart = firstStart + 10000;
-  const bin = container.querySelector<HTMLElement>(`.traffic-http-bin[data-interval-start="${stableStart}"]`);
+  const bin = container.querySelector<HTMLElement>('.traffic-http-dot');
   expect(bin).toBeTruthy();
   const initialLeft = Number.parseFloat(bin?.style.left ?? '');
 
   observedAt += 1000;
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-  expect(container.querySelector(`.traffic-http-bin[data-interval-start="${stableStart}"]`)).toBe(bin);
+  expect(container.querySelector('.traffic-http-dot')).toBe(bin);
   expect(Number.parseFloat(bin?.style.left ?? '')).toBeLessThan(initialLeft);
 
   fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
@@ -364,7 +419,7 @@ it('keeps absolute HTTP bins mounted as the rolling window advances and freezes 
   expect(container.contains(bin ?? null)).toBe(true);
 });
 
-it('does not animate a previous HTTP run as a different outcome', async () => {
+it('adds a late HTTP failure without replacing previously observed poll dots', async () => {
   vi.useFakeTimers();
   let records = [
     http('first', at - 2500, 'success'), http('second', at - 1500, 'success'),
@@ -379,13 +434,12 @@ it('does not animate a previous HTTP run as a different outcome', async () => {
     faultRequestedAt={at} controllers={[]} controllerRequestedAt={at} controllerStatusStale={false} />);
   await act(async () => {});
 
-  const original = container.querySelector(`.traffic-http-bin[data-interval-start="${at - 3000}"]`);
+  const original = container.querySelector('.traffic-http-dot.is-success');
   expect(original).toBeTruthy();
   records = [...records, http('late-error', at - 2500, 'error')];
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-  const mixed = container.querySelector(`.traffic-http-bin[data-interval-start="${at - 3000}"]`);
-  expect(mixed).not.toBe(original);
-  expect(mixed?.querySelector('.traffic-http-error')).toBeTruthy();
+  expect(container.contains(original)).toBe(true);
+  expect(container.querySelectorAll('.traffic-http-dot.is-error')).toHaveLength(1);
 });
 
 it('uses wall-clock one-second bins with partial edges and counts each boundary event once', async () => {
@@ -400,14 +454,10 @@ it('uses wall-clock one-second bins with partial edges and counts each boundary 
   ], { observedAt, coverageStart: windowStart + 100 });
   await act(async () => {});
 
-  const firstBin = container.querySelector<HTMLElement>(`.traffic-http-bin[data-interval-start="${firstBinStart}"]`)!;
-  expect(container.querySelectorAll('.traffic-http-bin')).toHaveLength(2);
-  expect(Number.parseFloat(firstBin.style.left)).toBe(0);
-  expect(Number.parseFloat(firstBin.style.width)).toBeCloseTo(750 / 60000 * 100);
-  expect(firstBin.querySelector('.traffic-http-success')).toBeTruthy();
-  expect(firstBin.querySelector('.traffic-http-error')).toBeTruthy();
-  expect(container.querySelector(`.traffic-http-bin[data-interval-start="${firstBinStart + 1000}"]`)).toBeNull();
-  expect(container.querySelector(`.traffic-http-bin[data-interval-start="${at}"] .traffic-http-success`)).toBeTruthy();
+  const dots = [...container.querySelectorAll<HTMLElement>('.traffic-http-dot')];
+  expect(dots).toHaveLength(3);
+  expect(dots.filter(dot => dot.classList.contains('is-error'))).toHaveLength(1);
+  expect(dots.some(dot => Number.parseFloat(dot.style.left) === 100)).toBe(true);
 
   fireEvent.click(screen.getByText('HTTP poll outcomes by one-second interval'));
   const rows = within(screen.getByRole('region', { name: 'HTTP poll outcomes by one-second interval' })).getAllByRole('row');
@@ -599,7 +649,12 @@ it('clusters nearby fault icons while preserving each observation time in the la
 it('retries malformed traffic independently without losing the dashboard snapshot', async () => {
   vi.useFakeTimers();
   const fetcher = vi.fn()
-    .mockResolvedValueOnce({ status: 200, ok: true, json: async () => [{ source: 'mqtt' }] })
+    .mockResolvedValueOnce({ status: 200, ok: true, json: async () => ({
+      records: [{
+        id: 'invalid-duration', timestamp, source: 'http', controllerId: null,
+        activity: 'snapshot.polled', outcome: 'success', responseTimeMs: 'slow'
+      }], observedAt: timestamp, coverageStart: timestamp
+    }) })
     .mockResolvedValue({ status: 200, ok: true, json: async () => ({
       records: [], observedAt: timestamp, coverageStart: timestamp
     }) });

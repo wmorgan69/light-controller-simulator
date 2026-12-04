@@ -55,14 +55,15 @@ public sealed class TelemetryStoreRegistry
         }
     }
 
-    public bool RecordTraffic(Guid buildingId, string source, string? controllerId, string activity, string outcome)
+    public bool RecordTraffic(Guid buildingId, string source, string? controllerId, string activity, string outcome,
+        double? responseTimeMs = null)
     {
         lock (gate)
         {
             if (!traffic.TryGetValue(buildingId, out var log)) return false;
             log.Records.Enqueue(new InstrumentationTrafficRecord(
                 Guid.NewGuid().ToString("D"), DateTimeOffset.UtcNow, source,
-                BoundControllerId(controllerId), activity, outcome));
+                BoundControllerId(controllerId), activity, outcome, responseTimeMs));
             while (log.Records.Count > MaximumTrafficRecordsPerBuilding)
                 log.LastEvictedAt = log.Records.Dequeue().Timestamp;
             return true;

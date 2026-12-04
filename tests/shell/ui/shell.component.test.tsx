@@ -337,35 +337,113 @@ it('restores focus after a same-account recheck only when focus stayed on the sh
   vi.stubGlobal('fetch', fetcher);
   render(<AccountBoundary>{() => <label>Draft<input /></label>}</AccountBoundary>);
   const draft = input(await screen.findByLabelText('Draft'));
+  const homeFocus = vi.spyOn(screen.getByRole('link', { name: text.title }), 'focus');
+  const draftFocus = vi.spyOn(draft, 'focus');
   draft.focus();
   fireEvent.focus(window);
   expect(document.activeElement).toBe(screen.getByRole('link', { name: text.title }));
   await act(async () => { resolve(response(200, profile)); });
   expect(document.activeElement).toBe(draft);
+  expect(homeFocus).toHaveBeenCalledWith({ preventScroll: true });
+  expect(draftFocus).toHaveBeenLastCalledWith({ preventScroll: true });
 });
 
-it('waits for retained content to become visible before restoring focus', async () => {
+it.each(['focus', 'visibilitychange'])('restores page and panel scroll after a same-account %s recheck', async event => {
   let resolve!: (response: FetchResponseFixture) => void;
-  let setHidden!: (hidden: boolean) => void;
   const fetcher = fetchMock(async () => response(200, profile));
   fetcher.mockResolvedValueOnce(response(200, profile))
     .mockImplementationOnce(() => new Promise<FetchResponseFixture>(done => { resolve = done; }));
   vi.stubGlobal('fetch', fetcher);
+  vi.stubGlobal('scrollX', 12);
+  vi.stubGlobal('scrollY', 850);
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation((options?: ScrollToOptions | number, y?: number) => {
+    vi.stubGlobal('scrollX', typeof options === 'number' ? options : options?.left ?? 0);
+    vi.stubGlobal('scrollY', typeof options === 'number' ? y ?? 0 : options?.top ?? 0);
+  });
+  render(<AccountBoundary>{() => <div data-testid="panel"><label>Draft<input /></label></div>}</AccountBoundary>);
+  const draft = input(await screen.findByLabelText('Draft'));
+  const panel = screen.getByTestId('panel');
+  panel.scrollTop = 320; panel.scrollLeft = 24;
+  if (event === 'focus') fireEvent.focus(window);
+  else {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    fireEvent(document, new Event('visibilitychange'));
+  }
+  expect(required(draft.closest<HTMLElement>('[data-protected-content]')).hidden).toBe(true);
+  vi.stubGlobal('scrollX', 0); vi.stubGlobal('scrollY', 0);
+  panel.scrollTop = 0; panel.scrollLeft = 0;
+  fireEvent.focus(window);
+  await act(async () => { resolve(response(200, profile)); });
+  expect(scroll).toHaveBeenCalledWith({ left: 12, top: 850, behavior: 'instant' });
+  expect(window.scrollY).toBe(850);
+  expect(panel.scrollTop).toBe(320);
+  expect(panel.scrollLeft).toBe(24);
+});
+
+it.each(['account change', 'permission loss', 'other permission change', 'signed out', 'failed check', 'navigation', 'user scroll'])('does not restore stale scroll after %s during an account recheck', async reason => {
+  let resolve!: (response: FetchResponseFixture) => void;
+  const fetcher = fetchMock(async () => response(200, profile));
+  fetcher.mockResolvedValueOnce(response(200, profile))
+    .mockImplementationOnce(() => new Promise<FetchResponseFixture>(done => { resolve = done; }));
+  vi.stubGlobal('fetch', fetcher);
+  const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  render(<AccountBoundary permission="simulator:read">{() => <label>Draft<input /></label>}</AccountBoundary>);
+  await screen.findByLabelText('Draft');
+  vi.stubGlobal('scrollY', 850);
+  fireEvent.focus(window);
+  vi.stubGlobal('scrollY', 0);
+  if (reason === 'navigation') window.history.replaceState({}, '', '/people');
+  else if (reason === 'user scroll') fireEvent.wheel(window, { deltaY: 100 });
+  const result = reason === 'account change' ? { ...profile, userId: 'other-user' }
+    : reason === 'permission loss' ? { ...profile, permissions: [] }
+      : reason === 'other permission change' ? { ...profile, permissions: ['simulator:read'] } : profile;
+  await act(async () => { resolve(response(reason === 'signed out' ? 401 : reason === 'failed check' ? 503 : 200, result)); });
+  expect(scroll).not.toHaveBeenCalled();
+});
+
+it.each([null, 'Tab', 'Enter', 'PageDown'])('restores delayed content unless keyboard navigation takes over (%s)', async key => {
+  let resolve!: (response: FetchResponseFixture) => void;
+  let setHidden!: (hidden: boolean) => void;
+  let nestedHidden = false;
+  const fetcher = fetchMock(async () => response(200, profile));
+  fetcher.mockResolvedValueOnce(response(200, profile))
+    .mockImplementationOnce(() => new Promise<FetchResponseFixture>(done => { resolve = done; }));
+  vi.stubGlobal('fetch', fetcher);
+  vi.spyOn(window, 'scrollTo').mockImplementation((options?: ScrollToOptions | number) => {
+    if (!nestedHidden && typeof options === 'object') vi.stubGlobal('scrollY', options.top ?? 0);
+  });
   function Content() {
     const [hidden, update] = React.useState(false);
     setHidden = update;
-    return <div hidden={hidden}><label>Draft<input /></label></div>;
+    nestedHidden = hidden;
+    return <><label>Keep<input type="checkbox" /></label>
+      <div hidden={hidden}><div data-testid="panel"><label>Draft<input /></label></div></div></>;
   }
   render(<AccountBoundary>{() => <Content />}</AccountBoundary>);
   const draft = input(await screen.findByLabelText('Draft'));
+  const panel = screen.getByTestId('panel');
   draft.focus();
+  vi.stubGlobal('scrollY', 850);
+  panel.scrollTop = 320;
   fireEvent.focus(window);
   act(() => { setHidden(true); });
+  vi.stubGlobal('scrollY', 0);
+  panel.scrollTop = 0;
   await act(async () => { resolve(response(200, profile)); });
   const home = screen.getByRole('link', { name: text.title });
   expect(document.activeElement).toBe(home);
+  expect(window.scrollY).toBe(0);
+  expect(panel.scrollTop).toBe(0);
+  const checkbox = screen.getByRole('checkbox', { name: 'Keep' });
+  if (key) {
+    fireEvent.keyDown(key === 'PageDown' ? checkbox : home, { key });
+    checkbox.focus();
+    vi.stubGlobal('scrollY', 120);
+  }
   act(() => { setHidden(false); });
-  await waitFor(() => expect(document.activeElement).toBe(draft));
+  await waitFor(() => expect(document.activeElement).toBe(key ? checkbox : draft));
+  expect(window.scrollY).toBe(key ? 120 : 850);
+  expect(panel.scrollTop).toBe(key ? 0 : 320);
 });
 
 it('does not restore delayed focus after the user moves away and back', async () => {

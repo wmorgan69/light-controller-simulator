@@ -6,6 +6,8 @@ import PauseIcon from '@mui/icons-material/Pause';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import CancelOutlinedIcon from '@mui/icons-material/CancelOutlined';
 import LightbulbOutlinedIcon from '@mui/icons-material/LightbulbOutlined';
+import CheckCircleIcon from '@mui/icons-material/CheckCircle';
+import ScheduleIcon from '@mui/icons-material/Schedule';
 import type { ReactElement } from 'react';
 import { apiPath } from './api-path.js';
 import { fetchWithAuthentication } from './auth-session.js';
@@ -47,27 +49,22 @@ interface TimelineController {
   status: string;
 }
 
-interface HttpRun {
-  start: number;
-  end: number;
-  visibleStart: number;
-  visibleEnd: number;
-  success: boolean;
-  error: boolean;
-  other: boolean;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isTrafficEvent(value: unknown): value is TrafficEventDto {
-  return isRecord(value) && typeof value.id === 'string' &&
+  if (!isRecord(value)) return false;
+  const responseTimeMs = value.responseTimeMs;
+  const validResponseTime = responseTimeMs === undefined || responseTimeMs === null ||
+    (typeof responseTimeMs === 'number' && Number.isFinite(responseTimeMs) && responseTimeMs >= 0);
+  return typeof value.id === 'string' &&
     typeof value.timestamp === 'string' && Number.isFinite(Date.parse(value.timestamp)) &&
     (value.source === 'mqtt' || value.source === 'http') &&
     (value.controllerId === null || typeof value.controllerId === 'string') &&
     typeof value.activity === 'string' &&
-    (value.outcome === 'received' || value.outcome === 'success' || value.outcome === 'error');
+    (value.outcome === 'received' || value.outcome === 'success' || value.outcome === 'error') &&
+    validResponseTime && (value.source === 'http' || responseTimeMs == null);
 }
 
 function formatTime(value: number, options?: Intl.DateTimeFormatOptions): string {
@@ -110,6 +107,17 @@ function formatObservationTime(value: number, precise: boolean): string {
   return formatTime(value, precise
     ? { hour: 'numeric', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 }
     : undefined);
+}
+
+function formatResponseTime(value: number): string {
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ms`;
+}
+
+function median(values: number[]): number | null {
+  if (!values.length) return null;
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
 export default function TrafficMonitor({ buildingId, transport, faultEvents, faultRequestedAt,
@@ -250,25 +258,6 @@ export default function TrafficMonitor({ buildingId, transport, faultEvents, fau
     }
   }
 
-  const httpRuns: HttpRun[] = [];
-  for (const bin of httpBins) {
-    const success = bin.success > 0;
-    const error = bin.error > 0;
-    const other = bin.other > 0;
-    if (!success && !error && !other) continue;
-    const previous = httpRuns[httpRuns.length - 1];
-    if (previous && previous.end === bin.start && previous.success === success &&
-        previous.error === error && previous.other === other) {
-      previous.end = bin.start + 1000;
-      previous.visibleEnd = bin.visibleEnd;
-    } else {
-      httpRuns.push({
-        start: bin.start, end: bin.start + 1000, visibleStart: bin.visibleStart,
-        visibleEnd: bin.visibleEnd, success, error, other
-      });
-    }
-  }
-
   const firstFaultObservations = new Map<string, FaultObservation>();
   if (state.kind === 'ready' && faultHistory) {
     for (const event of faultHistory.events) {
@@ -371,10 +360,50 @@ export default function TrafficMonitor({ buildingId, transport, faultEvents, fau
   const httpSuccessCount = events.filter(event => event.source === 'http' && event.outcome === 'success').length;
   const httpErrorCount = events.filter(event => event.source === 'http' && event.outcome === 'error').length;
   const httpOtherCount = events.filter(event => event.source === 'http' && event.outcome === 'received').length;
+  const httpPolls = events.filter(event => event.source === 'http' &&
+    (event.activity === 'snapshot.polled' || event.activity === 'snapshot.failed'));
+  const responseSamples = httpPolls.filter((event): event is TrafficEventDto & { responseTimeMs: number } =>
+    event.outcome !== 'received' && typeof event.responseTimeMs === 'number')
+    .map(event => ({ event, timestamp: Date.parse(event.timestamp), durationMs: event.responseTimeMs }))
+    .sort((left, right) => left.timestamp - right.timestamp);
+  const medianResponseTime = median(responseSamples.map(sample => sample.durationMs));
+  const maximumResponseTime = Math.max(0, ...responseSamples.map(sample => sample.durationMs));
+  const responseStep = maximumResponseTime > 0 ? 10 ** Math.floor(Math.log10(maximumResponseTime)) : 1;
+  const responseAxisMax = Math.max(responseStep, Math.ceil(maximumResponseTime / responseStep) * responseStep);
+  const responsePlot = { left: 52, top: 16, width: 640, height: 164 };
+  const responsePoints = responseSamples.map(sample => ({
+    ...sample,
+    x: responsePlot.left + ((sample.timestamp - windowStart) / 60000) * responsePlot.width,
+    y: responsePlot.top + responsePlot.height * (1 - sample.durationMs / responseAxisMax)
+  }));
+  const responseLine = responsePoints.map(point => `${point.x},${point.y}`).join(' ');
+  const completedPollCount = httpSuccessCount + httpErrorCount;
+  const pollSuccessRate = completedPollCount ? httpSuccessCount / completedPollCount * 100 : null;
+  const trafficHistoryComplete = state.kind === 'ready' && state.coverageStart <= windowStart;
+  const responseTimeTicks = [0, 0.25, 0.5, 0.75, 1];
 
   return <Paper component="section" elevation={0} className="panel traffic-panel" aria-labelledby="trafficTitle">
     <div className="traffic-heading">
-      <div><p className="eyebrow">{t('trafficEyebrow')}</p><h2 id="trafficTitle">{t('trafficTitle')}</h2></div>
+      <div className="traffic-heading-title"><p className="eyebrow">{t('trafficEyebrow')}</p>
+        <h2 id="trafficTitle">{t('trafficTitle')}</h2>
+        <p className="traffic-heading-description">{t('trafficHeadingDescription')}</p>
+      </div>
+      {state.kind === 'ready' && <div className="traffic-metrics" role="group" aria-label={t('trafficMetricsLabel')}>
+        <div className="traffic-metric"><CheckCircleIcon aria-hidden="true" />
+          <div><span>{t('trafficPollSuccessRate')}</span>
+            <strong>{pollSuccessRate === null ? '—' : `${pollSuccessRate.toFixed(1)}%`}</strong>
+            <small>{trafficHistoryComplete ? t('trafficPollReliabilityComplete') : t('trafficPollReliabilityPartial', {
+              time: formatTime(state.coverageStart)
+            })}</small>
+          </div>
+        </div>
+        <div className="traffic-metric"><ScheduleIcon aria-hidden="true" />
+          <div><span>{t('trafficResponseTimeMedian')}</span>
+            <strong>{medianResponseTime === null ? t('trafficResponseTimeUnavailable') : formatResponseTime(medianResponseTime)}</strong>
+            <small>{t('trafficResponseTimeSamples', { count: responseSamples.length })}</small>
+          </div>
+        </div>
+      </div>}
       <div className="traffic-controls">
         <span aria-live="polite" className={`traffic-live${paused || state.kind !== 'ready' ? ' is-unavailable' : ''}`}>{t(paused ? 'trafficPaused' : state.kind === 'error' ? 'trafficUnavailable' : state.kind === 'waiting' ? 'trafficConnecting' : 'trafficLive')}</span>
         <button type="button" onClick={() => setPaused(!paused)}>{paused ? <PlayArrowIcon aria-hidden="true" /> : <PauseIcon aria-hidden="true" />}{t(paused ? 'trafficResume' : 'trafficPause')}</button>
@@ -386,13 +415,101 @@ export default function TrafficMonitor({ buildingId, transport, faultEvents, fau
       <div className={`traffic-transport traffic-transport-http${transport?.httpAvailable ? ' is-connected' : ''}`}><span className="traffic-transport-icon" aria-hidden="true"><CloudOutlinedIcon /></span><div><strong>{t(!transport ? 'trafficHttpUnknown' : transport.httpAvailable ? 'trafficHttpAvailable' : 'trafficHttpUnavailable')}</strong><span>{t('trafficHttpDescription')}</span></div></div>
     </div>
     {state.kind === 'waiting' ? <p>{t('trafficWaiting')}</p> : state.kind === 'error' ? <p role="alert">{t(paused ? 'trafficErrorPaused' : 'trafficError')}</p> : <>
-      <p className="traffic-chart-summary">{t('trafficSnapshotTime', { time: formatTime(state.observedAt) })}</p>
-      <div className="traffic-chart-heading"><h3>{t('trafficChartTitle')}</h3></div>
-      <p className="traffic-chart-summary">{t('trafficTimelineSummary', {
-        heartbeats: t('trafficHeartbeatCount', { count: heartbeatCount }),
-        mqtt: t('trafficMqttMessageCount', { count: mqttCount }),
-        httpSuccess: httpSuccessCount, httpError: httpErrorCount, httpOther: httpOtherCount
-      })}</p>
+      <div className="traffic-analytics">
+        <section className="traffic-analytics-card" aria-labelledby="trafficResponseTimeTitle">
+          <div className="traffic-chart-heading">
+            <h3 id="trafficResponseTimeTitle">{t('trafficResponseTimeTitle')}</h3>
+            <span>{t('trafficResponseTimeSamples', { count: responseSamples.length })}</span>
+          </div>
+          <p className="traffic-chart-summary">{t('trafficResponseTimeDescription')}</p>
+          <p className="traffic-response-scroll-hint">{t('trafficResponseTimeChartScrollHint')}</p>
+          {responseSamples.length ? <div className="traffic-response-chart-scroll" role="region"
+            aria-label={t('trafficResponseTimeTitle')} tabIndex={0}><svg className="traffic-response-chart"
+            viewBox="0 0 720 232" role="img" aria-labelledby="trafficResponseGraphTitle trafficResponseGraphDescription">
+            <title id="trafficResponseGraphTitle">{t('trafficResponseTimeTitle')}</title>
+            <desc id="trafficResponseGraphDescription">{t('trafficResponseTimeChartDescription')}</desc>
+            {responseTimeTicks.map(fraction => {
+              const y = responsePlot.top + responsePlot.height * (1 - fraction);
+              const value = Number((responseAxisMax * fraction).toPrecision(3));
+              return <g key={fraction} aria-hidden="true">
+                <line x1={responsePlot.left} x2={responsePlot.left + responsePlot.width} y1={y} y2={y} />
+                <text x={responsePlot.left - 8} y={y + 4} textAnchor="end">{value}</text>
+              </g>;
+            })}
+            {[0, 15, 30, 45, 60].map(seconds => {
+              const x = responsePlot.left + responsePlot.width * (seconds / 60);
+              return <g key={seconds} aria-hidden="true">
+                <line className="traffic-response-tick" x1={x} x2={x}
+                  y1={responsePlot.top} y2={responsePlot.top + responsePlot.height} />
+                <text x={x} y={responsePlot.top + responsePlot.height + 22} textAnchor="middle">
+                  {seconds === 0 ? t('trafficMinuteAgo') : seconds === 60 ? t('trafficNow')
+                    : t('trafficSecondsCompact', { seconds: 60 - seconds })}
+                </text>
+              </g>;
+            })}
+            <polyline className="traffic-response-line" points={responseLine} aria-hidden="true" />
+            {responsePoints.map(point => {
+              const label = t('trafficResponseTimePoint', {
+                time: formatTime(point.timestamp),
+                duration: formatResponseTime(point.durationMs),
+                outcome: point.event.outcome === 'error' ? t('trafficResponseTimeFailure') : t('trafficResponseTimeSuccess')
+              });
+              return point.event.outcome === 'error'
+                ? <rect key={point.event.id} className="traffic-response-point is-error" x={point.x - 4} y={point.y - 4}
+                  width="8" height="8" transform={`rotate(45 ${point.x} ${point.y})`}><title>{label}</title></rect>
+                : <circle key={point.event.id} className="traffic-response-point" cx={point.x} cy={point.y} r="4">
+                  <title>{label}</title></circle>;
+            })}
+            <text className="traffic-response-axis-title" transform="translate(15 98) rotate(-90)" textAnchor="middle">
+              {t('trafficResponseTimeAxis')}
+            </text>
+          </svg></div> : <p className="traffic-chart-empty">{t('trafficResponseTimeEmpty')}</p>}
+          <div className="traffic-legend traffic-response-legend">
+            <span><i className="traffic-response-legend-success" aria-hidden="true" />{t('trafficResponseTimeSuccess')}</span>
+            <span><i className="traffic-response-legend-failure" aria-hidden="true" />{t('trafficResponseTimeFailure')}</span>
+          </div>
+          {responseSamples.length > 0 && <details className="traffic-response-details">
+            <summary>{t('trafficResponseMeasurements')}</summary>
+            <div className="traffic-table-wrap" role="region" aria-label={t('trafficResponseMeasurements')} tabIndex={0}>
+              <table className="traffic-table"><thead><tr>
+                <th scope="col">{t('trafficTime')}</th><th scope="col">{t('trafficResult')}</th>
+                <th scope="col">{t('trafficResponseDuration')}</th>
+              </tr></thead><tbody>{[...responseSamples].reverse().map(sample => <tr key={sample.event.id}>
+                <td><time dateTime={sample.event.timestamp}>{formatTime(sample.timestamp)}</time></td>
+                <td>{sample.event.outcome === 'error' ? t('trafficResponseTimeFailure') : t('trafficResponseTimeSuccess')}</td>
+                <td>{formatResponseTime(sample.durationMs)}</td>
+              </tr>)}</tbody></table>
+            </div>
+          </details>}
+        </section>
+        <section className="traffic-analytics-card traffic-reliability" aria-labelledby="trafficReliabilityTitle">
+          <h3 id="trafficReliabilityTitle">{t('trafficReliabilityTitle')}</h3>
+          {pollSuccessRate === null ? <p>{t('trafficPollNoResults')}</p> : <>
+            <div className="traffic-reliability-overview">
+              <div className="traffic-reliability-ring" role="img" aria-label={t('trafficPollReliabilityLabel', {
+              rate: `${pollSuccessRate.toFixed(1)}%`, success: httpSuccessCount, failed: httpErrorCount
+              })}>
+                <svg viewBox="0 0 100 100" aria-hidden="true">
+                  <circle className="traffic-reliability-failure" cx="50" cy="50" r="42" />
+                  <circle className="traffic-reliability-success" cx="50" cy="50" r="42"
+                    pathLength="100" strokeDasharray={`${pollSuccessRate} 100`} />
+                </svg>
+                <strong aria-hidden="true">{pollSuccessRate.toFixed(1)}%</strong>
+              </div>
+              <div><strong>{t('trafficPollSuccessRate')}</strong>
+                <div className="traffic-reliability-counts">
+                  <span>{t('trafficPollSuccesses')} <strong>{httpSuccessCount}</strong></span>
+                  <span>{t('trafficPollFailures')} <strong>{httpErrorCount}</strong></span>
+                </div>
+              </div>
+            </div>
+            <p className="traffic-chart-summary">{trafficHistoryComplete ? t('trafficPollReliabilityComplete')
+              : t('trafficPollReliabilityPartial', { time: formatTime(state.coverageStart) })}</p>
+          </>}
+          <p className="traffic-chart-summary">{t('trafficPollReliabilityDefinition')}</p>
+          {httpOtherCount > 0 && <p className="traffic-chart-summary">{t('trafficHttpOther')}: {httpOtherCount}</p>}
+        </section>
+      </div>
       {(controllerHistory === null || controllerHistory.stale) && <p className="traffic-chart-summary">{controllerHistory === null
         ? t('trafficControllerSnapshotUnavailable') : t('trafficControllerSnapshotLastObserved', {
           time: formatTime(controllerHistory.requestedAt)
@@ -402,6 +519,13 @@ export default function TrafficMonitor({ buildingId, transport, faultEvents, fau
       <p className="traffic-chart-summary">{t(faultHistory === null ? 'trafficPresenceUnavailable' : 'trafficPresenceNotice')}</p>
       {httpBins.some(bin => !bin.complete) && <p className="traffic-chart-summary">{t('trafficIncomplete')}</p>}
       <details className="traffic-reading-details"><summary>{t('trafficReadingDetails')}</summary>
+        <p className="traffic-chart-summary">{t('trafficSnapshotTime', { time: formatTime(state.observedAt) })}</p>
+        <p className="traffic-chart-summary">{t('trafficTimelineSummary', {
+          heartbeats: t('trafficHeartbeatCount', { count: heartbeatCount }),
+          mqtt: t('trafficMqttMessageCount', { count: mqttCount }),
+          httpSuccess: httpSuccessCount, httpError: httpErrorCount, httpOther: httpOtherCount
+        })}</p>
+        <p className="traffic-chart-summary">{t('trafficResponseTimeMeasurement')}</p>
         <p className="traffic-description">{t('trafficDescription')}</p>
         <p className="traffic-chart-summary">{t('trafficMqttMarkerSemantics')}</p>
         <p className="traffic-chart-summary">{t('trafficTimelineGuideNote')}</p>
@@ -413,35 +537,39 @@ export default function TrafficMonitor({ buildingId, transport, faultEvents, fau
           count: visibleFaults.length, time: formatTime(faultHistory.requestedAt)
         })}</p>}
       </details>
+      <div className="traffic-rhythm-heading"><h3>{t('trafficChartTitle')}</h3>
+        <div className="traffic-legend traffic-telemetry-legend">
+          <span><i className="traffic-legend-http" aria-hidden="true" />{t('trafficHttpLegend')}</span>
+          <span><i className="traffic-legend-heartbeat" aria-hidden="true" />{t('trafficMqttHeartbeats')}</span>
+          <span><i className="traffic-legend-mqtt" aria-hidden="true" />{t('trafficMqttMessages')}</span>
+          <span><i className="traffic-legend-http-error" aria-hidden="true" />{t('trafficHttpFailure')}</span>
+          <span><i className="traffic-legend-http-other" aria-hidden="true" />{t('trafficHttpOther')}</span>
+          <span><CancelOutlinedIcon className="traffic-legend-fault" aria-hidden="true" />{t('trafficFaultLegend')}</span>
+          <span><LightbulbOutlinedIcon className="traffic-legend-presence" aria-hidden="true" />{t('trafficPresenceLegend')}</span>
+          <span><i className="traffic-legend-incomplete" aria-hidden="true" />{t('trafficIncompleteLegend')}</span>
+        </div>
+      </div>
       <p className="traffic-scroll-hint">{t('trafficTimelineScrollHint')}</p>
       <div className="traffic-timeline-scroll" role="region" aria-label={t('trafficTimelineRegion')} tabIndex={0}>
         <div className={`traffic-timeline${paused ? ' is-paused' : ''}`}>
-          <div className="traffic-axis">
-            <span>{t('trafficMinuteAgo')}</span><span>{t('trafficSecondsAgo', { seconds: 50 })}</span>
-            <span>{t('trafficSecondsAgo', { seconds: 40 })}</span><span>{t('trafficSecondsAgo', { seconds: 30 })}</span>
-            <span>{t('trafficSecondsAgo', { seconds: 20 })}</span><span>{t('trafficSecondsAgo', { seconds: 10 })}</span>
-            <span>{t('trafficNow')}</span>
-          </div>
-          <div className="traffic-timeline-row">
+          <div className="traffic-timeline-row traffic-building-row">
             <span className="traffic-timeline-label">{t('trafficHttpTimelineLabel')}</span>
-            <div className="traffic-timeline-track" aria-hidden="true">
-              <span className="traffic-timeline-guide" aria-hidden="true" />
+            <div className="traffic-timeline-track">
+              <span className="traffic-timeline-guide traffic-timeline-guide-http" aria-hidden="true" />
               {httpBins.filter(bin => !bin.complete).map(bin => <span className="traffic-timeline-incomplete" key={bin.start}
                 style={{
                   left: `${((bin.visibleStart - windowStart) / 60000) * 100}%`,
                   width: `${((bin.visibleEnd - bin.visibleStart) / 60000) * 100}%`
                 }} />)}
-              {httpRuns.map(run => <span className="traffic-http-bin"
-                key={`${run.start}-${Number(run.success)}${Number(run.error)}${Number(run.other)}`}
-                data-interval-start={run.start}
-                style={{
-                  left: `${((run.visibleStart - windowStart) / 60000) * 100}%`,
-                  width: `${((run.visibleEnd - run.visibleStart) / 60000) * 100}%`
-                }}>
-                {run.success && <span className="traffic-http-success" />}
-                {run.error && <span className="traffic-http-error" />}
-                {run.other && <span className="traffic-http-other" />}
-              </span>)}
+              {events.filter(event => event.source === 'http').map(event => {
+                const description = t('trafficEventDotTitle', {
+                  controller: t('trafficBuildingSnapshot'), time: formatTime(Date.parse(event.timestamp)),
+                  activity: trafficActivityLabel(event.activity)
+                });
+                return <span className={`traffic-http-dot is-${event.outcome === 'received' ? 'other' : event.outcome}`}
+                  key={event.id} role="img" aria-label={description} title={description}
+                  style={{ left: `${((Date.parse(event.timestamp) - windowStart) / 60000) * 100}%` }} />;
+              })}
             </div>
           </div>
           {rows.map(row => {
@@ -453,9 +581,15 @@ export default function TrafficMonitor({ buildingId, transport, faultEvents, fau
                 ? t('controllerId', { id: row.id })
                 : t('trafficUnmatchedController', { id: row.id });
             return <div className="traffic-timeline-row" key={controllerRowKey(row.id, row.ambiguousId)}>
-              <span className="traffic-timeline-label">{label}<small className="traffic-controller-status">{row.status}</small></span>
+              <span className="traffic-timeline-label"><strong>{row.id !== null && !row.ambiguousId
+                && snapshotControllers.has(row.id) ? row.id : label}</strong>
+                {row.status !== t('controllerStatusHealthy') && <small className="traffic-controller-status">{row.status}</small>}
+                <span className="traffic-lane-label">{t('trafficHeartbeatLane')}</span>
+                <span className="traffic-lane-label">{t('trafficMessageLane')}</span>
+              </span>
               <div className="traffic-timeline-track">
-                <span className="traffic-timeline-guide" />
+                <span className="traffic-timeline-guide traffic-timeline-guide-messages" />
+                <span className="traffic-timeline-guide traffic-timeline-guide-heartbeats" />
                 {httpBins.filter(bin => !bin.complete).map(bin => <span className="traffic-timeline-incomplete" key={bin.start}
                   style={{
                     left: `${((bin.visibleStart - windowStart) / 60000) * 100}%`,
@@ -497,8 +631,15 @@ export default function TrafficMonitor({ buildingId, transport, faultEvents, fau
               </div>
             </div>;
           })}
+          <div className="traffic-axis">
+            <span>{t('trafficMinuteAgo')}</span><span>{t('trafficSecondsAgo', { seconds: 50 })}</span>
+            <span>{t('trafficSecondsAgo', { seconds: 40 })}</span><span>{t('trafficSecondsAgo', { seconds: 30 })}</span>
+            <span>{t('trafficSecondsAgo', { seconds: 20 })}</span><span>{t('trafficSecondsAgo', { seconds: 10 })}</span>
+            <span>{t('trafficNow')}</span>
+          </div>
         </div>
       </div>
+      <p className="traffic-building-note">{t('trafficBuildingRhythmNote')}</p>
       <details className="traffic-controller-details"><summary>{t('trafficControllerDetails')}</summary>
         <div className="traffic-table-wrap" role="region" aria-label={t('trafficControllerDetails')} tabIndex={0}>
           <table className="traffic-table"><thead><tr>
@@ -598,21 +739,12 @@ export default function TrafficMonitor({ buildingId, transport, faultEvents, fau
           </tr>)}</tbody></table>
         </div>}
       </details>
-      <div className="traffic-legend">
-        <span><i className="traffic-legend-heartbeat" aria-hidden="true" />{t('trafficMqttHeartbeats')}</span>
-        <span><i className="traffic-legend-mqtt" aria-hidden="true" />{t('trafficMqttMessages')}</span>
-        <span><i className="traffic-legend-http" aria-hidden="true" />{t('trafficHttpSuccess')}</span>
-        <span><i className="traffic-legend-http-error" aria-hidden="true" />{t('trafficHttpFailure')}</span>
-        <span><i className="traffic-legend-http-other" aria-hidden="true" />{t('trafficHttpOther')}</span>
-        <span><CancelOutlinedIcon className="traffic-legend-fault" aria-hidden="true" />{t('trafficFaultLegend')}</span>
-        <span><LightbulbOutlinedIcon className="traffic-legend-presence" aria-hidden="true" />{t('trafficPresenceLegend')}</span>
-        <span><i className="traffic-legend-incomplete" aria-hidden="true" />{t('trafficIncompleteLegend')}</span>
-      </div>
       <div className="traffic-filters" role="group" aria-label={t('trafficFilterLabel')}>
         {(['all', 'mqtt', 'http', 'error'] as const).map(value => <button key={value} type="button"
           aria-pressed={filter === value} onClick={() => setFilter(value)}>{t(`trafficFilter${value[0].toUpperCase()}${value.slice(1)}`)}</button>)}
       </div>
-      {visible.length ? <div className="traffic-table-wrap" role="region" aria-label={t('trafficTableLabel')} tabIndex={0}>
+      {visible.length ? <><p className="traffic-table-scroll-hint">{t('trafficTableScrollHint')}</p>
+        <div className="traffic-table-wrap" role="region" aria-label={t('trafficTableLabel')} tabIndex={0}>
         <table className="traffic-table"><thead><tr>
           <th scope="col">{t('trafficTime')}</th><th scope="col">{t('trafficSource')}</th>
           <th scope="col">{t('trafficTarget')}</th><th scope="col">{t('trafficActivity')}</th><th scope="col">{t('trafficResult')}</th>
@@ -626,7 +758,7 @@ export default function TrafficMonitor({ buildingId, transport, faultEvents, fau
               : event.controllerId}</td>
           <td>{trafficActivityLabel(event.activity)}</td><td><span className={`traffic-badge traffic-badge-${event.outcome}`}>{t(`trafficOutcome${event.outcome[0].toUpperCase()}${event.outcome.slice(1)}`)}</span></td>
         </tr>)}</tbody></table>
-      </div> : <p>{t('trafficNoEvents')}</p>}
+      </div></> : <p>{t('trafficNoEvents')}</p>}
       <p className="traffic-note">{t('trafficVisibleCount', { shown: visible.length, total: events.length })}</p>
     </>}
   </Paper>;

@@ -56,19 +56,31 @@ Select an image to view it at full size. These captures use real services and si
   </tr>
   <tr>
     <th scope="col">Building Control</th>
-    <th scope="col">Lighting Instrumen<wbr>tation</th>
+    <th scope="col">Users &amp; access</th>
   </tr>
   <tr>
     <td valign="top">
-      <a href="docs/assets/screenshots/building-control.png"><img src="docs/assets/screenshots/building-control.png" width="640" alt="Four-floor Building Control overview with Collaboration Space occupied"></a>
+      <a href="docs/assets/screenshots/building-control.png"><img src="docs/assets/screenshots/building-control.png" width="640" alt="Four-floor Building Control overview with no occupied rooms"></a>
     </td>
     <td valign="top">
+      <a href="docs/assets/screenshots/people-access-invitations.png"><img src="docs/assets/screenshots/people-access-invitations.png" width="640" alt="Users and access page showing building invitations and invitation roles"></a>
+    </td>
+  </tr>
+  <tr>
+    <th scope="col">Lighting Instrumen<wbr>tation</th>
+    <th scope="col">Split view</th>
+  </tr>
+  <tr>
+    <td valign="top">
       <a href="docs/assets/screenshots/lighting-instrumentation.png"><img src="docs/assets/screenshots/lighting-instrumentation.png" width="640" alt="Lighting Instrumentation with four controllers, six lights on, one occupied room and no active faults"></a>
+    </td>
+    <td valign="top">
+      <a href="docs/assets/screenshots/split-view.png"><img src="docs/assets/screenshots/split-view.png" width="640" alt="Building Control and Lighting Instrumentation displayed side by side"></a>
     </td>
   </tr>
 </table>
 
-Current workspace captures also show [Building Control beside Lighting Instrumentation](docs/assets/screenshots/split-view.png) and [resizing a selected editor room](docs/assets/screenshots/building-editor-resize.png). Split view requires a viewport at least `1200px` wide; it closes below that width and when the editor opens. The [UX references](docs/ux/README.md) distinguish current implementation captures from earlier design concepts and historical screenshots.
+Current workspace captures also show the [current editor desktop](docs/ux/building-control/editor/current-desktop.png) and [mobile](docs/ux/building-control/editor/current-mobile.png) views. The earlier [editor room-resize screenshot](docs/ux/building-control/editor/history/resize-capture-03-12-2026.png) is historical. Split view requires a viewport at least `1200px` wide; it closes below that width and when the editor opens. The [UX references](docs/ux/README.md) distinguish current implementation captures from earlier design concepts and historical screenshots.
 
 [Watch the demos](https://wmorgan69.github.io/light-controller-simulator/demo.html) in focused chapters: test-OIDC sign-in and Map privacy, creating and activating a four-floor community building, then split-view presence; split-view presence and sensor faults with traffic pause/resume; and resizing a prepared warehouse room from 14 × 8 m to 16 × 10 m, undo/redo, saving/activation and 3D inspection. The one-room/one-light studio and warehouse draft are prepared before recording. The warehouse already has two offices and ten lights (eight warehouse lights and one per office); their construction, doors and walkways are not demonstrated.
 
@@ -183,6 +195,7 @@ Open `http://localhost:5080/` and sign in with the bootstrapped Auth0 administra
 ## Documentation
 
 - [Documentation home](docs/README.md)
+- [Git workflows and pull request checks](docs/technical/git-workflows.md)
 - Plans
   - [Project plan](docs/plans/plan.md)
   - [Development environment specification](docs/plans/development-environment-spec.md)

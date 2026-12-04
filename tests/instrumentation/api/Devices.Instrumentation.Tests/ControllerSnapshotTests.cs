@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -405,6 +406,34 @@ public sealed class ControllerSnapshotTests
     }
 
     [Fact]
+    public async Task HttpResponseTimeIncludesBodyBufferingButExcludesTokenAcquisitionAndParsing()
+    {
+        var store = CreateStore();
+        var stores = new TelemetryStoreRegistry(TelemetryTestDatabase.BuildingId, store);
+        var clock = new TestClock(new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var headerDuration = TimeSpan.FromMilliseconds(10);
+        var bodyDuration = TimeSpan.FromMilliseconds(25);
+        using var http = new HttpClient(new Handler(_ =>
+        {
+            clock.Advance(headerDuration);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new TimeAdvancingContent("{", clock, bodyDuration)
+            };
+        }))
+        { BaseAddress = new Uri("http://simulator") };
+        var subscriber = new TelemetrySubscriber(NullLogger<TelemetrySubscriber>.Instance,
+            TelemetryTestDatabase.Configuration(), stores,
+            new AdvancingTokenProvider(clock, TimeSpan.FromMinutes(1)), clock);
+
+        await Assert.ThrowsAnyAsync<JsonException>(() => subscriber.PollOnceAsync(http, CancellationToken.None));
+
+        var record = Assert.Single(stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records);
+        Assert.Equal("error", record.Outcome);
+        Assert.Equal((headerDuration + bodyDuration).TotalMilliseconds, record.ResponseTimeMs);
+    }
+
+    [Fact]
     public async Task PollUsesScopedSnapshotAndNeverFallsBackToLegacyRoutes()
     {
         var store = CreateStore();
@@ -442,6 +471,7 @@ public sealed class ControllerSnapshotTests
                 Assert.Null(record.ControllerId);
                 Assert.Equal("snapshot.polled", record.Activity);
                 Assert.Equal("success", record.Outcome);
+                Assert.True(record.ResponseTimeMs is >= 0);
                 Assert.Equal(TimeSpan.Zero, record.Timestamp.Offset);
             });
         await subscriber.PollOnceAsync(http, CancellationToken.None);
@@ -451,12 +481,14 @@ public sealed class ControllerSnapshotTests
         await Assert.ThrowsAsync<HttpRequestException>(() => subscriber.PollOnceAsync(http, CancellationToken.None));
         Assert.Equal("snapshot.failed", stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records[^1].Activity);
         Assert.Equal("error", stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records[^1].Outcome);
+        Assert.Null(stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records[^1].ResponseTimeMs);
         Assert.Equal(new[] { snapshotPath }, calls);
         Assert.Equal(2, store.GetSnapshot().Count);
         calls.Clear();
         mode = 2;
         await Assert.ThrowsAsync<InvalidDataException>(() => subscriber.PollOnceAsync(http, CancellationToken.None));
         Assert.Equal("error", stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records[^1].Outcome);
+        Assert.True(stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records[^1].ResponseTimeMs is >= 0);
         Assert.Equal(new[] { snapshotPath }, calls);
         Assert.Equal(2, store.GetSnapshot().Count);
         calls.Clear();
@@ -469,6 +501,7 @@ public sealed class ControllerSnapshotTests
         mode = 4;
         await Assert.ThrowsAsync<HttpRequestException>(() => subscriber.PollOnceAsync(http, CancellationToken.None));
         Assert.Equal("error", stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records[^1].Outcome);
+        Assert.True(stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records[^1].ResponseTimeMs is >= 0);
         Assert.Equal(new[] { snapshotPath }, calls);
         Assert.Single(store.GetSnapshot());
         var recordsBeforeUnknownBuilding = stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records.Count;
@@ -514,11 +547,53 @@ public sealed class ControllerSnapshotTests
             Task.FromResult(respond(request));
     }
 
+    private sealed class AdvancingTokenProvider(TestClock clock, TimeSpan duration) : IInstrumentationM2MTokenProvider
+    {
+        public Task<string> GetTokenAsync(CancellationToken cancellationToken)
+        {
+            clock.Advance(duration);
+            return Task.FromResult("test-access-token");
+        }
+    }
+
+    private sealed class TimeAdvancingContent(string content, TestClock clock, TimeSpan duration) : HttpContent
+    {
+        private readonly byte[] contentBytes = Encoding.UTF8.GetBytes(content);
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            WriteContentAsync(stream, CancellationToken.None);
+
+        protected override Task SerializeToStreamAsync(
+            Stream stream, TransportContext? context, CancellationToken cancellationToken) =>
+            WriteContentAsync(stream, cancellationToken);
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = contentBytes.Length;
+            return true;
+        }
+
+        private async Task WriteContentAsync(Stream stream, CancellationToken cancellationToken)
+        {
+            await stream.WriteAsync(contentBytes, cancellationToken);
+            clock.Advance(duration);
+        }
+    }
+
     private sealed class TestClock(DateTimeOffset now) : TimeProvider
     {
         private DateTimeOffset current = now;
+        private long timestampTicks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override DateTimeOffset GetUtcNow() => current;
-        public void Advance(TimeSpan duration) => current += duration;
+        public override long GetTimestamp() => timestampTicks;
+
+        public void Advance(TimeSpan duration)
+        {
+            current += duration;
+            timestampTicks += duration.Ticks;
+        }
     }
 
     private sealed class CaptureLogger : ILogger<TelemetryStore>

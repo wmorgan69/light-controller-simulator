@@ -55,9 +55,9 @@
 <body>
   <main>
     <h1>Building Systems Demos</h1>
-    <p>Three application walkthroughs, each under a minute. These recordings use an isolated Compose stack, a synthetic administrator and the repository's test OIDC issuer, not live Auth0 password entry or MFA. API calls, database saves and simulated-device telemetry run through the real services. The refreshed map captures load real MapTiler imagery after consent, with provider and data attribution. Videos use VP9 WebM and have no audio; text summaries are provided below.</p>
-    <h2>Sign in, map privacy, building creation and split view</h2>
-    <p>Review Map privacy, create and activate a four-floor community centre, then use Split view to see room presence update live monitoring alongside Building Control. A single-storey studio is prepared before recording. Chapters pause on important results rather than rushing through unrelated pages. The Carrigaline, Cork coordinates are illustrative, not surveyed footprints; real Auth0 challenges and email delivery are not demonstrated.</p>
+    <p>Three application walkthroughs, each no longer than five minutes. These recordings use an isolated Compose stack, a synthetic administrator and the repository's test OIDC issuer, not live Auth0 password entry or MFA. API calls, database saves and simulated-device telemetry run through the real services. The refreshed map captures load real MapTiler imagery after consent, with provider and data attribution. Videos use VP9 WebM and have no audio; text summaries are provided below.</p>
+    <h2>Sign in, create two buildings, then explore users and access</h2>
+    <p>Create a single-storey studio, add its room and light, activate it and inspect the resulting building. Then create a four-storey community centre from the default template, inspect its floors and activate it. After each build, the dashboard shows the selected building on a real map in Carrigaline, Ireland; the illustrative locations are about 34 metres apart. Split view shows presence and a sensor fault updating live monitoring, then scrolls through Instrumentation. Finish with the Users screen and building access tabs, without submitting invitations or changing roles. Real Auth0 challenges and email delivery are not demonstrated.</p>
     <video controls preload="metadata" playsinline poster="assets/screenshots/building-dashboard.png" aria-label="Sign in, map privacy, building creation and live split-view walkthrough">
       <source src="assets/videos/signin-create-building.webm" type='video/webm; codecs="vp9"'>
     </video>
@@ -66,14 +66,14 @@
       <summary>Text summary of sign-in and building creation</summary>
       <ol>
         <li>Start on the signed-out landing page and choose Sign in. The isolated test issuer completes the OIDC flow without collecting a password.</li>
-        <li>Review the first-use Map privacy disclosure and MapTiler policy link, then choose Load map. No map imagery is requested before consent.</li>
-        <li>Add Carrigaline Community Centre with optional coordinates, using Create building and open editor. The existing studio is a prepared fixture, not created during this recording.</li>
-        <li>Choose Start with default building, then Save and activate the four-floor design. The recording script verifies the active floor count through the real API.</li>
-        <li>Select Floor 3, open Split view and turn on Collaboration Space presence. Monitoring beside the controls reports one occupied room, no active faults and six lights on.</li>
+        <li>Create a studio at 51.8139, -8.3986 using Create building and open editor, add a room and light, save and activate, then inspect the one-storey building in 3D and on the dashboard map. Load map only after the privacy disclosure.</li>
+        <li>Create a second building about 34 metres away at 51.81412, -8.39825. Choose Start with default building, inspect the first and fourth floor plans, then Save and activate and view the four-storey building and its dashboard map. The script verifies both active designs, floor counts and coordinates through the real API.</li>
+        <li>Select Floor 3, open Split view and turn on Collaboration Space presence. Monitoring reports one occupied room, no active faults and six lights on. Enable the sensor fault: monitoring reports one active fault, zero occupied rooms and six lights on. Scroll down to inspect traffic analytics, the timeline, the Floor 3 fault and recent events.</li>
+        <li>Open Users &amp; access: inspect Users, then Building access Members and Invitations. These are read-only demonstrations; no invitation is sent.</li>
       </ol>
     </details>
     <h2>Building lighting and instrumentation</h2>
-    <p>Select Floor 3 and watch presence and a sensor fault update live Instrumentation in Split view. Then inspect the current traffic timeline, pause it and resume. Results remain visible for several seconds. This is one continuous recording of the same isolated building and live telemetry, not separately staged dashboard footage.</p>
+    <p>Select Floor 3 and watch presence and a sensor fault update live Instrumentation in Split view. Then inspect the current traffic timeline, pause it and resume. Short pauses keep the results visible. This is one continuous recording of the same isolated building and live telemetry, not separately staged dashboard footage.</p>
     <video controls preload="metadata" playsinline poster="assets/screenshots/building-control.png" aria-label="Building lighting and instrumentation walkthrough">
       <source src="assets/videos/building-lighting-demo.webm" type='video/webm; codecs="vp9"'>
     </video>
@@ -81,26 +81,26 @@
     <details>
       <summary>Text summary of the walkthrough</summary>
       <ol>
-        <li>Inspect the complete building, select Floor 3 and open Split view.</li>
+        <li>Start with the complete building and live monitoring already in Split view, then select Floor 3.</li>
         <li>Turn on Collaboration Space presence; six lights turn on and the adjacent dashboard reports one occupied room.</li>
         <li>Enable its sensor fault and see one active fault and zero occupied rooms; the six lights remain on.</li>
         <li>Exit Split view and inspect the traffic lanes, then pause and resume. MQTT heartbeats/messages, HTTP outcomes, fault observations and observed occupied transitions are separate. Missing history is identified; these are not device pings or packet capture, and fault markers do not indicate clearance.</li>
       </ol>
     </details>
-    <h2>Resize a warehouse room and activate the design</h2>
-    <p>A prepared one-floor draft contains a warehouse, two offices and ten lights in a 24-by-12-metre building. Drag the selected room's bottom-right corner from 14 by 8 to 16 by 10 metres, inspect Undo and Redo, then Save and activate and inspect the persisted result in 3D. Preparation is outside the recording; the resize is a real pointer interaction. The test issuer supplies MFA claims rather than demonstrating a live MFA challenge.</p>
-    <video controls preload="metadata" playsinline poster="assets/screenshots/building-editor-resize.png" aria-label="Resizing a warehouse room, undoing and redoing, saving and activating">
+    <h2>Build a floor, resize a warehouse room and activate</h2>
+    <p>Create a 24-by-12-metre building, add a warehouse and two offices, and place ten lights. Drag the warehouse's bottom-right corner from 14 by 8 to 16 by 10 metres, inspect Undo and Redo, then Save and activate and inspect the persisted result in 3D. The resize is a real pointer interaction. The test issuer supplies MFA claims rather than demonstrating a live MFA challenge.</p>
+    <video controls preload="metadata" playsinline poster="ux/building-control/editor/current-desktop.png" aria-label="Building a floor, resizing a warehouse room, undoing and redoing, saving and activating">
       <source src="assets/videos/building-editor-demo.webm" type='video/webm; codecs="vp9"'>
     </video>
     <p>If the video doesn't play, <a href="assets/videos/building-editor-demo.webm">download the editor walkthrough</a>.</p>
     <details>
       <summary>Text summary of the editor walkthrough</summary>
       <ol>
-        <li>Inspect the prepared draft: a 14-by-8-metre warehouse with eight lights and two offices with one light each.</li>
+        <li>Create the building and floor: add a 14-by-8-metre warehouse, two offices, eight warehouse lights and one light in each office.</li>
         <li>Drag the Warehouse resize handle to 16 by 10 metres; its fixtures remain inside the room.</li>
         <li>Undo, reselect the room, then Redo and reselect to inspect the restored dimensions.</li>
         <li>Save and activate. The script verifies the active room dimensions and ten persisted lights through the API.</li>
-        <li>Exit the editor and inspect the active one-floor building in 3D.</li>
+        <li>Open Building Control and inspect the active one-floor building in 3D.</li>
       </ol>
     </details>
     <h2>More application screenshots</h2>
@@ -110,8 +110,8 @@
       <figcaption>The saved warehouse editor: one floor, a resized warehouse, two offices and ten lights.</figcaption>
     </figure>
     <figure>
-      <a href="assets/screenshots/building-editor-resize.png"><img src="assets/screenshots/building-editor-resize.png" loading="lazy" alt="Selected Warehouse room after dragging its resize handle to 16 by 10 metres"></a>
-      <figcaption>The selected room's corner handle and precise dimensions in Properties.</figcaption>
+      <a href="ux/building-control/editor/history/resize-capture-03-12-2026.png"><img src="ux/building-control/editor/history/resize-capture-03-12-2026.png" loading="lazy" alt="Historical editor resize capture showing the selected Warehouse room with its earlier resize handle and viewer header"></a>
+      <figcaption>Historical resize screenshot: the inset grip and removal of the viewer header are not shown.</figcaption>
     </figure>
     <figure>
       <a href="assets/screenshots/split-view.png"><img src="assets/screenshots/split-view.png" loading="lazy" alt="Building Control and live Lighting Instrumentation displayed side by side for the same building"></a>
@@ -138,16 +138,12 @@
       <figcaption>The activated single-storey studio prepared before the sign-in walkthrough.</figcaption>
     </figure>
     <figure>
-      <a href="assets/screenshots/single-storey-editor.png"><img src="assets/screenshots/single-storey-editor.png" loading="lazy" alt="Saved one-floor studio design with its room, sensor and light"></a>
+      <a href="assets/screenshots/single-storey-editor.png"><img src="assets/screenshots/single-storey-editor.png" loading="lazy" alt="Full-page editor capture of the saved one-floor Carrigaline Studio design with its room, sensor and light"></a>
       <figcaption>The studio's one-floor editor, separate from the warehouse example above.</figcaption>
     </figure>
     <figure>
-      <a href="assets/screenshots/lighting-instrumentation-fault.png"><img src="assets/screenshots/lighting-instrumentation-fault.png" loading="lazy" alt="Live monitoring showing one sensor fault, six lights on and zero occupied rooms"></a>
-      <figcaption>Live sensor-fault telemetry: the sensor stops reporting occupancy while its lights remain on.</figcaption>
-    </figure>
-    <figure>
-      <a href="assets/screenshots/traffic-monitor.png"><img src="assets/screenshots/traffic-monitor.png" loading="lazy" alt="Live traffic timeline with controller lanes, MQTT heartbeat and message observations, HTTP outcomes, fault and occupied markers"></a>
-      <figcaption>The rolling 60-second traffic view. History is bounded and may be incomplete; fault markers use a separate event snapshot and do not replace the active-fault summary.</figcaption>
+      <a href="assets/screenshots/lighting-instrumentation-fault.png"><img src="assets/screenshots/lighting-instrumentation-fault.png" loading="lazy" alt="Live monitoring showing one sensor fault, six lights on and one occupied room"></a>
+      <figcaption>Live sensor-fault telemetry on Floor 2, with a separate occupied room on Floor 1.</figcaption>
     </figure>
     <figure>
       <a href="assets/screenshots/people-access-members.png"><img src="assets/screenshots/people-access-members.png" loading="lazy" alt="People and access Members tab with the synthetic owner's Modify controls open"></a>
@@ -157,6 +153,7 @@
       <a href="assets/screenshots/people-access-invitations.png"><img src="assets/screenshots/people-access-invitations.png" loading="lazy" alt="People and access Invitations tab with a pending Viewer invitation to a fictional address"></a>
       <figcaption>A persisted fictional invitation; no real email delivery or acceptance is demonstrated.</figcaption>
     </figure>
+    <p>Repeatable scripts: <a href="assets/videos/signin-create-building.mjs">creation</a>, <a href="assets/videos/building-lighting-demo.mjs">lighting</a> and <a href="assets/videos/building-editor-demo.mjs">editor</a>. See the <a href="README.md#repeat-the-recordings">recording instructions</a>.</p>
     <p><a href="https://github.com/wmorgan69/light-controller-simulator">View the project on GitHub</a></p>
   </main>
 </body>

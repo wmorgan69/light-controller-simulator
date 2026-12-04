@@ -4,7 +4,8 @@ public sealed record InstrumentationTrafficRecord(
     string Source,
     string? ControllerId,
     string Activity,
-    string Outcome);
+    string Outcome,
+    double? ResponseTimeMs);
 
 public sealed record InstrumentationTrafficSnapshot(
     DateTimeOffset ObservedAt,

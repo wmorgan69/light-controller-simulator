@@ -12,11 +12,11 @@ These concepts informed the implemented landing page. It presents an introductio
 
 ## Proposed navigation flow
 
-![Superseded flow proposal showing sign-in, building selection, Control and Instrumentation destinations, and an obsolete explicit editor-entry and MFA sequence.](navigation-flow.svg)
+![Superseded flow proposal showing sign-in, building selection, Control and Instrumentation destinations, and an obsolete explicit editor-entry and MFA sequence.](history/navigation-flow-02-12-2026.svg)
 
 **The diagram is a superseded proposal, not the current editor flow.** Sign in through the gateway, then select an authorized building from the list or available map. Open Control or Instrumentation for that building, or choose **Edit design** when permitted; the dashboard opens the editor directly. Loading its authorized read-only design does not require MFA or reconcile pending mutations. MFA is checked when a protected action is submitted; successful same-account verification refreshes access and returns the user to review the draft and explicitly submit again. Authentication failure and denied or unavailable access are explained rather than treated as success. See the [editor verification design](../building-dashboard/mfa-editing.md) and [SPA specification](../../plans/microsite-spa-spec.md#proposed-workspace-ux-refresh) for current safeguards.
 
-The [full-size historical flow proposal](navigation-flow.svg) can be opened separately.
+The [full-size historical flow proposal](history/navigation-flow-02-12-2026.svg) can be opened separately.
 
 ## Building-site heading alternatives
 
@@ -54,6 +54,8 @@ Each site loads `/api/accounts/me`. Loading, signed-out, forbidden, unavailable 
 An open building editor refreshes its status immediately after authorization recovers. While the status is being rechecked or the check has failed, old activation and cleanup details and their retry actions are hidden; a failed check offers a status refresh without discarding the draft. If a failed check removes a focused status control, focus moves to the refresh action or status; if a successful check removes one, focus moves to Design status details. A manual refresh does not take focus back after the user moves elsewhere. Follow-up status reads and live refreshes from an already-started retry wait for recovery; a different account does not inherit them.
 
 Protected menus, drawers and tooltips are contained within that same hidden boundary. Device polling pauses while the account is unavailable and resumes on recovery. Concurrent account rechecks are coalesced, with a follow-up check when another authentication event arrives during an in-flight check.
+
+Returning from another window or a screen-capture tool still checks account access. Once the same account is confirmed on the same page, the page and scrolled panels return to their previous positions; restoring keyboard focus does not scroll to the header or a focused field. Nested building checks may finish afterward, so their scroll restoration waits for retained content to become available. Navigation, sign-out, failed checks or changed account permissions do not carry old positions into a different context. Deliberately scrolling or using keyboard navigation or activation during recovery, or clicking after the workspace reappears, cancels any remaining automatic scroll restoration.
 
 Ordinary navigation between the separately built sites stays in the same tab. Dirty work requires confirmation before leaving, and pending work can block navigation. Reauthentication can open in another tab to retain work. Sign-out opens a provider window before ending the local session; if pop-ups are blocked, no sign-out request is sent. The original page remains available for reauthentication. Sign-out failures distinguish a confirmed local sign-out from an unconfirmed outcome and advise separate provider sign-out when needed. Closing or reloading the original page still loses unsaved work.
 

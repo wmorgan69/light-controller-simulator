@@ -66,7 +66,7 @@ Navigation and status-panel padding is `1rem`, reduced to `.75rem` for the statu
 
 ## Layout diagram
 
-![Earlier dimensioned simulator layout concept showing a desktop navigation column and narrow stacked navigation.](layout-dimensions.svg)
+![Earlier dimensioned simulator layout concept showing a desktop navigation column and narrow stacked navigation.](history/layout-dimensions-23-11-2026.svg)
 
 The diagram is an earlier schematic and does not reflect the current drawer or column width. The inspector appears within the scene when a room is selected.
 
@@ -102,9 +102,9 @@ These are intrinsic asset canvas sizes, not viewport requirements or CSS breakpo
 |---|---|
 | [Desktop wireframe](wireframe-web.svg) | `1200 × 960` SVG units |
 | [Mobile wireframe](wireframe-mobile.svg) | `390 × 1630` SVG units |
-| [Historical desktop screenshot](hidef-web.png) | `1440 × 1100` pixels |
-| [Proposed desktop high fidelity](hidef-web.svg) | `1400 × 900` SVG units |
-| [Proposed mobile high fidelity](hidef-mobile.svg) | `390 × 1960` SVG units |
+| [Historical desktop screenshot](history/hidef-web-25-11-2026.png) | `1440 × 1100` pixels |
+| [Earlier desktop high fidelity](history/hidef-web-24-11-2026.svg) | `1400 × 900` SVG units |
+| [Earlier mobile high fidelity](history/hidef-mobile-23-11-2026.svg) | `390 × 1960` SVG units |
 
 The proposed images are illustrative designs, not browser captures. The mobile image includes a separate drawer-open example.
 

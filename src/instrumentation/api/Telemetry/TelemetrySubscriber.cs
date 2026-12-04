@@ -19,6 +19,7 @@ public sealed class TelemetrySubscriber : IHostedService
     private readonly IConfiguration configuration;
     private readonly TelemetryStoreRegistry stores;
     private readonly IInstrumentationM2MTokenProvider tokenProvider;
+    private readonly TimeProvider clock;
     private readonly MqttCredentials? credentials;
     private IMqttClient? client;
     private CancellationTokenSource? pollingCts;
@@ -33,18 +34,19 @@ public sealed class TelemetrySubscriber : IHostedService
     private DateTimeOffset nextDiscoveryAt;
 
     public TelemetrySubscriber(ILogger<TelemetrySubscriber> logger, IConfiguration configuration,
-        TelemetryStoreRegistry stores, IInstrumentationM2MTokenProvider tokenProvider)
+        TelemetryStoreRegistry stores, IInstrumentationM2MTokenProvider tokenProvider, TimeProvider? clock = null)
     {
         this.logger = logger;
         this.configuration = configuration;
         this.stores = stores;
         this.tokenProvider = tokenProvider;
+        this.clock = clock ?? TimeProvider.System;
         credentials = MqttCredentials.FromConfiguration(configuration["Mqtt:Username"], configuration["Mqtt:Password"]);
     }
 
     public TelemetrySubscriber(ILogger<TelemetrySubscriber> logger, IConfiguration configuration,
-        TelemetryStore store, IInstrumentationM2MTokenProvider tokenProvider)
-        : this(logger, configuration, new TelemetryStoreRegistry(store.BuildingId, store), tokenProvider)
+        TelemetryStore store, IInstrumentationM2MTokenProvider tokenProvider, TimeProvider? clock = null)
+        : this(logger, configuration, new TelemetryStoreRegistry(store.BuildingId, store), tokenProvider, clock)
     {
     }
 
@@ -235,10 +237,17 @@ public sealed class TelemetrySubscriber : IHostedService
     {
         if (!stores.TryGet(buildingId, out var store))
             throw new InvalidOperationException("The building is not registered for snapshot polling.");
+        double? responseTimeMs = null;
         try
         {
-            using var response = await SendAuthorizedGetAsync(http,
-                $"/api/buildings/{buildingId:D}/controller-snapshot", cancellationToken);
+            var accessToken = await tokenProvider.GetTokenAsync(cancellationToken);
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                $"/api/buildings/{buildingId:D}/controller-snapshot");
+            request.Headers.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
+            var requestStartedAt = clock.GetTimestamp();
+            using var response = await http.SendAsync(request, cancellationToken);
+            responseTimeMs = clock.GetElapsedTime(requestStartedAt).TotalMilliseconds;
             response.EnsureSuccessStatusCode();
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
@@ -252,7 +261,7 @@ public sealed class TelemetrySubscriber : IHostedService
                 ?? throw new InvalidDataException("Simulator returned a null controller snapshot.");
             if (!store.ApplySnapshot(snapshot))
                 throw new InvalidDataException("Simulator returned a stale controller snapshot.");
-            stores.RecordTraffic(buildingId, "http", null, "snapshot.polled", "success");
+            stores.RecordTraffic(buildingId, "http", null, "snapshot.polled", "success", responseTimeMs);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -260,10 +269,16 @@ public sealed class TelemetrySubscriber : IHostedService
         }
         catch (Exception)
         {
-            stores.RecordTraffic(buildingId, "http", null, "snapshot.failed", "error");
+            stores.RecordTraffic(buildingId, "http", null, "snapshot.failed", "error", responseTimeMs);
             throw;
         }
     }
+
+    private static readonly JsonSerializerOptions InputJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter() },
+        RespectRequiredConstructorParameters = true
+    };
 
     private async Task<HttpResponseMessage> SendAuthorizedGetAsync(
         HttpClient http, string path, CancellationToken cancellationToken)
@@ -274,12 +289,6 @@ public sealed class TelemetrySubscriber : IHostedService
             new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
         return await http.SendAsync(request, cancellationToken);
     }
-
-    private static readonly JsonSerializerOptions InputJsonOptions = new(JsonSerializerDefaults.Web)
-    {
-        Converters = { new JsonStringEnumConverter() },
-        RespectRequiredConstructorParameters = true
-    };
 
     public void ProcessTelemetryMessage(string? topic, string json, bool retained = false)
     {

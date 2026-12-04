@@ -58,6 +58,7 @@ public sealed class TelemetryMessageTests
         Assert.Equal("event", Assert.Single(store.GetEvents()).EventId);
         var traffic = Assert.Single(stores.GetTrafficSnapshot(TelemetryTestDatabase.BuildingId)!.Records);
         Assert.Equal("mqtt", traffic.Source);
+        Assert.Null(traffic.ResponseTimeMs);
         Assert.Equal(controller.Id, traffic.ControllerId);
         Assert.Equal("telemetry.received", traffic.Activity);
         Assert.Equal("received", traffic.Outcome);

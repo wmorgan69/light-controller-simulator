@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
 import { ThemeProvider, createTheme, useTheme } from '@mui/material/styles';
 import { Button, Menu, MenuItem } from '@mui/material';
@@ -23,6 +23,15 @@ export interface Account {
 type AccountState =
   | { kind: 'loading' | 'signed-out' | 'forbidden' | 'error' }
   | { kind: 'ready'; account: Account };
+
+interface AccountScrollPosition {
+  userId: string;
+  permissions: string[];
+  location: string;
+  left: number;
+  top: number;
+  panels: Array<{ element: HTMLElement; left: number; top: number }>;
+}
 
 interface ProtectedContext {
   active: boolean;
@@ -184,6 +193,9 @@ export function AccountBoundary({ permission, publicContent, signedOutContent, c
   const suspendedFocus = useRef<{ element: HTMLElement; userId: string | null } | null>(null);
   const pendingFallback = useRef<{ previous: NonNullable<typeof suspendedFocus.current>; scope: HTMLElement } | null>(null);
   const visibleUser = useRef<string | null>(null);
+  const visibleLocation = useRef(window.location.href);
+  const visiblePermissions = useRef<string[]>([]);
+  const suspendedScroll = useRef<AccountScrollPosition | null>(null);
 
   const focusFallback = useCallback((scope: HTMLElement, target: HTMLElement) => {
     const previous = suspendedFocus.current;
@@ -197,7 +209,7 @@ export function AccountBoundary({ permission, publicContent, signedOutContent, c
     if (target.closest('[hidden], [inert]')) return false;
     suspendedFocus.current = null;
     pendingFallback.current = null;
-    target.focus();
+    target.focus({ preventScroll: true });
     return true;
   }, []);
 
@@ -214,15 +226,29 @@ export function AccountBoundary({ permission, publicContent, signedOutContent, c
     return () => document.removeEventListener('focusin', abandon);
   }, []);
 
-  const suspend = useCallback(() => {
+  const suspend = useCallback((preserveScroll = false) => {
+    if (!preserveScroll) suspendedScroll.current = null;
     const root = protectedRoot.current;
     if (!root || root.hidden) return;
+    if (preserveScroll && !suspendedScroll.current && visibleUser.current &&
+        visibleLocation.current === window.location.href) {
+      const elements: Element[] = [root, ...root.querySelectorAll('*')];
+      for (let ancestor = root.parentElement; ancestor && ancestor !== document.body; ancestor = ancestor.parentElement)
+        elements.push(ancestor);
+      const panels = elements.filter((element): element is HTMLElement =>
+        element instanceof HTMLElement && (element.scrollTop !== 0 || element.scrollLeft !== 0))
+        .map(element => ({ element, left: element.scrollLeft, top: element.scrollTop }));
+      suspendedScroll.current = window.scrollX || window.scrollY || panels.length ? {
+        userId: visibleUser.current, permissions: [...visiblePermissions.current], location: window.location.href,
+        left: window.scrollX, top: window.scrollY, panels
+      } : null;
+    }
     const containedFocus = root.contains(document.activeElement);
     if (containedFocus && document.activeElement instanceof HTMLElement)
       suspendedFocus.current = { element: document.activeElement, userId: visibleUser.current };
     root.inert = true;
     root.hidden = true;
-    if (containedFocus) homeLink.current?.focus();
+    if (containedFocus) homeLink.current?.focus({ preventScroll: preserveScroll });
   }, []);
 
   const refresh = useCallback(() => {
@@ -236,7 +262,7 @@ export function AccountBoundary({ permission, publicContent, signedOutContent, c
     revalidateBoundSession();
     const next = new AbortController();
     controller.current = next;
-    suspend();
+    suspend(true);
     setState({ kind: 'loading' });
     const timeout = window.setTimeout(() => {
       next.abort();
@@ -368,9 +394,75 @@ export function AccountBoundary({ permission, publicContent, signedOutContent, c
     : retainedAccount ?? (authorized ? account : null);
   const visible = !signingOut && authorized && !!retained;
   visibleUser.current = visible && account ? account.userId : retained?.userId ?? null;
+  if (visible) visibleLocation.current = window.location.href;
+  if (visible && account) visiblePermissions.current = account.permissions;
+  useLayoutEffect(() => {
+    const position = suspendedScroll.current;
+    if (!position) return;
+    if (position.location !== window.location.href || signingOut ||
+        (state.kind !== 'loading' && (!visible || position.userId !== account?.userId ||
+          position.permissions.length !== account.permissions.length ||
+          position.permissions.some(permission => !account.permissions.includes(permission))))) {
+      suspendedScroll.current = null;
+      return;
+    }
+    const root = protectedRoot.current;
+    if (!root) return;
+    let resize: ResizeObserver | undefined;
+    const cancel = () => {
+      suspendedScroll.current = null;
+      cleanup();
+    };
+    const restore = () => {
+      if (!visible || suspendedScroll.current !== position) return;
+      if (position.location !== window.location.href) { cancel(); return; }
+      let pending = false;
+      for (const panel of position.panels) {
+        if (!panel.element.isConnected) continue;
+        if (panel.element.closest('[hidden], [inert]')) { pending = true; continue; }
+        panel.element.scrollLeft = panel.left;
+        panel.element.scrollTop = panel.top;
+        pending ||= Math.abs(panel.element.scrollLeft - panel.left) > 1 ||
+          Math.abs(panel.element.scrollTop - panel.top) > 1;
+      }
+      if (window.scrollX !== position.left || window.scrollY !== position.top)
+        window.scrollTo({ left: position.left, top: position.top, behavior: 'instant' });
+      pending ||= Math.abs(window.scrollX - position.left) > 1 || Math.abs(window.scrollY - position.top) > 1;
+      if (!pending) cancel();
+    };
+    const observer = new MutationObserver(restore);
+    observer.observe(root, { attributes: true, attributeFilter: ['hidden', 'inert', 'style'], childList: true, subtree: true });
+    if (typeof ResizeObserver !== 'undefined') {
+      resize = new ResizeObserver(restore);
+      resize.observe(root);
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      const editingText = event.target instanceof HTMLInputElement
+        ? ['text', 'search', 'email', 'url', 'tel', 'password'].includes(event.target.type)
+        : event.target instanceof Element && event.target.closest('textarea, [contenteditable="true"], [contenteditable=""]');
+      if (['Tab', 'Enter', 'Escape'].includes(event.key) ||
+          (!editingText && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)))
+        cancel();
+    };
+    const onPointerDown = () => { if (!root.hidden) cancel(); };
+    const cleanup = () => {
+      observer.disconnect();
+      resize?.disconnect();
+      window.removeEventListener('wheel', cancel);
+      window.removeEventListener('touchmove', cancel);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown);
+    };
+    window.addEventListener('wheel', cancel, { passive: true });
+    window.addEventListener('touchmove', cancel, { passive: true });
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown);
+    restore();
+    return cleanup;
+  }, [visible, account, state.kind, signingOut, returnPath]);
   useEffect(() => {
     if (!visible && protectedRoot.current?.contains(document.activeElement))
-      homeLink.current?.focus();
+      homeLink.current?.focus({ preventScroll: true });
     if (!visible || !suspendedFocus.current || !protectedRoot.current) return;
     const root = protectedRoot.current;
     const restore = (): void => {
@@ -389,7 +481,7 @@ export function AccountBoundary({ permission, publicContent, signedOutContent, c
       if (previous.element.closest('[hidden], [inert]')) return;
       suspendedFocus.current = null;
       pendingFallback.current = null;
-      previous.element.focus();
+      previous.element.focus({ preventScroll: true });
     };
     restore();
     if (!suspendedFocus.current) return;
