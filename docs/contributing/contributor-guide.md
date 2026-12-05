@@ -126,7 +126,7 @@ public void MyNewFeature_WithValidInput_ReturnsExpected()
 
 ### 3. Create a Pull Request
 
-Fill out `.github/PULL_REQUEST_TEMPLATE.md`, retaining its headings and recording actual validation and review results.
+Fill out the [PR template](../../.github/PULL_REQUEST_TEMPLATE.md), retaining its headings and recording decisions, trade-offs, remaining risks, and actual validation and review results. Use inline comments when a specific change needs context. For an agreed end-to-end agent task that includes publishing, the agent creates a draft PR or updates the existing task PR; a code-change request alone does not authorize publishing. A human reviews the diff and decides when it is ready and whether to merge.
 
 ### 4. Request Code Review
 
@@ -217,7 +217,7 @@ You can override with code review approval, but:
 
 ## Workflow Summary
 
-![Agent workflow: inspect the task diff, implement with focused tests, share applicable validation evidence, and request independent code and applicable UX/security review. Findings loop through fixes and affected checks for incremental re-review; completion records outcomes and requires full PR CI and approvals.](../assets/diagrams/agent-workflow.svg)
+![Agent workflow: inspect the task diff, implement with focused tests, share validation evidence, and request independent code and applicable UX/security review. Findings loop through fixes and affected checks for incremental re-review. For authorized end-to-end publishing, create a draft PR or update the task PR with decisions and evidence; a human reviews the diff and decides whether to merge after required CI and approvals.](../assets/diagrams/agent-workflow.svg)
 
 ## See Also
 

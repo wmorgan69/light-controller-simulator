@@ -54,6 +54,12 @@
 
 Use `build-review-rebuild` when a feature/fix should demonstrate the full agent workflow; otherwise avoid an extra coordinator layer. It must preserve independent reviews and evidence.
 
+## Pull request handoff
+
+- For an agreed end-to-end task that includes publishing, create a draft PR after implementation, applicable validation, and reviews; update an existing task PR instead of creating a duplicate. Do not infer permission to commit, push, or open a PR from a request to change code alone. Respect explicit user instructions and permission prompts; if publishing is blocked, report the limitation.
+- For both explicitly requested PR creation or updates and authorized end-to-end publishing, use the PR template. Summarize decisions and trade-offs, alternatives considered, and remaining risks or limitations; use inline comments only where a specific change needs additional context. Reuse valid evidence and record actual validation and review results, including missing checks.
+- A human reviews the diff and decides when the PR is ready and whether to merge. Agent reviews and passing checks do not replace human review or configured GitHub requirements; never merge automatically.
+
 ## Merge requirements
 
 - Merge through a PR, not directly to the protected default branch. Required CI checks and approvals must pass; full CI remains unchanged by local task scoping.
