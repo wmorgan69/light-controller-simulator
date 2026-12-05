@@ -2,6 +2,10 @@
 
 <!-- What changed and why? -->
 
+## Decisions and trade-offs
+
+<!-- What was chosen and why? Note relevant alternatives, compromises, and remaining risks or limitations. Use inline comments only where a specific change needs additional context. If there are no meaningful trade-offs, say so. -->
+
 ## Validation
 
 - [ ] Relevant tests pass, or not applicable with a reason for documentation/instruction-only changes.

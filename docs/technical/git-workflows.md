@@ -32,11 +32,13 @@ The diagram summarizes the normal pull-request path. GitHub evaluates the requir
 
 1. Start from the agreed target branch and create a working branch. Do not assume every task's comparison base is `main`.
 2. Make the change and run the relevant local checks. Inspect staged, unstaged and untracked files so that unrelated work is not included.
-3. Commit and push the branch, then open a pull request against the agreed target branch.
+3. Commit and push the branch, then open a pull request against the agreed target branch. For an agreed end-to-end agent task that includes publishing, the agent creates a draft PR by default, or updates the existing task PR. A request to change code alone does not grant permission to commit, push or open a PR.
 4. Review the pull request's checks and address failures. New commits may cause checks to run again and can invalidate stale approvals, depending on repository settings.
-5. Obtain the required review approval, resolve review conversations and satisfy all required status checks before merging.
+5. A human reviews the diff and decides when the PR is ready and whether to merge. Obtain the required review approval, resolve review conversations and satisfy all required status checks before merging; agents do not merge automatically.
 
 For safe diff inspection, base selection and exact local validation practices, follow the [Contributor Guide](../contributing/contributor-guide.md#diff-first-handoffs-and-incremental-re-review) and the [testing instructions](../../.github/instructions/testing.instructions.md).
+
+Use the [PR template](../../.github/PULL_REQUEST_TEMPLATE.md) to record actual validation and review results, decisions, alternatives, compromises and remaining risks. Add inline comments only when a specific change needs context. If publishing or a required review is blocked, report the limitation instead of claiming completion.
 
 ## Pull request checks
 

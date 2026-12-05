@@ -1,6 +1,6 @@
 <svg viewBox="0 0 780 1090" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title description">
   <title id="title">Agentic build-review-rebuild workflow</title>
-  <desc id="description">Plan, implement and run applicable validation, including lint, types, formatting, builds and tests, then complete code review and applicable security and UX reviews. Create or update a pull request for human decision and CI checks, including security scans; configured required checks must pass before merge. Actionable findings, requested changes or failed checks return to implementation, validation and affected reviews. Required reviews that cannot be completed are reported as limitations, not passes.</desc>
+  <desc id="description">Plan, implement and run applicable validation, including lint, types, formatting, builds and tests, then complete code review and applicable security and UX reviews. For an agreed end-to-end task that includes publishing, create a draft PR or update the existing task PR with decisions, trade-offs and evidence. A human reviews the diff and decides whether to merge; configured required CI checks and approvals must pass. Actionable findings, requested changes or failed checks return to implementation, validation and affected reviews. Required reviews that cannot be completed are reported as limitations, not passes.</desc>
   <defs>
     <style>
       .stage { fill: #1E293B; stroke: #60A5FA; stroke-width: 2; }
@@ -64,11 +64,12 @@
   <path class="arrow" d="M 410 714 V 764" marker-end="url(#arrowhead)"/>
 
   <rect class="stage" x="300" y="764" width="220" height="50" rx="5"/>
-  <text class="label" x="410" y="795">Create / update PR</text>
+  <text class="label" x="410" y="785">Draft PR / update PR</text>
+  <text class="note" x="410" y="805">Authorized publishing; trade-offs</text>
   <path class="arrow" d="M 410 814 V 844" marker-end="url(#arrowhead)"/>
 
   <rect class="stage" x="300" y="844" width="220" height="60" rx="5"/>
-  <text class="label" x="410" y="868">Human decision</text>
+  <text class="label" x="410" y="868">Human review / decision</text>
   <text class="label" x="410" y="888">CI + security scans</text>
   <path class="arrow" d="M 410 904 V 934" marker-end="url(#arrowhead)"/>
   <text class="arrowtext" x="425" y="924">Approved; required checks pass</text>
