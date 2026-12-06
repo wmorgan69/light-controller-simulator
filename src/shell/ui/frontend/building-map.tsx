@@ -28,6 +28,7 @@ export interface MapLocation {
 
 export interface BuildingMapHandle {
   setBuildings(buildings: readonly MapBuilding[], selectedId: string | null, authorizedBuildings: readonly MapBuilding[]): void;
+  start(onReady: () => void): void;
   setLocationPicker(onPick: ((location: MapLocation) => void) | null): void;
   setLocationPreview(location: MapLocation | null): void;
   getView(): MapCameraView;
@@ -228,6 +229,8 @@ export function BuildingMap<T extends MapBuilding>({
     building.id.toLowerCase().includes(normalizedQuery)), [buildings, normalizedQuery]);
   visibleBuildingsRef.current = visibleBuildings;
   const selectionIsVisible = selectedId !== null && visibleBuildings.some(building => building.id === selectedId);
+  const initialBuildingsRef = useRef({ visibleBuildings, selectedId, selectionIsVisible, buildings });
+  initialBuildingsRef.current = { visibleBuildings, selectedId, selectionIsVisible, buildings };
 
   useEffect(() => {
     const currentIds = new Set<string>();
@@ -279,9 +282,9 @@ export function BuildingMap<T extends MapBuilding>({
   };
 
   useEffect(() => {
-    if (!mapRef.current || mapPhase !== 'ready') return;
+    if (!mapRef.current) return;
     mapRef.current.setBuildings(visibleBuildings, selectionIsVisible ? selectedId : null, buildings);
-  }, [buildings, mapPhase, selectedId, selectionIsVisible, visibleBuildings]);
+  }, [buildings, selectedId, selectionIsVisible, visibleBuildings]);
 
   useEffect(() => {
     onMapReadyChange?.(mapPhase === 'ready' && active && mapEnabled && config !== null,
@@ -345,8 +348,14 @@ export function BuildingMap<T extends MapBuilding>({
         return;
       }
       mapRef.current = handle;
-      setMapPhase('ready');
+      const initial = initialBuildingsRef.current;
+      handle.setBuildings(initial.visibleBuildings, initial.selectionIsVisible ? initial.selectedId : null, initial.buildings);
+      handle.start(() => {
+        if (current && !failed && mapRef.current === handle) setMapPhase('ready');
+      });
     }).catch(() => {
+      if (created && mapRef.current === created) mapRef.current = null;
+      created?.destroy();
       if (current) setMapPhase('error');
     });
     return () => {
@@ -483,7 +492,8 @@ export function BuildingMap<T extends MapBuilding>({
       <div className="building-map-feedback">
         {!mapEnabled && <p role="status">{text.listOnlyMode}</p>}
         {!mapEnabled && mapRequestsMayBeQueued && <p>{text.mapQueuedRequests}</p>}
-        {mapEnabled && mapPhase === 'loading' && <p role="status">{text.mapLoading}</p>}
+        {mapEnabled && config && mapPhase === 'loading' && !mapExpanded &&
+          <p className="building-map-collapsed-loading" role="status">{text.mapLoading}</p>}
         {mapEnabled && mapPhase === 'error' && <div role="alert"><p>{text.mapUnavailable}</p>
           {(config?.satellite || config?.hybrid) && <p>{text.mapLayerRecovery}</p>}
           <button type="button" className="building-action-icon" onClick={retryMap}>
@@ -491,10 +501,14 @@ export function BuildingMap<T extends MapBuilding>({
       </div>
       <>
         {mapEnabled && config && mapPhase !== 'error' &&
-          <div className={`building-map-viewport${locationPicking ? ' building-map-viewport--picking' : ''}`}
-            ref={containerRef} role="img"
-            aria-label={locationPicking ? text.mapPickDescription : text.mapDescription}
-            aria-describedby="building-map-hint" />}
+          <div className="building-map-frame">
+            <div className={`building-map-viewport${locationPicking ? ' building-map-viewport--picking' : ''}`}
+              ref={containerRef} role="img" inert={mapPhase !== 'ready'}
+              aria-hidden={mapPhase !== 'ready' ? true : undefined}
+              aria-label={locationPicking ? text.mapPickDescription : text.mapDescription}
+              aria-describedby="building-map-hint" />
+            {mapPhase !== 'ready' && <div className="building-map-loading" role="status">{text.mapLoading}</div>}
+          </div>}
         <div className="building-map-footer">
           <div className="building-map-controls">
             <button ref={mapOptionsRef} type="button" data-map-privacy-trigger className="building-action-icon"

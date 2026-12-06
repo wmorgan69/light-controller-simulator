@@ -30,7 +30,8 @@ beforeEach(() => {
     return response(200, []);
   }));
   engine.create.mockResolvedValue({ setBuildings: vi.fn(), setLocationPicker: vi.fn(),
-    setLocationPreview: vi.fn(), resize: vi.fn(), getView: vi.fn(), destroy: engine.destroy });
+    setLocationPreview: vi.fn(), resize: vi.fn(), getView: vi.fn(), destroy: engine.destroy,
+    start: (ready: () => void) => ready() });
 });
 afterEach(() => {
   cleanup();

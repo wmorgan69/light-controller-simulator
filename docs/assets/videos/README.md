@@ -60,11 +60,18 @@ node docs\assets\videos\record-videos.mjs --output "$env:TEMP\building-demo-rehe
 ```
 
 Read `rehearsal-results.json`, perform the cleanup below when the isolated stack
-can be stopped, then record with a new suffix and an existing session directory:
+can be stopped, then record with an existing session directory:
 
 ```powershell
-node docs\assets\videos\record-videos.mjs --output "<session-directory>" --suffix "Carrigaline"
+node docs\assets\videos\record-videos.mjs --output "<session-directory>"
 ```
+
+The runner defaults `--suffix` to `Carrigaline`, giving the creation buildings
+the names Studio Carrigaline and Community Centre Carrigaline. Direct creation
+calls also default `nameSuffix` to `Carrigaline`. Supply a different nonempty
+suffix for concurrent or uncleared runs, and use that exact suffix with the
+cleanup manifest. Do not reuse the default while another run with those names
+remains in the isolated stack.
 
 Use `--base-url` to select another isolated stack. Use
 `--playwright-module "<absolute-path-to-playwright-index.mjs>"` if Playwright is

@@ -9,7 +9,67 @@ import { activateRoomControl, captureBuildingLightingDemo, recordingApiPath, rec
 import { fieldOfViewForAspect, selectedFloorCamera } from '../../src/building-control/ui/frontend/scene/floor-view.ts';
 import { capture, createBuilding, frame, placeLights, recordingOutputDirectory, recordingViewport } from '../../docs/assets/videos/recording.mjs';
 import { main, sanitizeDiagnostic } from '../../docs/assets/videos/record-videos.mjs';
-import { showSensorFault } from '../../docs/assets/videos/signin-create-building.mjs';
+import { run as runCreation, showSensorFault } from '../../docs/assets/videos/signin-create-building.mjs';
+
+test('creation defaults the building suffix and preserves an explicit override', async () => {
+  for (const [suffix, expected] of [[undefined, 'Studio Carrigaline'], ['Rehearsal', 'Studio Rehearsal']]) {
+    const page = {
+      url: () => 'http://localhost:5099',
+      goto: async () => {},
+      setViewportSize: async () => {},
+      waitForFunction: async () => {},
+      evaluate: async fn => fn.toString().includes('visibilityState') ? 'visible' : { width: 1600, height: 1200 },
+      getByRole: (_role, { name }) => ({
+        first() { return this; },
+        waitFor: async () => {},
+        click: async () => {},
+        isVisible: async () => false,
+        fill: async value => {
+          if (name === 'New building name') {
+            assert.equal(value, expected);
+            throw new Error('Name checked');
+          }
+        }
+      })
+    };
+    await assert.rejects(runCreation(page, {
+      baseUrl: 'http://localhost:5099', nameSuffix: suffix, record: false, onBuildingCreated: async () => {}
+    }), /Name checked/);
+  }
+  await assert.rejects(runCreation({}, { nameSuffix: '' }), /nonempty nameSuffix/);
+});
+
+test('recording CLI forwards the default and explicit suffix to creation', async () => {
+  const inside = fileURLToPath(new URL('../../docs/assets/videos/', import.meta.url));
+  await assert.rejects(main(['--output', inside, '--scenario', 'signin-create-building']), /outside the repository/);
+  await assert.rejects(main(['--output', inside, '--suffix', '']), /suffix/);
+  const directory = await mkdtemp(join(tmpdir(), 'recording-default-test-'));
+  try {
+    const playwright = join(directory, 'playwright.mjs');
+    await writeFile(playwright, `
+      const page = {
+        url: () => 'http://localhost:5099',
+        goto: async () => {}, setDefaultTimeout: () => {}, setViewportSize: async () => {},
+        waitForFunction: async () => {}, screenshot: async () => {},
+        evaluate: async fn => fn.toString().includes('visibilityState') ? 'visible' : { width: 1600, height: 1200 },
+        getByRole: (_role, { name } = {}) => ({
+          first() { return this; }, waitFor: async () => {}, click: async () => {},
+          isVisible: async () => false, allTextContents: async () => [],
+          fill: async value => { if (name === 'New building name') throw new Error('Observed name: ' + value); }
+        })
+      };
+      export const chromium = { launch: async () => ({
+        newContext: async () => ({ newPage: async () => page }), close: async () => {}
+      }) };
+    `);
+    for (const [suffixArgs, expected] of [[[], 'Studio Carrigaline'], [['--suffix', 'Custom'], 'Studio Custom']]) {
+      await assert.rejects(main(['--output', directory, '--scenario', 'signin-create-building', '--dry-run',
+        '--playwright-module', playwright, ...suffixArgs]), new RegExp(`Observed name: ${expected}`));
+    }
+  } finally {
+    await rm(directory, { recursive: true });
+  }
+});
 
 test('creation recording verifies the sensor fault before showing instrumentation details', async () => {
   for (const faultAppears of [true, false]) {

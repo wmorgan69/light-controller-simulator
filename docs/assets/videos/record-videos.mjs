@@ -2,7 +2,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { resolve, join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
-import { recordingOutputDirectory } from './recording.mjs';
+import { defaultRecordingNameSuffix, recordingOutputDirectory } from './recording.mjs';
 
 export function sanitizeDiagnostic(message) {
   return message.replace(/https?:\/\/[^\s"'<>]+/g, value => {
@@ -18,7 +18,7 @@ export async function main(args = process.argv.slice(2)) {
   const { values } = parseArgs({ args, options: {
     scenario: { type: 'string', default: 'all' },
     output: { type: 'string' },
-    suffix: { type: 'string' },
+    suffix: { type: 'string', default: defaultRecordingNameSuffix },
     'base-url': { type: 'string', default: 'http://localhost:5099' },
     'building-id': { type: 'string' },
     'playwright-module': { type: 'string' },
@@ -26,7 +26,7 @@ export async function main(args = process.argv.slice(2)) {
   } });
   const scenarios = ['signin-create-building', 'building-lighting-demo', 'building-editor-demo'];
   if (!values.output || !values.suffix || !['all', ...scenarios].includes(values.scenario)) {
-    throw new Error('Supply --output <existing session directory>, --suffix <unique name>, and an optional --scenario.');
+    throw new Error('Supply --output <existing session directory>, a nonempty --suffix if provided, and an optional --scenario.');
   }
   const output = await recordingOutputDirectory(values.output);
   const { chromium } = await import(values['playwright-module']

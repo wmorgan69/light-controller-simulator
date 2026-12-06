@@ -102,6 +102,7 @@ export function createBuildingMap(
     infoBox: false,
     selectionIndicator: false,
     showRenderLoopErrors: false,
+    useDefaultRenderLoop: false,
     requestRenderMode: true
   });
   viewer.useBrowserRecommendedResolution = false;
@@ -220,6 +221,7 @@ export function createBuildingMap(
   let currentSelection = JSON.stringify([null, null, null]);
   let currentCatalog = '[]';
   let destroyed = false;
+  let removeReadyListener: (() => void) | undefined;
 
   return {
     setBuildings(buildings, selectedId, authorizedBuildings) {
@@ -317,6 +319,16 @@ export function createBuildingMap(
       lastSelectedLocation = selectedLocation;
       viewer.scene.requestRender();
     },
+    start(onReady) {
+      removeReadyListener = viewer.scene.postRender.addEventListener(() => {
+        if (!container.clientWidth || !container.clientHeight || !viewer.scene.globe.tilesLoaded) return;
+        removeReadyListener?.();
+        removeReadyListener = undefined;
+        onReady();
+      });
+      viewer.useDefaultRenderLoop = true;
+      viewer.scene.requestRender();
+    },
     setLocationPicker(onPick) {
       locationPicker = onPick;
       hideTooltip();
@@ -343,6 +355,8 @@ export function createBuildingMap(
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      removeReadyListener?.();
+      removeReadyListener = undefined;
       removeCameraStartListener();
       removeCameraEndListener();
       viewer.scene.canvas.removeEventListener('mouseleave', onCanvasLeave);

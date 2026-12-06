@@ -13,6 +13,7 @@ const camera = vi.hoisted(() => ({
   removeEntity: vi.fn(),
   imagery: vi.fn(),
   viewer: vi.fn(),
+  postRender: null as null | (() => void),
   cameraMoveStart: null as null | (() => void),
   cameraMoveEnd: null as null | (() => void),
   markers: vi.fn((entity: { id: string; billboard: { image: string; width: number; height: number; scale: number } }) => entity)
@@ -55,10 +56,18 @@ vi.mock('cesium', () => ({
     errorEvent = { addEventListener() {} };
   },
   Viewer: class {
-    constructor() { camera.viewer(this); }
+    constructor(_container: HTMLElement, options: { useDefaultRenderLoop: boolean }) {
+      this.useDefaultRenderLoop = options.useDefaultRenderLoop;
+      camera.viewer(this);
+    }
+    useDefaultRenderLoop: boolean;
     scene = {
       renderError: { addEventListener() {} },
-      globe: { ellipsoid: {} },
+      globe: { ellipsoid: {}, tilesLoaded: false },
+      postRender: { addEventListener(action: () => void) {
+        camera.postRender = action;
+        return () => { camera.postRender = null; };
+      } },
       screenSpaceCameraController: {},
       canvas: document.createElement('canvas'),
       pick: camera.pick,
@@ -99,8 +108,58 @@ beforeEach(() => {
   camera.removeEntity.mockClear();
   camera.imagery.mockClear();
   camera.viewer.mockClear();
+  camera.postRender = null;
   mapEvents.click = null;
   mapEvents.move = null;
+});
+
+it('starts rendering only after positioning and waits for a tile-ready post-render frame', () => {
+  const ready = vi.fn();
+  const container = document.createElement('div');
+  Object.defineProperties(container, { clientWidth: { value: 800 }, clientHeight: { value: 600 } });
+  const map = createBuildingMap(container, 'https://tiles.example/{z}/{x}/{y}', vi.fn(), vi.fn());
+  const viewer = camera.viewer.mock.calls[0][0];
+  expect(viewer.useDefaultRenderLoop).toBe(false);
+  map.setBuildings([first], first.id, [first]);
+  expect(camera.setView).toHaveBeenCalledOnce();
+  map.start(ready);
+  expect(viewer.useDefaultRenderLoop).toBe(true);
+  camera.postRender?.();
+  expect(ready).not.toHaveBeenCalled();
+  viewer.scene.globe.tilesLoaded = true;
+  expect(ready).not.toHaveBeenCalled();
+  camera.postRender?.();
+  expect(ready).toHaveBeenCalledOnce();
+  expect(camera.postRender).toBeNull();
+  map.destroy();
+});
+
+it('removes pending frame readiness when destroyed', () => {
+  const map = createBuildingMap(document.createElement('div'), 'https://tiles.example/{z}/{x}/{y}', vi.fn(), vi.fn());
+  map.setBuildings([], null, []);
+  map.start(vi.fn());
+  expect(camera.postRender).not.toBeNull();
+  map.destroy();
+  expect(camera.postRender).toBeNull();
+});
+
+it.each([[0, 600], [800, 0]])('waits for a visible viewport at %s by %s', (width, height) => {
+  const container = document.createElement('div');
+  Object.defineProperties(container, {
+    clientWidth: { value: width, configurable: true }, clientHeight: { value: height, configurable: true }
+  });
+  const ready = vi.fn();
+  const map = createBuildingMap(container, 'https://tiles.example/{z}/{x}/{y}', vi.fn(), vi.fn());
+  const viewer = camera.viewer.mock.calls[0][0];
+  map.setBuildings([], null, []);
+  map.start(ready);
+  viewer.scene.globe.tilesLoaded = true;
+  camera.postRender?.();
+  expect(ready).not.toHaveBeenCalled();
+  Object.defineProperties(container, { clientWidth: { value: 800 }, clientHeight: { value: 600 } });
+  camera.postRender?.();
+  expect(ready).toHaveBeenCalledOnce();
+  map.destroy();
 });
 
 it('shows the hovered building name and clears it when hover ends, buildings change, or picking starts', () => {
