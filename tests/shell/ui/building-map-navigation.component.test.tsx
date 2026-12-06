@@ -33,7 +33,7 @@ beforeEach(() => {
   window.history.replaceState({}, '', '/');
   engine.create.mockReset().mockReturnValue({
     setBuildings: vi.fn(), setLocationPicker: vi.fn(), setLocationPreview: vi.fn(),
-    resize: vi.fn(), destroy: vi.fn(), getView: vi.fn()
+    resize: vi.fn(), destroy: vi.fn(), getView: vi.fn(), start: (ready: () => void) => ready()
   });
   vi.stubGlobal('fetch', vi.fn(async () => ({
     ok: true, json: async () => ({

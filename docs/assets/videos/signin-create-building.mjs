@@ -1,4 +1,4 @@
-import { activate, addRoom, capture, createBuilding, frame, openViewer, placeLight, showBuildingDashboard, verifyMetrics } from './recording.mjs';
+import { activate, addRoom, capture, createBuilding, defaultRecordingNameSuffix, frame, openViewer, placeLight, showBuildingDashboard, verifyMetrics } from './recording.mjs';
 import { rotateFullTurn } from './record-demo.mjs';
 
 async function rotateViewer(page, buildingName) {
@@ -31,12 +31,12 @@ export async function showSensorFault(page, room, { chapter, hold }) {
 }
 
 export async function run(page, options) {
-  const { baseUrl, nameSuffix } = options;
+  const { baseUrl, nameSuffix = defaultRecordingNameSuffix } = options;
   const studioLocation = { latitude: 51.8139, longitude: -8.3986 };
   const communityLocation = { latitude: 51.81412, longitude: -8.39825 };
   const studioName = `Studio ${nameSuffix}`;
   const communityName = `Community Centre ${nameSuffix}`;
-  if (!nameSuffix) throw new Error('Supply a unique nameSuffix for the two new demo buildings.');
+  if (!nameSuffix) throw new Error('Supply a nonempty nameSuffix for the two new demo buildings.');
   if (page.url() !== baseUrl && page.url() !== `${baseUrl}/`) await page.goto(baseUrl);
   await page.getByRole('heading', { name: 'Manage your building systems', exact: true }).waitFor();
   return capture(page, options, async ({ chapter, hold }) => {

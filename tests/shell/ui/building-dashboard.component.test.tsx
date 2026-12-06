@@ -152,7 +152,8 @@ beforeEach(() => {
   vi.stubGlobal('crypto', webcrypto);
   engine.create.mockResolvedValue({
     setBuildings: engine.update, setLocationPicker: engine.setLocationPicker,
-    setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy
+    setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy,
+    start: (ready: () => void) => ready()
   });
 });
 
@@ -1046,7 +1047,8 @@ it('uses the injected map configuration and retains privacy controls and attribu
   vi.stubGlobal('fetch', fetcher);
   engine.create.mockResolvedValue({
     setBuildings: engine.update, setLocationPicker: engine.setLocationPicker,
-    setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy
+    setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy,
+    start: (ready: () => void) => ready()
   });
   render(<BuildingMap buildings={[north]} selectedId={null} onSelectionChange={vi.fn()}
     renderBuildingActions={actions} />);
@@ -1219,7 +1221,8 @@ it('navigates map markers to instrumentation without replacing accessible list s
   })));
   engine.create.mockResolvedValue({
     setBuildings: engine.update, setLocationPicker: engine.setLocationPicker,
-    setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy
+    setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy,
+    start: (ready: () => void) => ready()
   });
   const selected = vi.fn();
   render(<BuildingMap buildings={[north, south]} selectedId={null} onSelectionChange={selected}
@@ -1457,7 +1460,7 @@ it('applies current selection and filters after initialization without recreatin
   let complete!: (handle: {
     setBuildings: typeof engine.update; setLocationPicker: typeof engine.setLocationPicker;
     setLocationPreview: typeof engine.setLocationPreview; getView: typeof engine.getView;
-    resize: () => void; destroy: typeof engine.destroy;
+    resize: () => void; destroy: typeof engine.destroy; start: (ready: () => void) => void;
   }) => void;
   engine.create.mockReturnValue(new Promise(resolve => { complete = resolve; }));
   function Fixture(): React.JSX.Element {
@@ -1479,7 +1482,7 @@ it('applies current selection and filters after initialization without recreatin
     complete({
       setBuildings: engine.update, setLocationPicker: engine.setLocationPicker,
       setLocationPreview: engine.setLocationPreview, getView: engine.getView,
-      resize: vi.fn(), destroy: engine.destroy
+      resize: vi.fn(), destroy: engine.destroy, start: (ready: () => void) => ready()
     });
   });
   expect(engine.update).toHaveBeenLastCalledWith([south], south.id, [north, south]);
@@ -1509,7 +1512,8 @@ it('supports explicit list-only choice and keeps selection and search synchroniz
   }
   engine.create.mockResolvedValue({
     setBuildings: engine.update, setLocationPicker: engine.setLocationPicker,
-    setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy
+    setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy,
+    start: (ready: () => void) => ready()
   });
   render(<Fixture />);
   await waitFor(() => expect(engine.update).toHaveBeenCalled());
@@ -1584,7 +1588,8 @@ it('reports map settings and renderer failures with retry while preserving the l
   engine.create.mockRejectedValueOnce(new Error('WebGL unavailable'))
     .mockResolvedValueOnce({
       setBuildings: engine.update, setLocationPicker: engine.setLocationPicker,
-      setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy
+      setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy,
+      start: (ready: () => void) => ready()
     });
   render(<Dashboard account={account} />);
   expect((await screen.findByText(/Map settings could not be loaded/)).textContent).toContain('Map settings');
@@ -1730,7 +1735,8 @@ it.each(['ready', 'error', 'disabled'] as const)('handles a map style reload dur
   let release!: () => void;
   engine.create.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({
     setBuildings: engine.update, setLocationPicker: engine.setLocationPicker,
-    setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy
+    setLocationPreview: engine.setLocationPreview, getView: engine.getView, resize: vi.fn(), destroy: engine.destroy,
+    start: (ready: () => void) => ready()
   }); }));
   fireEvent.click(screen.getByRole('button', { name: 'Layers' }));
   fireEvent.click(screen.getByRole('radio', { name: 'Satellite' }));

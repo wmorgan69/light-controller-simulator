@@ -49,11 +49,48 @@ it('does not create Cesium if list-only is chosen while its module is loading', 
   expect(engine.create).not.toHaveBeenCalled();
 });
 
+it('keeps the viewport covered until the positioned map reports a tile-ready frame', async () => {
+  let ready!: () => void;
+  const building = { id: 'one', name: 'One', latitude: 51, longitude: -8, role: 'owner' as const };
+  const handle = { setBuildings: vi.fn(), setLocationPicker: vi.fn(), setLocationPreview: vi.fn(),
+    getView: vi.fn(), resize: vi.fn(), destroy: vi.fn(),
+    start: vi.fn((onReady: () => void) => { ready = onReady; }) };
+  engine.create.mockReturnValue(handle);
+  const view = render(<BuildingMap {...mapProps} buildings={[building]} selectedId="one" mapEnabled />);
+  await waitFor(() => expect(handle.start).toHaveBeenCalledOnce());
+  expect(handle.setBuildings).toHaveBeenCalledWith([building], 'one', [building]);
+  expect(handle.setBuildings.mock.invocationCallOrder[0]).toBeLessThan(handle.start.mock.invocationCallOrder[0]);
+  expect(within(screen.getByRole('region', { name: 'Building map' })).getByRole('status').textContent).toContain('Loading the map');
+  const moved = { ...building, latitude: 52 };
+  view.rerender(<BuildingMap {...mapProps} buildings={[moved]} selectedId="one" mapEnabled />);
+  expect(handle.setBuildings).toHaveBeenLastCalledWith([moved], 'one', [moved]);
+  fireEvent.click(screen.getByRole('button', { name: 'Hide map' }));
+  expect(document.querySelector('.building-map-collapsed-loading')?.textContent).toBe('Loading the map…');
+  fireEvent.click(screen.getByRole('button', { name: 'Show map' }));
+  await act(async () => ready());
+  expect(screen.queryByText('Loading the map…')).toBeNull();
+});
+
+it('ignores a late ready frame after disabling the map', async () => {
+  let ready!: () => void;
+  const destroy = vi.fn();
+  engine.create.mockReturnValue({ setBuildings: vi.fn(), setLocationPicker: vi.fn(), setLocationPreview: vi.fn(),
+    getView: vi.fn(), resize: vi.fn(), destroy, start: (callback: () => void) => { ready = callback; } });
+  const onMapReadyChange = vi.fn();
+  const view = render(<BuildingMap {...mapProps} onMapReadyChange={onMapReadyChange} mapEnabled />);
+  await waitFor(() => expect(ready).toBeTypeOf('function'));
+  view.rerender(<BuildingMap {...mapProps} onMapReadyChange={onMapReadyChange} mapEnabled={false} />);
+  await act(async () => ready());
+  expect(destroy).toHaveBeenCalledOnce();
+  expect(onMapReadyChange).not.toHaveBeenCalledWith(true, false);
+  expect(screen.getByText(/map is not loaded/i)).toBeTruthy();
+});
+
 it('opens privacy through the footer without changing imagery or attribution', async () => {
   const destroy = vi.fn();
   const setBuildings = vi.fn();
   engine.create.mockResolvedValue({ setBuildings, setLocationPicker: vi.fn(), setLocationPreview: vi.fn(),
-    getView: vi.fn(), resize: vi.fn(), destroy });
+    getView: vi.fn(), resize: vi.fn(), destroy, start: (ready: () => void) => ready() });
   render(<BuildingMap {...mapProps} mapEnabled />);
   await act(async () => { engine.release(); await engine.loaded; });
   await waitFor(() => expect(setBuildings).toHaveBeenCalled());
@@ -72,7 +109,7 @@ it('opens privacy through the footer without changing imagery or attribution', a
 it('keeps list-only usable after imagery is stopped and allows it to be restarted', async () => {
   const destroy = vi.fn();
   engine.create.mockResolvedValue({ setBuildings: vi.fn(), setLocationPicker: vi.fn(), setLocationPreview: vi.fn(),
-    getView: vi.fn(), resize: vi.fn(), destroy });
+    getView: vi.fn(), resize: vi.fn(), destroy, start: (ready: () => void) => ready() });
   const view = render(<BuildingMap {...mapProps} mapEnabled />);
   await act(async () => { engine.release(); await engine.loaded; });
   await waitFor(() => expect(engine.create).toHaveBeenCalledOnce());
@@ -90,7 +127,7 @@ it('retains loading, failure and retry feedback while preserving the list', asyn
   let fail!: (error: Error) => void;
   engine.create.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
     .mockResolvedValue({ setBuildings: vi.fn(), setLocationPicker: vi.fn(), setLocationPreview: vi.fn(),
-      getView: vi.fn(), resize: vi.fn(), destroy: vi.fn() });
+      getView: vi.fn(), resize: vi.fn(), destroy: vi.fn(), start: (ready: () => void) => ready() });
   render(<BuildingMap {...mapProps} mapEnabled />);
   await act(async () => { engine.release(); await engine.loaded; });
   await waitFor(() => expect(engine.create).toHaveBeenCalledOnce());
@@ -153,7 +190,7 @@ it('switches map layers with camera, markers and location picking preserved, inc
   const saved = { selection: 'selected', catalog: 'catalog', longitude: 1, latitude: 2, height: 300,
     heading: 0, pitch: 0, roll: 0 };
   const handle = { setBuildings: vi.fn(), setLocationPicker: vi.fn(), setLocationPreview: vi.fn(),
-    getView: vi.fn(() => saved), resize: vi.fn(), destroy: vi.fn() };
+    getView: vi.fn(() => saved), resize: vi.fn(), destroy: vi.fn(), start: (ready: () => void) => ready() };
   engine.create.mockReturnValue(handle);
   const onLocationPick = vi.fn();
   const buildings = [{ id: 'one', name: 'One', latitude: 0, longitude: 0, role: 'owner' as const }];
@@ -193,7 +230,7 @@ it('switches map layers with camera, markers and location picking preserved, inc
 
 it('closes layers with Escape and makes no imagery requests or layer controls in list-only mode', async () => {
   engine.create.mockReturnValue({ setBuildings: vi.fn(), setLocationPicker: vi.fn(), setLocationPreview: vi.fn(),
-    getView: vi.fn(), resize: vi.fn(), destroy: vi.fn() });
+    getView: vi.fn(), resize: vi.fn(), destroy: vi.fn(), start: (ready: () => void) => ready() });
   const props = { ...mapProps, config: parseTileConfig(mapTilerConfig) };
   const view = render(<BuildingMap {...props} mapEnabled />);
   await waitFor(() => expect(engine.create).toHaveBeenCalledOnce());
@@ -209,7 +246,7 @@ it('closes layers with Escape and makes no imagery requests or layer controls in
 
 it('keeps the layer picker open while navigating styles with arrow keys', async () => {
   const handle = { setBuildings: vi.fn(), setLocationPicker: vi.fn(), setLocationPreview: vi.fn(),
-    getView: vi.fn(), resize: vi.fn(), destroy: vi.fn() };
+    getView: vi.fn(), resize: vi.fn(), destroy: vi.fn(), start: (ready: () => void) => ready() };
   engine.create.mockReturnValue(handle);
   render(<BuildingMap {...mapProps} config={parseTileConfig(mapTilerConfig)} mapEnabled />);
   await waitFor(() => expect(engine.create).toHaveBeenCalledOnce());

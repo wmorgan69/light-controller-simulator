@@ -1,3 +1,5 @@
+export const defaultRecordingNameSuffix = 'Carrigaline';
+
 export async function frame(page, ...locators) {
   for (const locator of locators) await locator.waitFor({ state: 'visible' });
   const boxes = await Promise.all(locators.map(locator => locator.boundingBox()));

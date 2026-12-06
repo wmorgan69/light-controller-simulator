@@ -15,7 +15,8 @@ import { Drawer, Menu, MenuItem, ThemeProvider, createTheme } from '@mui/materia
 
 vi.mock('../../../src/shell/ui/frontend/building-map-cesium.js', () => ({
   createBuildingMap: () => ({
-    setBuildings() {}, setLocationPicker() {}, setLocationPreview() {}, getView() {}, resize() {}, destroy() {}
+    setBuildings() {}, setLocationPicker() {}, setLocationPreview() {}, getView() {}, resize() {}, destroy() {},
+    start(ready: () => void) { ready(); }
   })
 }));
 

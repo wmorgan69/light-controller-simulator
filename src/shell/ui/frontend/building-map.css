@@ -45,7 +45,9 @@
 .building-map-panel :focus-visible, .building-list-panel :focus-visible, .building-map-notice :focus-visible { outline: 3px solid #285da7; outline-offset: 3px; }
 .building-map-toggle { display: none !important; }
 .building-map-viewport { position: relative; width: 100%; height: clamp(18rem, 55vh, 36rem); overflow: hidden; background: #e9edf3; }
-.building-map-viewport { margin-top: .5rem; }
+.building-map-frame { position: relative; margin-top: .5rem; }
+.building-map-loading { position: absolute; inset: 0; display: grid; place-items: center; padding: 1rem; background: #e9edf3; color: #18324b; }
+.building-map-collapsed-loading { display: none; }
 .building-map-tooltip { position: absolute; z-index: 1; max-width: min(20rem, 100%); padding: .35rem .55rem; border: 1px solid #67788e; border-radius: .4rem; background: #fff; color: #18324b; overflow-wrap: anywhere; box-shadow: 0 .25rem .75rem #18324b33; }
 .building-map-viewport canvas { display: block; width: 100%; height: 100%; }
 .building-map-viewport--picking canvas { cursor: crosshair; }
@@ -69,6 +71,7 @@
 .building-map-provider-logo img { display: block; width: 6rem; height: 2rem; }
 .building-map-credit a { color: #174783; }
 @media (max-width: 760px) {
+  .building-map-collapsed-loading { display: block; }
   .building-dashboard-layout { display: flex; flex-direction: column; }
   .building-list-panel, .building-map-panel, .building-map-notice { width: 100%; }
   .building-map-toggle { display: inline-flex !important; margin-top: 1rem; }
