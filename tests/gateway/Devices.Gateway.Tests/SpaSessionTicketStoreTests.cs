@@ -167,6 +167,36 @@ public sealed class SpaSessionTicketStoreTests
     }
 
     [Fact]
+    public async Task PopupSignInCompletionInstallsSessionAndReturnsAnIsolatedClosePage()
+    {
+        var fixture = new TicketFixture();
+        using var services = FlowServices(fixture);
+        var events = FlowEvents(services);
+        var browser = "devices_flow=" + BrowserSignIn.NewId();
+        var properties = await BeginFlowAsync(services, events, browser, new ClaimsPrincipal());
+        properties.Items[BrowserSignIn.PopupItem] = "1";
+        await CallbackAsync(services, events, properties, CreateTicket().Principal);
+        var context = new DefaultHttpContext { RequestServices = services };
+        context.Request.Headers.Cookie = browser;
+
+        var result = Assert.IsType<ContentHttpResult>(await BrowserSignIn.CompleteAsync(
+            context, properties.Items[BrowserSignIn.GenerationItem]));
+        context.Response.Body = new MemoryStream();
+        await result.ExecuteAsync(context);
+
+        Assert.Equal("text/html; charset=utf-8", result.ContentType);
+        Assert.Contains("window.close()", System.Text.Encoding.UTF8.GetString(
+            ((MemoryStream)context.Response.Body).ToArray()));
+        Assert.Contains("nonce-", context.Response.Headers.ContentSecurityPolicy.ToString());
+        Assert.Equal("no-store", context.Response.Headers.CacheControl.ToString());
+        var cookie = context.Response.Headers.SetCookie.Last()!.Split(';', 2)[0];
+        var key = await SessionKeyFromCookieAsync(services, cookie);
+        var ticket = await fixture.Store.RetrieveAsync(key);
+        Assert.NotNull(ticket);
+        await fixture.Store.RemoveAsync(key);
+    }
+
+    [Fact]
     public async Task ExpiryRejectsStagedResultsAndCleanupPreservesTheExistingSession()
     {
         var fixture = new TicketFixture();

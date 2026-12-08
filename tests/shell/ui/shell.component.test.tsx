@@ -8,7 +8,10 @@ import { BuildingSiteBoundary } from '../../../src/shared/frontend/building-site
 import { signalBuildingUnavailable } from '../../../src/shared/frontend/building-selection';
 import { Dashboard } from '../../../src/shell/ui/frontend/dashboard';
 import { Users } from '../../../src/shell/ui/frontend/users';
+import { SiteHost } from '../../../src/shell/ui/frontend/site-host';
+import { createRoot } from 'react-dom/client';
 import { text } from '../../../src/shared/frontend/localization.en';
+import { useNavigationGuard } from '../../../src/shared/frontend/navigation';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Drawer, Menu, MenuItem, ThemeProvider, createTheme } from '@mui/material';
@@ -100,6 +103,8 @@ function mockPopup() {
   const replace = vi.fn((_url: string) => {});
   const close = vi.fn(() => {});
   const popup = Object.create(window);
+  Object.defineProperty(popup, 'opener', { value: window, writable: true, configurable: true });
+  Object.defineProperty(popup, 'closed', { value: false, configurable: true });
   Object.defineProperty(popup, 'location', { value: { replace } });
   Object.defineProperty(popup, 'close', { value: close });
   vi.spyOn(window, 'open').mockReturnValue(popup);
@@ -152,6 +157,32 @@ it('shows loading, then a signed-out sign-in action', async () => {
   expect(screen.getByText('Sign in to continue.')).toBeTruthy();
   expect(screen.getAllByRole('link', { name: 'Sign in' })[0].getAttribute('href')).toContain('/auth/login?returnUrl=');
   expect(screen.queryByRole('heading', { name: 'Lighting Instrumentation' })).toBeNull();
+});
+
+it('keeps popup controls visible when returning focus starts an account refresh', async () => {
+  let accountReads = 0;
+  let resolveRefresh!: (response: FetchResponseFixture) => void;
+  const pendingRefresh = new Promise<FetchResponseFixture>(resolve => { resolveRefresh = resolve; });
+  vi.stubGlobal('fetch', fetchMock(async url => {
+    if (url === '/auth/session') return response(200, { authenticated: false });
+    if (url === '/api/accounts/me') {
+      accountReads++;
+      return accountReads === 1 ? response(401) : pendingRefresh;
+    }
+    return response(404);
+  }));
+  mockPopup();
+  render(<AccountBoundary signedOutContent={() => <p>Landing content</p>}>
+    {account => <Dashboard account={account} />}
+  </AccountBoundary>);
+  await screen.findByText('Landing content');
+  fireEvent.click(screen.getByRole('link', { name: text.signIn }));
+  await screen.findByRole('button', { name: text.signInPopupCancel });
+
+  fireEvent.focus(window);
+  expect(screen.getByRole('button', { name: text.signInPopupCancel })).toBeTruthy();
+  expect(screen.getByRole('button', { name: text.signInPopupReturn })).toBeTruthy();
+  await act(async () => { resolveRefresh(response(401)); });
 });
 
 it('shows both sites for an authorized building without global site permissions', async () => {
@@ -540,8 +571,8 @@ it.each([
   expect(protectedContent.hasAttribute('inert')).toBe(true);
   if (status === 401) {
     const link = screen.getAllByRole('link', { name: 'Sign in' })[0];
-    expect(link.getAttribute('target')).toBe('_blank');
-    expect(link.getAttribute('rel')).toContain('noopener');
+    expect(link.getAttribute('target')).toBeNull();
+    expect(link.getAttribute('href')).toContain('/auth/login?returnUrl=');
     fireEvent.focus(window);
   } else {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
@@ -577,40 +608,96 @@ it('remounts the protected subtree for a different account without exposing the 
   expect(draft.isConnected).toBe(false);
 });
 
-it('signs out in another window and restores the same draft after reauthentication', async () => {
-  const popup = mockPopup();
+it('signs out through the provider in the same tab without requiring popups', async () => {
+  const open = vi.spyOn(window, 'open').mockReturnValue(null);
+  const replace = vi.fn(() => {
+    const leaving = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(leaving);
+    expect(leaving.defaultPrevented).toBe(false);
+  });
+  const browserWindow = Object.create(window);
+  Object.defineProperty(browserWindow, 'location', { value: {
+    href: window.location.href, pathname: '/', search: '', hash: '', origin: window.location.origin, replace
+  } });
+  vi.stubGlobal('window', browserWindow);
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  function Draft() {
+    useNavigationGuard('dirty');
+    return <label>Draft<input /></label>;
+  }
+  const loadSite = async () => ({
+    contractVersion: 1,
+    mount(host: HTMLElement) {
+      const root = createRoot(host);
+      root.render(<Draft />);
+      return {
+        ready: Promise.resolve(), failure: new Promise<Error>(() => {}),
+        update() {}, unmount() { root.unmount(); }
+      };
+    }
+  });
   vi.stubGlobal('fetch', fetchMock(async url => url.startsWith('/auth/logout')
     ? response(200, { logoutUrl: 'https://identity.example.test/logout' })
     : response(200, profile)));
   render(<AccountBoundary signedOutContent={() => <p>Landing content</p>}>
-    {() => <label>Draft<input /></label>}
+    {() => <SiteHost site="control" load={loadSite} />}
   </AccountBoundary>);
   const draft = input(await screen.findByLabelText('Draft'));
   fireEvent.change(draft, { target: { value: 'unsaved' } });
   signOutFromMenu();
-  await screen.findByText('Sign in to continue.');
-  expect(screen.queryByText('Landing content')).toBeNull();
-  expect(popup.replace).toHaveBeenCalledWith('https://identity.example.test/logout');
+  await screen.findByText('Landing content');
+  expect(replace).toHaveBeenCalledWith('https://identity.example.test/logout');
+  expect(open).not.toHaveBeenCalled();
+  expect(confirm).toHaveBeenCalledWith(text.navigationDiscard);
+  expect(draft.isConnected).toBe(false);
+  expect(vi.mocked(fetch).mock.calls.some(([url]) =>
+    url === '/auth/logout?returnUrl=%2F%3FsignedOut%3D1')).toBe(true);
   expect(screen.queryByRole('textbox', { name: 'Draft' })).toBeNull();
-  expect(screen.getAllByRole('link', { name: 'Sign in' })[0].getAttribute('target')).toBe('_blank');
-  fireEvent.focus(window);
-  await waitFor(() => expect(screen.getByLabelText('Draft')).toBe(draft));
-  expect(draft.value).toBe('unsaved');
-  expect(screen.queryByText(text.signOutOtherTab)).toBeNull();
+  expect(screen.getAllByRole('link', { name: 'Sign in' })[0].getAttribute('target')).toBeNull();
 });
 
-it('does not sign out or navigate if the provider window is blocked', async () => {
-  vi.spyOn(window, 'open').mockReturnValue(null);
+it.each(['dirty', 'pending'] as const)('does not revoke the session when %s work prevents sign-out', async guard => {
+  vi.spyOn(window, 'confirm').mockReturnValue(false);
+  vi.spyOn(window, 'alert').mockImplementation(() => {});
   const fetcher = fetchMock(async () => response(200, profile));
   vi.stubGlobal('fetch', fetcher);
-  render(<AccountBoundary>{() => <label>Draft<input /></label>}</AccountBoundary>);
-  const draft = input(await screen.findByLabelText('Draft'));
-  fireEvent.change(draft, { target: { value: 'unsaved' } });
+  function Draft() {
+    useNavigationGuard(guard);
+    return <label>Draft<input defaultValue="unsaved" /></label>;
+  }
+  render(<AccountBoundary>{() => <Draft />}</AccountBoundary>);
+  const draft = await screen.findByLabelText('Draft');
   signOutFromMenu();
-  await screen.findByText(text.signOutPopupBlocked);
   expect(screen.getByLabelText('Draft')).toBe(draft);
-  expect(draft.value).toBe('unsaved');
-  expect(fetcher.mock.calls.every(([url]) => url === '/api/accounts/me')).toBe(true);
+  expect(fetcher.mock.calls.some(([url]) => url.startsWith('/auth/logout'))).toBe(false);
+});
+
+it('shows a neutral sign-out confirmation on the landing page and consumes the return marker', async () => {
+  window.history.replaceState({}, '', '/?signedOut=1');
+  vi.stubGlobal('fetch', fetchMock(async () => response(401)));
+  render(<AccountBoundary signedOutContent={() => <p>Landing content</p>}>
+    {() => <p>Private content</p>}
+  </AccountBoundary>);
+  await screen.findByText('Landing content');
+  expect(screen.getByRole('status').textContent).toBe(text.signOutComplete);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(window.location.search).toBe('');
+  expect(screen.queryByText('Private content')).toBeNull();
+});
+
+it('does not redisplay an old sign-out confirmation after reauthentication and later session expiry', async () => {
+  window.history.replaceState({}, '', '/?signedOut=1');
+  let authenticated = false;
+  vi.stubGlobal('fetch', fetchMock(async () => authenticated ? response(200, profile) : response(401)));
+  render(<AccountBoundary>{() => <p>Private content</p>}</AccountBoundary>);
+  await screen.findByText(text.signOutComplete);
+  authenticated = true;
+  fireEvent.focus(window);
+  await screen.findByRole('button', { name: text.accountMenu });
+  authenticated = false;
+  fireEvent.focus(window);
+  await screen.findByText(text.signedOut);
+  expect(screen.queryByText(text.signOutComplete)).toBeNull();
 });
 
 it('times out a stalled logout response body and keeps the draft hidden', async () => {

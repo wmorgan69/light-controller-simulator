@@ -22,11 +22,11 @@ See the [SPA technical guide](spa-shell.md) for frontend composition and navigat
 
 ## Sign-in and server-side sessions
 
-1. The browser requests `GET /auth/login` with an optional local `returnUrl`. The gateway rejects nonlocal return paths and unsupported `stepUp` values.
+1. Selecting **Sign in** opens a same-origin `GET /auth/login` request in a separate browser window with `popup=1` and an optional local `returnUrl`. The original page remains open and checks the same-origin session endpoint until sign-in completes. If the popup is blocked or closed, the page offers retry and a full-page sign-in fallback. The gateway rejects nonlocal return paths and unsupported `stepUp` or `popup` values.
 2. Auth0 completes authorization-code sign-in with PKCE. The gateway requests the configured API audience and `openid`, `profile`, `email` and `offline_access` scopes.
 3. During the validated callback, the gateway sends the access token to Accounts `POST /api/accounts/sync`. Only a previously linked, eligible invited or active identity can synchronize; arbitrary Auth0 users are not automatically registered.
 4. Accounts updates the profile and activation state, records the sign-in and ensures Auth0 metadata contains the local account ID. If this requires a new token, the gateway attempts token refresh and verifies the repaired identity before establishing the session. The deployed MFA Action rejects gateway refresh grants, so such a repair can require another explicit sign-in.
-5. The callback stages an encrypted ticket in PostgreSQL and redirects to same-origin `GET /auth/complete?flow=<generation>`. Only that request consumes the flow and installs the HttpOnly session cookie, after the browser's Lax cookies are available again. No access or refresh tokens are returned to JavaScript.
+5. The callback stages an encrypted ticket in PostgreSQL and redirects to same-origin `GET /auth/complete?flow=<generation>`. Only that request consumes the flow and installs the HttpOnly session cookie, after the browser's Lax cookies are available again. A protected popup marker makes successful popup completion return a noncached, nonce-CSP close page; normal full-page sign-in redirects to the validated local return path. No access or refresh tokens are returned to JavaScript.
 6. API proxy requests use the server-held access token. Before forwarding, the gateway checks active account status through Accounts, caching an accepted or rejected result for 60 seconds; an unavailable status check returns `503` without forwarding. Each API still validates its JWT and endpoint authorization.
 
 Each browser gets a random, HttpOnly, 30-day, `SameSite=Lax` flow cookie (`__Host-devices_flow`, Secure, in production; `devices_flow` in HTTP Development/Testing). Initial login establishes and verifies this cookie through a same-origin redirect before starting OIDC. Disabled cookies produce sign-in recovery rather than a redirect loop. Each authorization atomically replaces that browser's pending generation in PostgreSQL; only the newest generation may stage or consume a result. The browser identifier and generation also travel in protected OIDC state, so staging does not depend on either Lax cookie being sent on production cross-site `form_post`. Neither callback nor completion reissues the browser cookie.
@@ -35,21 +35,30 @@ Every authenticated cookie request must present the browser cookie recorded in i
 
 ```mermaid
 sequenceDiagram
-    participant B as Browser
+    participant B as Main browser page
+    participant P as Sign-in popup
     participant G as Gateway
     participant I as Identity provider
-    B->>G: Login, establish flow cookie, register newest generation
-    G-->>B: OIDC challenge with protected browser and generation
-    B->>I: Authorization with PKCE
+    B->>P: Open isolated popup from the Sign in gesture
+    P->>G: Login, establish flow cookie, register newest generation
+    G-->>P: OIDC challenge with protected browser, generation and popup marker
+    P->>I: Authorization with PKCE
     I->>G: Validated form_post, Lax cookies may be absent
     G->>G: Stage encrypted ticket for newest generation
-    G-->>B: Redirect to same-origin /auth/complete
-    B->>G: Complete with flow cookie and actual session cookie
+    G-->>P: Redirect to same-origin /auth/complete
+    P->>G: Complete with flow cookie and actual session cookie
     G->>G: Lock browser row, recheck authenticated predecessor and current key
     G->>G: Consume generation, replace ticket and persistent current key atomically
-    G-->>B: HttpOnly session cookie, safe local return path
+    G-->>P: HttpOnly session cookie and isolated close page
+    P-->>B: Close popup
+    B->>G: Poll same-origin /auth/session and bootstrap account
     B->>G: Authenticated request with browser and session cookies
     G->>G: Check ticket/browser binding AND persistent current key
+    B->>G: CSRF-protected POST /auth/logout with local landing return URL
+    G->>G: Revoke matching local session and fence pending authorization
+    G-->>B: Provider logout URL
+    B->>I: Replace current tab with provider logout
+    I-->>B: Return through /auth/signed-out to landing page
 ```
 
 Reauthentication, including MFA, captures the predecessor key, provider subject and local account ID in protected state and rejects a different provider identity or local account. Completion requires that exact authenticated predecessor; only cross-site callback staging may omit it. An initial signed-out flow cannot replace an authenticated cookie or an already-current persistent session. A browser-row-locked transaction consumes the latest generation, conditionally deletes the active, unexpired same-account predecessor, inserts the replacement ticket and advances the persistent current key. Failed checks roll back together and issue no session cookie. Duplicate, superseded or expired callbacks/completions cannot erase or overwrite a newer login, even if the callback has no current principal.
@@ -126,12 +135,12 @@ Gateway authentication and session routes:
 
 | Route | Purpose |
 |---|---|
-| `GET /auth/login` | Start OIDC; `stepUp=mfa` requests the exact MFA ACR. |
+| `GET /auth/login` | Start OIDC; `stepUp=mfa` requests the exact MFA ACR and `popup=1` marks a successful initial-login completion for popup close. |
 | `POST /auth/mfa/popup` | Authenticated hosted verification start; mandatory CSRF and expected-session headers; returns the provider authorization URL. See [popup contract](#hosted-mfa-popup-contract). |
 | `POST /auth/mfa/popup/status` | Authenticated, CSRF/session-bound, bounded completion polling; atomically installs a ready result only for its requesting session/account. |
 | `/auth/callback` | OIDC handler callback, not an application password endpoint. |
-| `GET /auth/complete?flow=<generation>` | Consumes a normal-login result using same-origin Lax cookies; unavailable to popup generations; invalid/stale attempts redirect to explicit sign-in recovery without changing the session. |
-| `GET /auth/session` | Boolean authentication status; does not establish account identity or authorization. |
+| `GET /auth/complete?flow=<generation>` | Consumes a normal-login result using same-origin Lax cookies; popup-marked completions install the session and return an isolated close page. Invalid/stale attempts redirect to explicit sign-in recovery without changing the session. |
+| `GET /auth/session` | Non-cacheable boolean authentication status; does not establish account identity or authorization. |
 | `GET /auth/session-context` | Authenticated, noncached local account ID and expected-session binding for the SPA. |
 | `POST /auth/logout` | Authenticated, CSRF-protected local session termination; returns provider logout information or explicit provider-unavailable recovery. |
 | `GET /auth/signed-out` | Validates the local return target after provider logout. |

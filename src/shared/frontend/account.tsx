@@ -1,11 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode, RefObject } from 'react';
+import type { MouseEventHandler, ReactNode, RefObject } from 'react';
+import { flushSync } from 'react-dom';
 import { ThemeProvider, createTheme, useTheme } from '@mui/material/styles';
 import { Button, Menu, MenuItem } from '@mui/material';
 import type { Theme } from '@mui/material/styles';
 import { subscribeToBuildingSelectionChanges } from './building-selection.js';
 import { text } from './localization.en.js';
-import { isNavigationInstalled, navigationEvent } from './navigation.js';
+import { canNavigate, isNavigationInstalled, navigationEvent } from './navigation.js';
+import { SignInPopupFeedback, signInPopupClickHandler, useSignInPopup } from './sign-in-popup.js';
 import {
   committedSessionRecheck, pauseBoundSessionForSignOut, readBoundAccount, revalidateBoundSession, suspendBoundSession
 } from './session-binding.js';
@@ -151,7 +153,7 @@ export async function boundedFetch(url: string, init: RequestInit): Promise<Resp
 }
 
 export async function signOut(): Promise<string> {
-  const { response, value } = await boundedRequest('/auth/logout?returnUrl=%2F', {
+  const { response, value } = await boundedRequest('/auth/logout?returnUrl=%2F%3FsignedOut%3D1', {
     method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF': '1' }
   }, async response => ({ response, value: response.ok ? await response.json() as unknown : null }));
   if (!response.ok) throw new Error('Sign-out failed');
@@ -174,11 +176,12 @@ function buildingsHref(): string {
 export function AccountBoundary({ permission, publicContent, signedOutContent, children }: {
   permission?: string;
   publicContent?: ReactNode;
-  signedOutContent?: (signInHref: string) => ReactNode;
+  signedOutContent?: (signInHref: string, onSignIn: MouseEventHandler<HTMLAnchorElement>) => ReactNode;
   children: (account: Account) => ReactNode;
 }): React.JSX.Element {
   const [state, setState] = useState<AccountState>({ kind: 'loading' });
   const [failure, setFailure] = useState<string | null>(null);
+  const [signedOutNotice, setSignedOutNotice] = useState(() => new URLSearchParams(window.location.search).get('signedOut') === '1');
   const [signingOut, setSigningOut] = useState(false);
   const [retainedAccount, setRetainedAccount] = useState<Account | null>(null);
   const [homeHref, setHomeHref] = useState(buildingsHref);
@@ -196,6 +199,17 @@ export function AccountBoundary({ permission, publicContent, signedOutContent, c
   const visibleLocation = useRef(window.location.href);
   const visiblePermissions = useRef<string[]>([]);
   const suspendedScroll = useRef<AccountScrollPosition | null>(null);
+
+  useEffect(() => {
+    if (state.kind === 'ready') setSignedOutNotice(false);
+  }, [state.kind]);
+
+  useEffect(() => {
+    if (!signedOutNotice) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('signedOut');
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+  }, [signedOutNotice]);
 
   const focusFallback = useCallback((scope: HTMLElement, target: HTMLElement) => {
     const previous = suspendedFocus.current;
@@ -291,6 +305,14 @@ export function AccountBoundary({ permission, publicContent, signedOutContent, c
     });
   }, [suspend]);
 
+  const signInPopup = useSignInPopup(refresh);
+  const resetSignInPopup = signInPopup.reset;
+  const abandonSignInPopup = signInPopup.abandon;
+  useEffect(() => {
+    if (state.kind === 'ready') resetSignInPopup();
+    else if (state.kind === 'forbidden' || state.kind === 'error') abandonSignInPopup();
+  }, [abandonSignInPopup, resetSignInPopup, state.kind]);
+
   useEffect(() => {
     const requestVersion = version;
     const requestController = controller;
@@ -344,13 +366,7 @@ export function AccountBoundary({ permission, publicContent, signedOutContent, c
   }, [state, permission]);
 
   const doSignOut = async () => {
-    if (signOutPending.current) return;
-    const popup = window.open('about:blank', '_blank');
-    if (!popup) {
-      setFailure(text.signOutPopupBlocked);
-      return;
-    }
-    popup.opener = null;
+    if (signOutPending.current || !canNavigate()) return;
     signOutPending.current = true;
     version.current++;
     queued.current = false;
@@ -362,11 +378,12 @@ export function AccountBoundary({ permission, publicContent, signedOutContent, c
     try {
       const url = await signOut();
       suspendBoundSession();
-      popup.location.replace(url);
-      setState({ kind: 'signed-out' });
-      setFailure(text.signOutOtherTab);
+      flushSync(() => {
+        setRetainedAccount(null);
+        setState({ kind: 'signed-out' });
+      });
+      window.location.replace(url);
     } catch {
-      popup.close();
       try {
         const session = await boundedRequest('/auth/session', {
           cache: 'no-store', credentials: 'same-origin'
@@ -387,6 +404,8 @@ export function AccountBoundary({ permission, publicContent, signedOutContent, c
   };
 
   const returnPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  const signInHref = loginHref(returnPath);
+  const onSignIn = signInPopupClickHandler(signInPopup.start, signInHref);
   const account = state.kind === 'ready' ? state.account : null;
   const authorized = !!account && (!permission || account.permissions.includes(permission));
   const retained = account && retainedAccount && account.userId !== retainedAccount.userId
@@ -510,21 +529,26 @@ export function AccountBoundary({ permission, publicContent, signedOutContent, c
             <MenuItem disabled={signingOut} onClick={() => { setMenuAnchor(null); void doSignOut(); }}>{text.signOut}</MenuItem>
           </Menu>
         </>}
-        {state.kind === 'signed-out' && <a href={loginHref(returnPath)} {...linkProps}>{text.signIn}</a>}
+        {state.kind === 'signed-out' && <a href={signInHref} onClick={onSignIn}>{text.signIn}</a>}
       </nav>
     </header>
     {failure && <p className="account-notice" role="alert">{failure}</p>}
+    {signedOutNotice && state.kind === 'signed-out' && !failure &&
+      <p className="account-status" role="status">{text.signOutComplete}</p>}
+    {(state.kind === 'signed-out' || signInPopup.status !== 'idle') && <SignInPopupFeedback status={signInPopup.status}
+      onRetry={() => signInPopup.start(signInHref)} onCancel={signInPopup.cancel}
+      onFocus={signInPopup.focus} fallbackHref={signInHref} />}
     {!publicContent && signingOut && <main className="account-state" role="status">{text.signingOut}</main>}
     {!publicContent && !signingOut && state.kind === 'loading' && <main className="account-state" role="status">{text.loading}</main>}
     {!publicContent && !signingOut && state.kind === 'signed-out' && signedOutContent && !newTab
-      ? signedOutContent(loginHref(returnPath))
+      ? signedOutContent(signInHref, onSignIn)
       : !publicContent && !signingOut && state.kind === 'signed-out' && <main className="account-state"><h1>{text.title}</h1>
-      <p>{text.signedOut}</p><a className="shared-button" href={loginHref(returnPath)} {...linkProps}>{text.signIn}</a>
+      <p>{text.signedOut}</p><a className="shared-button" href={signInHref} onClick={onSignIn}>{text.signIn}</a>
       {newTab && <p>{text.reauthOtherTab}</p>}</main>}
     {!publicContent && !signingOut && (state.kind === 'forbidden' || (account && permission && !account.permissions.includes(permission))) &&
       <main className="account-state" role="alert"><p>{text.forbidden}</p>
         <button type="button" onClick={() => refresh()}>{text.retry}</button>
-        <a className="shared-button" href={loginHref(returnPath)} {...linkProps}>{text.signIn}</a></main>}
+        <a className="shared-button" href={signInHref} {...linkProps}>{text.signIn}</a></main>}
     {!publicContent && !signingOut && state.kind === 'error' && <main className="account-state" role="alert"><p>{text.accountError}</p>
       <button type="button" onClick={() => refresh()}>{text.retry}</button></main>}
     {publicContent}

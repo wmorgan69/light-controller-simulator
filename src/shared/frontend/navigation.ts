@@ -47,7 +47,7 @@ export function hasPendingNavigation(scope: string): boolean {
   return guardStates().some(entry => entry.scope === scope && entry.state === 'pending');
 }
 
-function canNavigate(): boolean {
+export function canNavigate(): boolean {
   const states = guardStates();
   if (states.some(entry => entry.state === 'pending')) {
     window.alert(text.navigationPending);

@@ -18,6 +18,46 @@ public sealed class AccountSignInTests
 {
     private static readonly Guid AccountId = Guid.Parse("01900000-0000-7000-8000-000000000001");
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("1", true)]
+    [InlineData("true", false)]
+    [InlineData("0", false)]
+    public void PopupSignInMarkerAcceptsOnlyTheExplicitOptIn(string? value, bool expected)
+    {
+        var properties = new AuthenticationProperties();
+
+        Assert.Equal(expected, BrowserSignIn.TryMarkPopup(properties, value));
+        Assert.Equal(expected && value == "1", properties.Items.ContainsKey(BrowserSignIn.PopupItem));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SessionStatusReportsAuthenticationWithoutCaching(bool authenticated)
+    {
+        using var services = new ServiceCollection()
+            .AddLogging()
+            .ConfigureHttpJsonOptions(_ => { })
+            .BuildServiceProvider();
+        var context = new DefaultHttpContext
+        {
+            Response = { Body = new MemoryStream() },
+            RequestServices = services,
+            User = authenticated
+                ? new ClaimsPrincipal(new ClaimsIdentity(
+                    [new Claim(ClaimTypes.NameIdentifier, "user")], "cookie"))
+                : new ClaimsPrincipal(new ClaimsIdentity())
+        };
+
+        await BrowserSignIn.GetSessionStatus(context).ExecuteAsync(context);
+
+        Assert.Equal("no-store", context.Response.Headers.CacheControl);
+        context.Response.Body.Position = 0;
+        using var document = await JsonDocument.ParseAsync(context.Response.Body);
+        Assert.Equal(authenticated, document.RootElement.GetProperty("authenticated").GetBoolean());
+    }
+
     [Fact]
     public async Task MatchingClaimSignsInWithoutRefreshing()
     {

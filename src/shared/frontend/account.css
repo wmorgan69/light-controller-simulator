@@ -13,6 +13,12 @@
 .account-state, .account-notice { margin: 1rem auto; padding: 1rem; max-width: 70rem; font: 1rem/1.5 system-ui, sans-serif; }
 .account-state button, .shared-button { display: inline-flex; align-items: center; min-height: 44px; padding: .5rem 1rem; }
 .account-notice { background: #fff0f0; color: #82212a; }
+.account-status { width: var(--workspace-width); box-sizing: border-box; margin: 1rem auto; padding: 1rem; border: 1px solid #d5deea; border-radius: .5rem; background: #fff; color: #17243a; font: 1rem/1.5 system-ui, sans-serif; }
+.account-sign-in-flow { margin: 1rem auto; padding: 1rem; max-width: 70rem; border: 1px solid #9abce8; border-radius: .5rem; background: #edf4ff; color: #18324b; font: 1rem/1.5 system-ui, sans-serif; }
+.account-sign-in-flow p { margin: 0 0 .75rem; }
+.account-sign-in-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.account-sign-in-actions button, .account-sign-in-actions .shared-button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: .5rem 1rem; border: 1px solid #285da7; border-radius: .4rem; background: #fff; color: #174783; font: inherit; text-decoration: none; cursor: pointer; }
+.account-sign-in-flow :focus-visible { outline: 3px solid #285da7; outline-offset: 3px; }
 .protected-content[hidden] { display: none !important; }
 .account-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (max-width: 760px) {
