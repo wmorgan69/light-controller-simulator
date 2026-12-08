@@ -4,6 +4,7 @@ import Tooltip from '@mui/material/Tooltip';
 import { AccountBoundary, useAccountActive } from '../../../shared/frontend/account.js';
 import type { Account } from '../../../shared/frontend/account.js';
 import { text } from '../../../shared/frontend/localization.en.js';
+import type { MouseEventHandler } from 'react';
 import { navigationEvent } from '../../../shared/frontend/navigation.js';
 import { Dashboard } from './dashboard.js';
 import { SiteHost } from './site-host.js';
@@ -11,13 +12,15 @@ import { Users } from './users.js';
 import { PeopleAccess } from './people-access.js';
 import buildingImage from './landing-building.jpg';
 
-function Landing({ signInHref }: { signInHref: string }): React.JSX.Element {
+function Landing({ signInHref, onSignIn }: {
+  signInHref: string; onSignIn: MouseEventHandler<HTMLAnchorElement>;
+}): React.JSX.Element {
   return <main className="landing-page">
     <section className="landing-hero">
       <div>
         <h1>{text.landingTitle}</h1>
         <p>{text.landingIntro}</p>
-        <a className="landing-sign-in" href={signInHref}>{text.signIn}</a>
+        <a className="landing-sign-in" href={signInHref} onClick={onSignIn}>{text.signIn}</a>
       </div>
       <figure>
         <img src={buildingImage} alt="" />
@@ -175,7 +178,8 @@ export function ShellApp(): React.JSX.Element {
   }, []);
   const current = route(path);
   return <AccountBoundary permission={current === 'users' ? 'accounts:admin' : undefined}
-    signedOutContent={current === 'dashboard' ? href => <Landing signInHref={href} /> : undefined}
+    signedOutContent={current === 'dashboard' ? (href, onSignIn) =>
+      <Landing signInHref={href} onSignIn={onSignIn} /> : undefined}
     publicContent={current === 'not-found' ? <NotFound /> : undefined}>
     {account => <RouteContent account={account} path={path} />}
   </AccountBoundary>;

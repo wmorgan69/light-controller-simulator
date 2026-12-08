@@ -246,11 +246,14 @@ app.MapGet("/auth/complete", BrowserSignIn.CompleteAsync).AllowAnonymous()
 app.MapGet("/auth/login", async (
         HttpContext context,
         string? returnUrl,
-        string? stepUp) =>
+        string? stepUp,
+        string? popup) =>
     {
         if (!OpenRedirectProtection.TryGetLocalReturnUrl(returnUrl, out var safeReturnUrl))
             return Results.BadRequest();
         var properties = new AuthenticationProperties { RedirectUri = safeReturnUrl };
+        if (!BrowserSignIn.TryMarkPopup(properties, popup))
+            return Results.BadRequest();
         if (stepUp is not null)
         {
             if (!string.Equals(stepUp, "mfa", StringComparison.Ordinal))
@@ -274,10 +277,9 @@ app.MapGet("/auth/login", async (
     .WithName("BeginSignIn")
     .Produces(StatusCodes.Status429TooManyRequests)
     .WithSummary("Start Auth0 authorization-code sign-in with PKCE.")
-    .WithDescription("Only local return paths are accepted; stepUp=mfa requests an MFA-authenticated session.");
+    .WithDescription("Only local return paths are accepted; stepUp=mfa requests an MFA-authenticated session and popup=1 closes the sign-in window after successful completion.");
 
-app.MapGet("/auth/session", (HttpContext context) =>
-        Results.Ok(new { authenticated = context.User.Identity?.IsAuthenticated == true }))
+app.MapGet("/auth/session", BrowserSignIn.GetSessionStatus)
     .AllowAnonymous()
     .WithName("SessionStatus")
     .WithSummary("Report whether the browser has an authenticated session.");

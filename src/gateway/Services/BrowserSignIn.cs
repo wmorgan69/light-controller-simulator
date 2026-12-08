@@ -27,6 +27,7 @@ public sealed class BrowserFlowCapacityException : Exception;
 
 public static class BrowserSignIn
 {
+    public const string PopupItem = "devices.signin.popup";
     public const string BrowserItem = "devices.signin.browser";
     public const string GenerationItem = "devices.signin.generation";
     public const string PersistedKeyItem = "devices.signin.persisted";
@@ -34,6 +35,20 @@ public static class BrowserSignIn
     public const string FamilyClaimType = "devices_gateway_session_family";
 
     public static string NewId() => WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+
+    public static bool TryMarkPopup(AuthenticationProperties properties, string? value)
+    {
+        if (value is null) return true;
+        if (value != "1") return false;
+        properties.Items[PopupItem] = "1";
+        return true;
+    }
+
+    public static IResult GetSessionStatus(HttpContext context)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Ok(new { authenticated = context.User.Identity?.IsAuthenticated == true });
+    }
 
     public static string? ReadBrowser(HttpContext context)
     {
@@ -121,8 +136,38 @@ public static class BrowserSignIn
             browser, flow!, null, context.User, context.RequestAborted);
         if (ticket is null)
             return Results.Redirect(SignInFailureRedirect.Build(false, "/"));
+        var popup = ticket.Properties.Items.Remove(PopupItem, out var popupValue);
+        if (popup && popupValue != "1")
+            return Results.Redirect(SignInFailureRedirect.Build(false, "/"));
         await IssueAsync(context, ticket);
+        if (popup) return PopupCompleted(context);
         return Results.Redirect(OpenRedirectProtection.TryGetLocalReturnUrl(ticket.Properties.RedirectUri, out var safe)
             ? safe : "/");
+    }
+
+    private static IResult PopupCompleted(HttpContext context)
+    {
+        var nonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(24));
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers["Referrer-Policy"] = "no-referrer";
+        context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        context.Response.Headers.ContentSecurityPolicy =
+            $"default-src 'none'; script-src 'nonce-{nonce}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+        var html = $$"""
+            <!doctype html>
+            <html lang="en">
+            <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Sign-in complete</title></head>
+            <body>
+            <main><h1>Sign-in complete</h1>
+            <p role="status">You are signed in. This window should close automatically.</p>
+            <button type="button" id="close-window">Close this window</button></main>
+            <script nonce="{{nonce}}">
+            document.getElementById('close-window').addEventListener('click', () => window.close());
+            window.close();
+            </script>
+            </body></html>
+            """;
+        return Results.Content(html, "text/html; charset=utf-8");
     }
 }
