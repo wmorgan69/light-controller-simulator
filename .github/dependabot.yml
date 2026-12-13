@@ -4,9 +4,13 @@ updates:
   - package-ecosystem: "nuget"
     directory: "/"
     schedule:
-      interval: "weekly"
-      day: "monday"
+      interval: "monthly"
       time: "04:00"
+    groups:
+      nuget-routine:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
     open-pull-requests-limit: 10
     reviewers:
       - "wmorgan69"
@@ -17,9 +21,13 @@ updates:
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
-      interval: "weekly"
-      day: "monday"
+      interval: "monthly"
       time: "04:00"
+    groups:
+      npm-routine:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
     open-pull-requests-limit: 10
     reviewers:
       - "wmorgan69"
@@ -30,9 +38,13 @@ updates:
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
-      day: "monday"
+      interval: "monthly"
       time: "04:00"
+    groups:
+      actions-routine:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
     open-pull-requests-limit: 10
     reviewers:
       - "wmorgan69"
