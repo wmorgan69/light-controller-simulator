@@ -234,7 +234,7 @@ The build uploads reports from `tests/**/TestResults/*/coverage.cobertura.xml` a
    - Require code reviews
    
 2. **Monitor Dependabot PRs**
-   - NuGet updates will follow the Monday 4 AM UTC schedule once GitHub accepts the configuration
+   - NuGet version updates will follow the monthly 4 AM UTC schedule once GitHub accepts the configuration
    - npm updates use the root `package.json` and lockfile
    - Merge security updates promptly
 
