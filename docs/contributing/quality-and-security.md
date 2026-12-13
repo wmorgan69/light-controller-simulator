@@ -124,7 +124,7 @@ The template records security review once under **Independent reviews**, either 
 - Configures npm update PRs for the repository root
 - Configures GitHub Actions update PRs for pinned workflow actions
 - Opens update PRs automatically; GitHub security alerts are a separate feature
-- Runs on the configured weekly Monday 4 AM UTC schedules
+- Checks for version updates monthly at 4 AM UTC, grouping minor and patch updates by ecosystem; major updates remain separate
 
 **To activate**:
 1. The `.github/dependabot.yml` file is already created
@@ -234,7 +234,7 @@ The build uploads reports from `tests/**/TestResults/*/coverage.cobertura.xml` a
    - Require code reviews
    
 2. **Monitor Dependabot PRs**
-   - NuGet updates will follow the Monday 4 AM UTC schedule once GitHub accepts the configuration
+   - NuGet version updates will follow the monthly 4 AM UTC schedule once GitHub accepts the configuration
    - npm updates use the root `package.json` and lockfile
    - Merge security updates promptly
 
@@ -282,9 +282,9 @@ If you disagree with a finding:
 ### "Dependabot PRs are too frequent"
 
 Adjust `.github/dependabot.yml`:
-- Change `interval` from `"weekly"` to `"monthly"`
+- Consider changing the version-update `interval` from `"monthly"` to `"quarterly"`
 - Change `open-pull-requests-limit` from `10` to `3`
-- Use Dependabot `groups` rules to group similar updates
+- Adjust the existing Dependabot `groups` rules to group similar updates
 
 ### "Coverage is below 50%"
 

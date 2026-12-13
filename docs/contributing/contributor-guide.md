@@ -7,7 +7,7 @@ This guide shows you how to work with the new code coverage and security review 
 Make sure you understand:
 - **Code coverage ≥ 50%** is enforced on the first report discovered by CI; higher thresholds are proposed, not scheduled.
 - **Security review** is requested for changes to existing or new APIs, external inputs, authentication/authorization, sensitive data handling, security controls, dependencies, or security workflows; repository rules determine what is enforced.
-- **Dependabot** is configured for weekly NuGet, npm, and GitHub Actions version updates at the repository root. Security alerts are configured separately.
+- **Dependabot** is configured for monthly NuGet, npm, and GitHub Actions version updates at the repository root, grouping minor and patch updates by ecosystem. Security alerts and updates are configured separately.
 
 ## Bounded Agent Workflow
 
